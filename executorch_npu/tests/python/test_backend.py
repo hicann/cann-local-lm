@@ -1180,6 +1180,67 @@ def test_unused_state_keeps_no_output_sentinel() -> None:
     assert all(binding.semantic_role == "data" for binding in contract.outputs)
 
 
+class _SameShapeStateOutputs(torch.nn.Module):
+    """Both outputs share dtype and shape, and both consume the state input."""
+
+    def forward(self, data, cache):
+        return data + cache, cache + 1
+
+
+def _same_shape_state_contract(**overrides):
+    binding = {
+        "state_id": "cache",
+        "dtype": "float32",
+        "shape": [1, 4],
+        "reset_policy": "on_prefill",
+        "reset_owner": True,
+        "host_visibility": "synchronized",
+        "source_input_name": "cache",
+    }
+    binding.update(overrides)
+    return {"bindings": [binding]}
+
+
+def test_state_output_wins_tie_against_same_shaped_main_output() -> None:
+    exported = torch.export.export(
+        _SameShapeStateOutputs(), (torch.ones(1, 4), torch.ones(1, 4))
+    )
+    # The dependency count cannot separate ``data + cache`` from ``cache + 1``;
+    # only the declared export-time position can.
+    contract, state = build_io_contract(
+        exported, _same_shape_state_contract(source_output_arg=1)
+    )
+
+    roles = {binding.ascend_name: binding.semantic_role for binding in contract.outputs}
+    assert state.bindings[0].next_output_arg == 3
+    assert roles == {"add": "data", "add_1": "state_next"}
+
+
+def test_ambiguous_state_output_without_position_is_rejected() -> None:
+    exported = torch.export.export(
+        _SameShapeStateOutputs(), (torch.ones(1, 4), torch.ones(1, 4))
+    )
+
+    with pytest.raises(ValueError, match="cannot disambiguate delegated state output"):
+        build_io_contract(exported, _same_shape_state_contract())
+
+
+def test_unambiguous_state_output_needs_no_declared_position() -> None:
+    class DistinctMainOutput(torch.nn.Module):
+        def forward(self, data, cache):
+            return data.sum(1), cache + 1
+
+    exported = torch.export.export(
+        DistinctMainOutput(), (torch.ones(1, 4), torch.ones(1, 4))
+    )
+
+    contract, state = build_io_contract(exported, _same_shape_state_contract())
+
+    assert state.bindings[0].next_output_arg == 3
+    roles = {binding.ascend_name: binding.semantic_role for binding in contract.outputs}
+    assert roles == {"sum_1": "data", "add": "state_next"}
+
+
 def test_multimethod_checks_typed_state_before_serializing(monkeypatch) -> None:
     import executorch_npu.backend as backend_module
 

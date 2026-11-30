@@ -137,9 +137,12 @@ def resolve_state_bindings(
                 and source_input_name in dependency_cache[output_name]
             ]
             if dependency_matches:
-                output_name = min(
+                output_name = _select_state_output(
                     dependency_matches,
-                    key=lambda name: len(dependency_cache[name] & state_input_names),
+                    binding,
+                    output_names,
+                    dependency_cache,
+                    state_input_names,
                 )
             else:
                 state_is_used = any(
@@ -165,6 +168,43 @@ def resolve_state_bindings(
         binding.pop("source_input_name")
         binding.pop("source_output_arg", None)
     return [StateBinding(**binding) for binding in bindings]
+
+
+def _select_state_output(
+    candidates: Sequence[str],
+    binding: Mapping[str, Any],
+    output_names: Sequence[str],
+    dependency_cache: Mapping[str, set[str]],
+    state_input_names: set[str],
+) -> str:
+    """Choose one state output, breaking dependency-count ties by declared position.
+
+    Several outputs can share a dtype, a shape and the same number of state
+    dependencies, which makes the dependency count alone unable to tell the
+    model's main output from its next-state output. Guessing swaps the two
+    silently, so the caller would receive the state tensor as the model result.
+    ``build_state_io_contract`` records the export-time output position for
+    exactly this case; when it cannot resolve the tie, refuse instead of picking
+    the first candidate.
+    """
+    lowest = min(len(dependency_cache[name] & state_input_names) for name in candidates)
+    tied = [
+        name
+        for name in candidates
+        if len(dependency_cache[name] & state_input_names) == lowest
+    ]
+    if len(tied) == 1:
+        return tied[0]
+    position = binding.get("source_output_arg")
+    if isinstance(position, int) and 0 <= position < len(output_names):
+        declared = output_names[position]
+        if declared in tied:
+            return declared
+    raise ValueError(
+        f"cannot disambiguate delegated state output for {binding.get('state_id')!r}: "
+        f"candidates {tied} share dtype, shape and state dependencies, and "
+        f"source_output_arg={position!r} does not select one of them"
+    )
 
 
 def _graph_value_dependencies(

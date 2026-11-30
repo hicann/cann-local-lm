@@ -13,7 +13,7 @@ FRACTAL_Z 分形布局:
   - 物理排列: [k1, n1, 16, 64] int4 = [k1, n1, 16, 32] int8 bytes
 
 排列逻辑:
-  输入物理 [N, K/2] int8 bytes (ND 行优先)
+  输入物理 [N, ceil(K/2)] int8 bytes (ND 行优先)
   → reshape [n1, 16, k1, 32]
   → permute(2, 0, 1, 3)
   → [k1, n1, 16, 32] int8 bytes = [k1, n1, 16, 64] int4
@@ -29,6 +29,8 @@ FRACTAL_Z 分形布局:
 import ctypes
 
 import numpy as np
+
+from .transdata_utils import reshape_packed_int4_rows
 
 from ge.custom_op import (
     OpBackend,
@@ -88,7 +90,9 @@ class TransDataCpuHostKernel:
         dims = src.origin_shape.dims
         n = dims[0]
         k = dims[1]
-        k_half = k // _INT4_PER_INT8  # 物理 int8 字节数 per row
+        k_half = _ceil_div(
+            k, _INT4_PER_INT8
+        )  # odd K keeps the final padded nibble byte
 
         out_dims = _compute_fractal_shape(n, k)
         k1, n1 = out_dims[0], out_dims[1]
@@ -108,12 +112,12 @@ class TransDataCpuHostKernel:
         ctx = get_execute_ctx()
         output = ctx.malloc_output_tensor(0, out_shape, out_format, src.data_type)
 
-        # 读取输入: [N, K/2] int8 bytes
+        # 读取输入: [N, ceil(K/2)] int8 bytes
         src_buf = (ctypes.c_char * int(src.size)).from_address(int(src.addr))
-        src_arr = np.frombuffer(src_buf, dtype=np.int8).reshape(n, k_half)
+        src_arr = reshape_packed_int4_rows(src_buf, n, k)
 
         # FRACTAL_Z 字节重排:
-        # [N, K/2] → reshape [n1, 16, k1, 32] → permute(2,0,1,3) → [k1, n1, 16, 32]
+        # [N, ceil(K/2)] → reshape [n1, 16, k1, 32] → permute(2,0,1,3) → [k1, n1, 16, 32]
         if n % _B_FRAC_N == 0 and k % _B_FRAC_K_INT4 == 0:
             # 精确整除, 无需 padding
             src_reshaped = src_arr.reshape(n1, _B_FRAC_N, k1, _C0_BYTES)

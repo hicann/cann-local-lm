@@ -114,12 +114,29 @@ def materialize_int4_per_group_symmetric(
         raise ValueError(
             f"scale shape {tuple(scale.shape)} != ({out_f}, {in_f // group_size})"
         )
+    if nbits != 4:
+        raise ValueError(
+            f"materialize_int4_per_group_symmetric only supports nbits=4, got {nbits}"
+        )
+    scale_f = scale.float()
+    if not torch.isfinite(scale_f).all().item():
+        raise ValueError("scale must contain only finite values")
+    if torch.any(scale_f < 0).item():
+        raise ValueError("scale must be nonnegative")
     qmax = (1 << (nbits - 1)) - 1  # signed positive max: 7 for 4-bit
     qmin = -(
         1 << (nbits - 1)
     )  # signed negative min: -8 (two's-complement full range, matches dopt qmin_max)
-    scale_exp = scale.float().repeat_interleave(group_size, dim=-1)  # [out, in]
-    q = torch.round(w / scale_exp)
+    scale_exp = scale_f.repeat_interleave(group_size, dim=-1)  # [out, in]
+    zero_scale_nonzero_weight = (scale_exp == 0) & (w != 0)
+    if torch.any(zero_scale_nonzero_weight).item():
+        raise ValueError("zero scale is invalid for a nonzero weight group")
+    safe_scale_exp = torch.where(
+        scale_exp == 0,
+        torch.ones_like(scale_exp),
+        scale_exp,
+    )
+    q = torch.round(w / safe_scale_exp)
     if signed:
         q = q.clamp(qmin, qmax)  # [-8, 7] standard signed int4 (was [-7,7], dropped -8)
     else:

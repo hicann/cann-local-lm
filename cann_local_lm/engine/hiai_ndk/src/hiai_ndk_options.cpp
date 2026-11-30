@@ -12,7 +12,10 @@ Status HIAI_NDK_HiAIOptions_SetBandMode(OH_NNCompilation* nnCompilation, HiAI_Ba
 {
     auto setBandModeFunc = reinterpret_cast<decltype(HMS_HiAIOptions_SetBandMode)*>(
         NDKProxy::GetSymbol("HMS_HiAIOptions_SetBandMode"));
-    HIAI_EXPECT_NOT_NULL(setBandModeFunc);
+    if ((setBandModeFunc) == nullptr) {
+        CANN_LLM_LOGE("setBandModeFuncnull, return FAIL.");
+        return hiai::FAILURE;
+    }
 
     OH_NN_ReturnCode retCode = setBandModeFunc(nnCompilation, bandMode);
     return retCode == OH_NN_SUCCESS ? SUCCESS : FAILURE;
@@ -24,7 +27,10 @@ Status HIAI_NDK_HiAIOptions_SetModelCacheStrategy(OH_NNCompilation* nnCompilatio
     auto setModelCacheStrategyFunc = reinterpret_cast<decltype(HMS_HiAIOptions_SetModelCacheStrategy)*>(
         NDKProxy::GetSymbol("HMS_HiAIOptions_SetModelCacheStrategy"));
     // 这里处理DDK和ROM版本不兼容的问题
-    HIAI_EXPECT_NOT_NULL_R(setModelCacheStrategyFunc, SUCCESS);
+    if ((setModelCacheStrategyFunc) == nullptr) {
+        CANN_LLM_LOGE("setModelCacheStrategyFuncnull, return FAIL.");
+        return SUCCESS;
+    }
 
     OH_NN_ReturnCode retCode = setModelCacheStrategyFunc(nnCompilation, modelCacheStrategy);
     return retCode == OH_NN_SUCCESS ? SUCCESS : FAILURE;
@@ -34,7 +40,10 @@ Status HIAI_NDK_HiAIOptions_SetAsyncModeEnable(OH_NNCompilation* nnCompilation, 
 {
     auto setAsyncModeEnableFunc = reinterpret_cast<decltype(HMS_HiAIOptions_SetAsyncModeEnable)*>(
         NDKProxy::GetSymbol("HMS_HiAIOptions_SetAsyncModeEnable"));
-    HIAI_EXPECT_NOT_NULL(setAsyncModeEnableFunc);
+    if ((setAsyncModeEnableFunc) == nullptr) {
+        CANN_LLM_LOGE("setAsyncModeEnableFuncnull, return FAIL.");
+        return hiai::FAILURE;
+    }
 
     OH_NN_ReturnCode retCode = setAsyncModeEnableFunc(nnCompilation, isEnable);
     return retCode == OH_NN_SUCCESS ? SUCCESS : FAILURE;
@@ -44,7 +53,10 @@ Status HIAI_NDK_HiAIOptions_SetShareWeightsModelId(OH_NNCompilation* nnCompilati
 {
     auto setShareWeightsModelIdFunc = reinterpret_cast<decltype(HMS_HiAIOptions_SetShareWeightsModelId)*>(
         NDKProxy::GetSymbol("HMS_HiAIOptions_SetShareWeightsModelId"));
-    HIAI_EXPECT_NOT_NULL(setShareWeightsModelIdFunc);
+    if ((setShareWeightsModelIdFunc) == nullptr) {
+        CANN_LLM_LOGE("setShareWeightsModelIdFuncnull, return FAIL.");
+        return hiai::FAILURE;
+    }
 
     OH_NN_ReturnCode retCode = setShareWeightsModelIdFunc(nnCompilation, srcModelId);
     return retCode == OH_NN_SUCCESS ? SUCCESS : FAILURE;

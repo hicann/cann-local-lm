@@ -26,7 +26,7 @@ namespace cann_local_lm::engine {
 ///
 /// 可选工位 sliding_kv_pos（1027 新图滑窗层专用 scatter 写位，与
 /// new_kv_cache_pos 成对）：填充口径与 new_kv_cache_pos 同构、环宽独立为
-/// 滑窗小环 C=W+P（kSliding 纯模 %C，与 mask_sliding 列轴同源）——prefill
+/// 滑窗小环 C=W+P（Sliding 纯模 %C，与 mask_sliding 列轴同源）——prefill
 /// 逐行 (abs+i)%C（padding 行续 arange、撞末真实写位 clamp）、decode per lane
 /// abs%C（inactive lane 复制 lane 0）。图带而新契宽算不出（C=0）→
 /// INVALID_ARGUMENT 宁拒（残值未写 = 图把整块滑窗 KV scatter 到槽 0，
@@ -39,7 +39,7 @@ public:
     /// 按工位名分派）。
     /// prefill_max / sliding_window_head_dim（sliding_kv_seq_dim_rebind 新图契约）：
     /// sw_head_dim>0（新契）→ mask_sliding 列宽 = C = sw + prefill_max、纯模环
-    /// j%C（kSliding）；=0（旧契）→ 列宽 = kv_max、锚定环 MapSlot（kAnchored），
+    /// j%C（Sliding）；=0（旧契）→ 列宽 = kv_max、锚定环 MapSlot（Anchored），
     /// 滑窗截断 window=sliding_window 照常生效（pre-b688221 语义）。
     InputAssembler(std::shared_ptr<KvCachePool> pool, int max_batch_size, int sliding_window = 0, int prefill_max = 0,
                    int sliding_window_head_dim = 0);
@@ -86,12 +86,36 @@ public:
     void RebindPool(std::shared_ptr<KvCachePool> pool) noexcept { pool_ = std::move(pool); }
 
 private:
+    using TensorList = std::vector<std::shared_ptr<ITensorBuffer>>;
+    using TensorIndex = std::unordered_map<std::string, std::size_t>;
+    struct GraphInputs;
+    struct PrefillGeometry;
+    struct DecodeGeometry;
+
+    static Status ResolveGraphInputs(const TensorList& tensors, const TensorIndex& index, const char* phase,
+                                     GraphInputs& graph);
+    Status FillPrefillPositions(const GraphInputs& graph, const PrefillGeometry& geometry);
+    Status FillPrefillMasks(const GraphInputs& graph, const PrefillGeometry& geometry);
+    static Status RepeatFloatPrefillInputs(const TensorList& tensors, const TensorIndex& index,
+                                           const PrefillGeometry& geometry);
+    Status FillPrefillSliding(const TensorList& tensors, const TensorIndex& index,
+                              const PrefillGeometry& geometry) const;
+    static Status FillDecodePositions(const GraphInputs& graph, const std::vector<std::size_t>& absPos,
+                                      const std::vector<std::size_t>& cursors, std::size_t rows);
+    Status FillDecodeSliding(const TensorList& tensors, const TensorIndex& index,
+                             const std::vector<std::size_t>& absPos, std::size_t rows) const;
+    Status FillDecodeGraph(const std::vector<SlotId>& slots, const TensorList& tensors, const TensorIndex& index,
+                           const GraphInputs& graph, const DecodeGeometry& geometry);
+    Status FillMasks(const GraphInputs& graph, const std::vector<int32_t>& logPositions, std::size_t rows,
+                     std::size_t kvMax);
+    Status AdvanceSlot(SlotId slot, std::size_t count, const char* phase);
+
     std::shared_ptr<KvCachePool> pool_;
     int max_batch_size_;
     int sliding_window_ = 0; ///< gemma4 滑窗宽 W（0=无）
     int prefill_max_ = 0;    ///< P = max(prefill_len)（新契 C=W+P 入参）
     /// 新图契约 flag（meta sliding_window_head_dim）：>0 = 新契——mask_sliding
-    /// 列宽 C=W+P、kSliding 纯模 j%C；0 = 旧契——列宽 kv_max、kAnchored 锚定环。
+    /// 列宽 C=W+P、Sliding 纯模 j%C；0 = 旧契——列宽 kv_max、Anchored 锚定环。
     int sw_head_dim_ = 0;
     /// P2 告警去重：图带 mask_sliding 工位但 sliding_window=0（meta 缺失）→ 滑窗层
     /// 静默退化全因果；实例生命周期内只 WARN 一次（跨 prefill/decode 共享实例去重）。

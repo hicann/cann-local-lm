@@ -2,9 +2,12 @@
 // DataTypeUtils 实现。纯函数，无状态、无外部依赖。
 // ═══════════════════════════════════════════════════════════════════════════
 #include "utils/data_type_utils.h"
+#include "securec.h"
 
-#include <cstdio>
-#include <cstring>
+#include <iomanip>
+#include <limits>
+#include <locale>
+#include <sstream>
 
 namespace cann_local_lm::engine {
 
@@ -58,10 +61,15 @@ const char* DataTypeName(DataType t)
     }
 }
 
+static_assert(sizeof(float) == sizeof(uint32_t) && std::numeric_limits<float>::is_iec559,
+              "FP16 conversion requires IEEE 754 binary32 float");
+
 uint16_t FloatToHalfBits(float f)
 {
     uint32_t x = 0;
-    std::memcpy(&x, &f, sizeof(x));
+    if (memcpy_s(&x, sizeof(x), &f, sizeof(f)) != EOK) {
+        return 0;
+    }
     const uint32_t sign = (x >> 16) & 0x8000u;
     const uint32_t exp = (x >> 23) & 0xffu;
     uint32_t man = x & 0x007fffffu;
@@ -74,18 +82,11 @@ uint16_t FloatToHalfBits(float f)
         return static_cast<uint16_t>(sign | 0x7c00u);
     }
     if (e >= -14) { // half 规格化区间
-        int32_t he = e + 15;
-        uint32_t hm = man >> 13;
+        const uint32_t hm = man >> 13;
         const uint32_t rem = man & 0x1fffu;
-        if (rem > 0x1000u || (rem == 0x1000u && (hm & 1u))) { // RNE
-            ++hm;
-            if (hm == 0x400u) {
-                hm = 0;
-                if (++he == 31)
-                    return static_cast<uint16_t>(sign | 0x7c00u);
-            }
-        }
-        return static_cast<uint16_t>(sign | (static_cast<uint32_t>(he) << 10) | hm);
+        const uint32_t round = rem > 0x1000u || (rem == 0x1000u && (hm & 1u));
+        // 尾数进位自然落入指数位；最大指数进位得到 Inf。
+        return static_cast<uint16_t>(sign | ((static_cast<uint32_t>(e + 15) << 10) + hm + round));
     }
     if (e < -25) { // 下溢 → ±0
         return static_cast<uint16_t>(sign);
@@ -97,8 +98,7 @@ uint16_t FloatToHalfBits(float f)
     const uint32_t rem = man & ((1u << shift) - 1u);
     const uint32_t half = 1u << (shift - 1u);
     if (rem > half || (rem == half && (hm & 1u))) {
-        if (++hm == 0x400u)
-            return static_cast<uint16_t>(sign | 0x400u); // 进位至最小 normal
+        ++hm; // 0x400 表示进位至最小 normal。
     }
     return static_cast<uint16_t>(sign | hm);
 }
@@ -127,14 +127,17 @@ float HalfBitsToFloat(uint16_t h)
         x = sign | ((exp - 15u + 127u) << 23) | (man << 13);
     }
     float f = 0.0f;
-    std::memcpy(&f, &x, sizeof(f));
+    if (memcpy_s(&f, sizeof(f), &x, sizeof(x)) != EOK) {
+        return 0.0f;
+    }
     return f;
 }
 
 double ReadElemAsDouble(const void* data, DataType t, std::size_t idx)
 {
-    if (data == nullptr)
+    if (data == nullptr) {
         return 0.0;
+    }
     switch (t) {
         case DataType::FLOAT32:
             return static_cast<double>(static_cast<const float*>(data)[idx]);
@@ -161,13 +164,16 @@ double ReadElemAsDouble(const void* data, DataType t, std::size_t idx)
 
 std::string FormatElems(const void* data, DataType t, std::size_t idx0, std::size_t n)
 {
-    std::string s;
-    char buf[32];
+    std::ostringstream output;
+    output.imbue(std::locale::classic());
+    output << std::setprecision(6);
     for (std::size_t i = 0; i < n; ++i) {
-        std::snprintf(buf, sizeof(buf), i + 1 < n ? "%.6g," : "%.6g", ReadElemAsDouble(data, t, idx0 + i));
-        s += buf;
+        if (i != 0) {
+            output << ',';
+        }
+        output << ReadElemAsDouble(data, t, idx0 + i);
     }
-    return s;
+    return output.str();
 }
 
 } // namespace cann_local_lm::engine

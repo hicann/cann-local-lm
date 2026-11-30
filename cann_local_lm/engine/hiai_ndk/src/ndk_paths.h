@@ -8,14 +8,8 @@
 namespace hiai_ndk {
 inline std::vector<std::string> GetNdkSearchPaths()
 {
-    return {
-        "/system/lib64/ndk",
-        "/system/lib/ndk",
-        "/usr/lib64",
-        "/usr/lib",
-        "/system/lib",
-        "", // 空 = 裸库名，交给系统加载器
-    };
+    // 空目录项直接交给系统加载器查找裸库名。
+    return {"/system/lib64/ndk", "/system/lib/ndk", "/usr/lib64", "/usr/lib", "/system/lib", ""};
 }
 inline std::string JoinPath(const std::string& dir, const std::string& libName)
 {

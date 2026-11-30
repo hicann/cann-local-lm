@@ -97,82 +97,32 @@ struct ForwardOptions {
 // 两族同语义，Load 工位绑定、CorrectTensorDescs 修正/保护统一在此解析；
 // 置于头文件与 kEmbedSlotName 同口径（tests/ut 可直接锁语义——model_executor_ut
 // 为 hiai WIP 预损坏目标，独立 UT 仅能经头文件缝隙触达本命名族）。
-inline constexpr char kPastKeyPrefix[] = "past_key_in";
-inline constexpr char kPastValuePrefix[] = "past_value_in";
-inline constexpr char kPastKeyValuesPrefix[] = "past_key_values_";
-inline constexpr char kConvStateInPrefix[] = "conv_state_in_layer_";
-inline constexpr char kRStateInPrefix[] = "rstate_in_layer_";
+inline constexpr char PAST_KEY_PREFIX[] = "past_key_in";
+inline constexpr char PAST_VALUE_PREFIX[] = "past_value_in";
+inline constexpr char PAST_KEY_VALUES_PREFIX[] = "past_key_values_";
+inline constexpr char CONV_STATE_IN_PREFIX[] = "conv_state_in_layer_";
+inline constexpr char R_STATE_IN_PREFIX[] = "rstate_in_layer_";
 
 /// KV 输入工位名解析 → 全局层号。
 /// 覆盖旧约定族 past_key_in<层>/past_value_in<层> 与 HF 命名族
 /// past_key_values_<层>_<0|1>（0=key / 1=value）。
 /// 返回：layer（≥0 命中）；-1 非该族（常规工位）；-2 命中但后缀非法。
 /// *is_value：true = value 工位，false = key 工位。
-inline int ParseKvInputLayer(const std::string& name, bool* is_value)
-{
-    *is_value = false;
-    const std::array<std::pair<const char*, bool>, 2> prefixes{std::pair{kPastKeyPrefix, false},
-                                                               std::pair{kPastValuePrefix, true}};
-    for (const auto& [prefix, val] : prefixes) {
-        const std::size_t n = std::strlen(prefix);
-        if (name.compare(0, n, prefix) != 0)
-            continue;
-        *is_value = val;
-        const std::string suffix = name.substr(n);
-        if (suffix.empty() ||
-            !std::all_of(suffix.begin(), suffix.end(), [](unsigned char c) { return std::isdigit(c) != 0; })) {
-            return -2; // 前缀命中但层数后缀非纯数字
-        }
-        return std::atoi(suffix.c_str());
-    }
-    const std::size_t n = std::strlen(kPastKeyValuesPrefix);
-    if (name.compare(0, n, kPastKeyValuesPrefix) == 0) {
-        const std::string suffix = name.substr(n);
-        const std::size_t sep = suffix.rfind('_');
-        if (sep == std::string::npos || sep == 0) {
-            return -2; // 后缀缺 <层>_<0|1> 双段结构
-        }
-        const std::string layer = suffix.substr(0, sep);
-        const std::string kv = suffix.substr(sep + 1);
-        if (!std::all_of(layer.begin(), layer.end(), [](unsigned char c) { return std::isdigit(c) != 0; }) ||
-            (kv != "0" && kv != "1")) {
-            return -2; // 层号非纯数字 / k-v 末位非 0|1
-        }
-        *is_value = (kv == "1");
-        return std::atoi(layer.c_str());
-    }
-    return -1;
-}
+int ParseKvInputLayer(const std::string& name, bool* is_value);
 
 /// Qwen3.5 线性状态输入工位名解析（support_qwen3.5.md §4.5-2）。
 /// kind：0 = conv_state，1 = rstate。
 /// 返回：layer（≥0 命中，全局层号）；-1 非该族前缀；-2 命中但层数后缀非法。
-inline int ParseStateInputLayer(const std::string& name, int* kind)
-{
-    const std::array<std::pair<const char*, int>, 2> prefixes{std::pair{kConvStateInPrefix, 0},
-                                                              std::pair{kRStateInPrefix, 1}};
-    for (const auto& [prefix, k] : prefixes) {
-        const std::size_t n = std::strlen(prefix);
-        if (name.compare(0, n, prefix) != 0)
-            continue;
-        *kind = k;
-        const std::string suffix = name.substr(n);
-        if (suffix.empty() ||
-            !std::all_of(suffix.begin(), suffix.end(), [](unsigned char c) { return std::isdigit(c) != 0; })) {
-            return -2; // 前缀命中但层数后缀非纯数字
-        }
-        return std::atoi(suffix.c_str());
-    }
-    return -1;
-}
+int ParseStateInputLayer(const std::string& name, int* kind);
 
 /// 原地更新族（KV 旧约定族 + HF 命名族 + Qwen3.5 线性状态族）工位名判定。
 /// CorrectTensorDescs 的输入侧跳过与末输出保护共用此口径（问题 3 方案 b：
 /// HF 命名 past_key_values_* 同判，防末输出被 2D 截断误伤 KV 形输出）。
 inline bool IsInPlaceUpdateSlotName(const std::string& name)
 {
-    return name.find(kPastKeyPrefix) == 0 || name.find(kPastValuePrefix) == 0 || name.find(kPastKeyValuesPrefix) == 0 ||
-           name.find(kConvStateInPrefix) == 0 || name.find(kRStateInPrefix) == 0;
+    return name.find(PAST_KEY_PREFIX) == 0 || name.find(PAST_VALUE_PREFIX) == 0 ||
+           name.find(PAST_KEY_VALUES_PREFIX) == 0 || name.find(CONV_STATE_IN_PREFIX) == 0 ||
+           name.find(R_STATE_IN_PREFIX) == 0;
 }
 
 /// 配置 prefill 档位上界（sliding_kv_seq_dim_rebind D1）：P = max(prefill_len)；
@@ -180,8 +130,9 @@ inline bool IsInPlaceUpdateSlotName(const std::string& name)
 /// 单源：KvCachePool 期望 / mask 列宽 / keep_cap 三处共用，防口径漂移。
 inline int PrefillMaxLen(const std::vector<int>& prefill_len) noexcept
 {
-    if (prefill_len.empty())
+    if (prefill_len.empty()) {
         return 0;
+    }
     return *std::max_element(prefill_len.begin(), prefill_len.end());
 }
 
@@ -191,22 +142,7 @@ inline int PrefillMaxLen(const std::vector<int>& prefill_len) noexcept
 /// 之后调用；sw_hd>0（新契）须 sw>0 且 prefill 档非空全正，否则 C=W+P
 /// 算不出——静默兜底会让配置者拿到错误形状期望。合法 → true，越界 → false
 /// （调用方按段降级处理）。
-inline bool SlidingHeadDimComboValid(int sliding_window, int sw_head_dim, const std::vector<int>& prefill_len) noexcept
-{
-    if (sw_head_dim < 0 || sliding_window < 0)
-        return false;
-    if (sw_head_dim == 0)
-        return true; // 旧契：无组合约束
-    if (sliding_window <= 0)
-        return false;
-    if (prefill_len.empty())
-        return false;
-    for (const int p : prefill_len) {
-        if (p <= 0)
-            return false;
-    }
-    return true;
-}
+bool SlidingHeadDimComboValid(int sliding_window, int sw_head_dim, const std::vector<int>& prefill_len) noexcept;
 
 /// 滑窗层 KV 序列容量 + mask 列宽（sliding_kv_seq_dim_rebind 唯一口径 D4/D5）：
 /// 仅新契（sliding_window_head_dim>0，由调用方判定）调用；sw>0 且 P>0 →
@@ -275,6 +211,7 @@ public:
     // ── 前向面 ──
     Status SetInputData(const std::shared_ptr<ITensorBuffer>& data);
     Status Forward(const ForwardOptions& opts);
+    Status ForwardPrefill(const ForwardOptions& opts);
     // 精度验证通道：跳过 InputAssembler，直接用已填充的 input_tensors_ 调
     // model_manager->Run()。golden 二进制文件直接灌入输入工位后前向，不经过 assembler
     // 填 position_ids/attention_mask/KV 光标等。调用方须自行填充全部输入工位。
@@ -307,6 +244,38 @@ public:
     ModelExecutor& operator=(ModelExecutor&&) noexcept;
 
 private:
+    Status ForwardImpl(const ForwardOptions& opts, bool isPrefill);
+    struct SlotCounts {
+        int kv = 0;
+        int conv = 0;
+        int recurrent = 0;
+    };
+    struct StateShapes {
+        const TensorDesc* conv = nullptr;
+        const TensorDesc* recurrent = nullptr;
+    };
+
+    Status RestoreGraph(const ArtifactSource& omc, std::shared_ptr<hiai::IBuiltModel>& built);
+    Status InitializeGraph(const ArtifactSource& omc, const std::string& weight, uint32_t share_weights_model_id,
+                           std::shared_ptr<hiai::IBuiltModel>& built);
+    Status RegisterKvInput(const TensorDesc& d, const ModelConfig& config, int layer, bool is_value);
+    Status RegisterStateInput(const TensorDesc& d, const ModelConfig& config, int state_layer, int state_kind);
+    Status RebindKvSlots(KvCachePool& pool, const std::vector<std::array<std::size_t, 3>>& slots,
+                         std::vector<std::shared_ptr<ITensorBuffer>>& tensors, bool output);
+    Status RegisterGraphInput(const TensorDesc& d, const ModelConfig& config, SlotCounts& counts);
+    Status RegisterGraphInputs(const std::vector<TensorDesc>& in_descs, const ModelConfig& config, SlotCounts& counts);
+    Status ValidateGraphInputs(const std::vector<TensorDesc>& in_descs, const SlotCounts& counts);
+    bool MatchesKvShape(const TensorDesc& d) const;
+    StateShapes FindStateShapes() const;
+    Status RegisterKvOutput(const TensorDesc& d, int index);
+    Status RegisterStateOutput(const TensorDesc& d, const StateShapes& shapes, bool same_shape, SlotCounts& counts,
+                               bool& bound);
+    Status RegisterGraphOutputs(const std::vector<TensorDesc>& out_descs, const SlotCounts& inputs, SlotCounts& counts);
+    Status ValidateGraphOutputs(const SlotCounts& input, const SlotCounts& output);
+    Status RegisterGraphTensors(const std::shared_ptr<hiai::IBuiltModel>& built, const ModelConfig& config,
+                                int seq_len);
+    Status LoadWeights(const std::string& weight, int seq_len, std::int64_t graph_start);
+
     /// dump 轮次分配：dump 开启时自增并返回新轮次号（forward_mutex_ 已被
     /// Forward/ForwardRaw 持有，此处无需再取锁）；未开启返回当前值不自增。
     std::size_t NextDumpRound();

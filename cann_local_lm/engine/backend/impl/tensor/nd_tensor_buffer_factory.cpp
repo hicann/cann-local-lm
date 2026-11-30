@@ -15,9 +15,9 @@ std::shared_ptr<INDTensorBuffer> CreateNDTensorBuffer(const NDTensorDesc& tensor
 std::shared_ptr<INDTensorBuffer> CreateNDTensorBufferNoCopy(const NDTensorDesc& tensorDesc, const void* data,
                                                             size_t dataSize)
 {
-    (void)tensorDesc;
-    (void)data;
-    (void)dataSize;
+    static_cast<void>(tensorDesc);
+    static_cast<void>(data);
+    static_cast<void>(dataSize);
     CANN_LLM_LOGE("Not Support.");
     return nullptr;
 }

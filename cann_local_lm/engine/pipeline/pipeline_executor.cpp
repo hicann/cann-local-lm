@@ -10,6 +10,7 @@
 #include <fstream>
 #include <optional>
 #include <future> // std::async/future：L1 embedding 双段并行 + L5 tokenizer 并行（perf_optimize.md）
+#include <type_traits>
 #include <utility>
 
 namespace cann_local_lm::engine {
@@ -41,8 +42,9 @@ struct ParseOutcome {
 /// 整型容错提取：JSON number 或数字字符串（"1" 与 1 等价，REQ-02）；其余 → nullopt
 std::optional<long long> AsInt(const nlohmann::json& v)
 {
-    if (v.is_number_integer())
+    if (v.is_number_integer()) {
         return v.get<long long>();
+    }
     if (v.is_string()) {
         try {
             return std::stoll(v.get<std::string>());
@@ -59,8 +61,9 @@ std::optional<std::vector<char>> ResolveMetaJson(const ModelArtifact& artifact, 
 {
     auto read_file = [](const std::string& p) -> std::optional<std::vector<char>> {
         std::ifstream f(p, std::ios::binary);
-        if (!f)
+        if (!f) {
             return std::nullopt;
+        }
         return std::vector<char>(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
     };
     if (artifact.meta_json.data.data != nullptr && artifact.meta_json.data.size > 0) {
@@ -77,8 +80,9 @@ std::optional<std::vector<char>> ResolveMetaJson(const ModelArtifact& artifact, 
     }
     // 同名派生（prefill 图位优先；仅基于 path 字段——D-17）
     for (const ArtifactSource* omc : {&artifact.prefill_omc, &artifact.decode_omc}) {
-        if (omc->path.empty())
+        if (omc->path.empty()) {
             continue;
+        }
         std::filesystem::path candidate(omc->path);
         candidate.replace_extension(".json");
         auto bytes = read_file(candidate.string());
@@ -91,8 +95,8 @@ std::optional<std::vector<char>> ResolveMetaJson(const ModelArtifact& artifact, 
 }
 
 /// 桩等效默认：KV 形状参数缺省值（与旧硬编码现状逐值一致，TC_104 回归锚点）
-constexpr int kStubKvHeads = 4;
-constexpr int kStubHeadDim = 8;
+constexpr int STUB_KV_HEADS = 4;
+constexpr int STUB_HEAD_DIM = 8;
 
 /// 桩默认（与变更前现状逐值一致，TC_104 回归锚点）
 ModelConfig StubModelConfig()
@@ -100,215 +104,165 @@ ModelConfig StubModelConfig()
     ModelConfig mc;
     mc.kv_cache_max_len = 16; // 现状 max_seq_len 桩值
     mc.num_hidden_layers = 2; // 现状 KV 池层数硬编码
-    mc.num_attention_kv_heads = kStubKvHeads;
-    mc.num_attention_head_dims = kStubHeadDim;
+    mc.num_attention_kv_heads = STUB_KV_HEADS;
+    mc.num_attention_head_dims = STUB_HEAD_DIM;
     // batch_num=0（未供给，decode_batch_size 链回退）、kv_cache_type 空（消费点回退 FLOAT16）
     return mc;
 }
 
-/// model_config 段 → ModelConfig。字段类型不符 / 容量非法 → false（段降级，TC_204）
+template <typename T>
+bool ReadIntegralField(const nlohmann::json& section, const char* key, T* out)
+{
+    const auto it = section.find(key);
+    if (it == section.end() || it->is_null()) {
+        return true;
+    }
+    const auto value = AsInt(*it);
+    if (!value) {
+        return false;
+    }
+    *out = static_cast<T>(*value);
+    return true;
+}
+
+template <typename T>
+bool ReadScalarField(const nlohmann::json& section, const char* key, T* out)
+{
+    const auto it = section.find(key);
+    if (it == section.end() || it->is_null()) {
+        return true;
+    }
+    if constexpr (std::is_same_v<T, std::string>) {
+        if (!it->is_string()) {
+            return false;
+        }
+    } else {
+        static_assert(std::is_same_v<T, bool>);
+        if (!it->is_boolean()) {
+            return false;
+        }
+    }
+    *out = it->get<T>();
+    return true;
+}
+
+bool ReadIntArray(const nlohmann::json& section, const char* key, std::vector<int>* out)
+{
+    const auto it = section.find(key);
+    if (it == section.end() || it->is_null()) {
+        return true;
+    }
+    if (!it->is_array()) {
+        return false;
+    }
+    for (const auto& item : *it) {
+        const auto value = AsInt(item);
+        if (!value) {
+            return false;
+        }
+        out->push_back(static_cast<int>(*value));
+    }
+    return true;
+}
+
+bool ReadLayerTypes(const nlohmann::json& section, ModelConfig* model)
+{
+    const auto it = section.find("layer_types");
+    if (it == section.end() || it->is_null()) {
+        return true;
+    }
+    if (!it->is_array()) {
+        return false;
+    }
+    std::vector<std::string> types;
+    types.reserve(it->size());
+    for (const auto& item : *it) {
+        if (!item.is_string()) {
+            return false;
+        }
+        auto type = item.get<std::string>();
+        if (type != "full_attention" && type != "linear_attention" && type != "sliding_attention") {
+            return false;
+        }
+        types.push_back(std::move(type));
+    }
+    if (static_cast<int>(types.size()) != model->num_hidden_layers) {
+        return false;
+    }
+    model->layer_types = std::move(types);
+    return true;
+}
+
+bool ReadCacheFields(const nlohmann::json& sec, ModelConfig* mc)
+{
+    mc->num_attention_kv_heads = STUB_KV_HEADS;
+    mc->num_attention_head_dims = STUB_HEAD_DIM;
+    return ReadIntegralField(sec, "num_attention_kv_heads", &mc->num_attention_kv_heads) &&
+           ReadIntegralField(sec, "num_attention_head_dims", &mc->num_attention_head_dims) &&
+           ReadIntegralField(sec, "batch_num", &mc->batch_num) &&
+           ReadScalarField(sec, "kv_cache_type", &mc->kv_cache_type) &&
+           ReadIntegralField(sec, "sliding_window", &mc->sliding_window) && mc->sliding_window >= 0 &&
+           ReadIntegralField(sec, "sliding_window_head_dim", &mc->sliding_window_head_dim) &&
+           mc->sliding_window_head_dim >= 0 &&
+           SlidingHeadDimComboValid(mc->sliding_window, mc->sliding_window_head_dim, mc->prefill_len) &&
+           ReadIntegralField(sec, "init_token_len", &mc->init_token_len) && mc->init_token_len >= 0 &&
+           mc->init_token_len < mc->kv_cache_max_len;
+}
+
+/// model_config 段 → ModelConfig。字段类型不符 / 容量非法 → false。
 bool ParseModelSection(const nlohmann::json& sec, ModelConfig* out)
 {
     ModelConfig mc;
-    auto get_int = [&](const char* key, int* dst) -> bool {
-        auto it = sec.find(key);
-        if (it == sec.end() || it->is_null())
-            return true; // 缺省 = 默认值
-        auto v = AsInt(*it);
-        if (!v)
-            return false;
-        *dst = static_cast<int>(*v);
-        return true;
-    };
-    auto get_str = [&](const char* key, std::string* dst) -> bool {
-        auto it = sec.find(key);
-        if (it == sec.end() || it->is_null())
-            return true;
-        if (!it->is_string())
-            return false;
-        *dst = it->get<std::string>();
-        return true;
-    };
-    auto get_arr = [&](const char* key, std::vector<int>* dst) -> bool {
-        auto it = sec.find(key);
-        if (it == sec.end() || it->is_null())
-            return true;
-        if (!it->is_array())
-            return false;
-        for (const auto& e : *it) {
-            auto n = AsInt(e);
-            if (!n)
-                return false;
-            dst->push_back(static_cast<int>(*n));
-        }
-        return true;
-    };
-    if (!get_int("hidden_size", &mc.hidden_size))
+    if (!ReadIntegralField(sec, "hidden_size", &mc.hidden_size) ||
+        !ReadIntegralField(sec, "max_io_tokens", &mc.max_io_tokens) || mc.max_io_tokens <= 0 ||
+        !ReadScalarField(sec, "model_type", &mc.model_type) ||
+        !ReadIntegralField(sec, "num_hidden_layers", &mc.num_hidden_layers) ||
+        !ReadIntegralField(sec, "pad_token_id", &mc.pad_token_id) ||
+        !ReadIntegralField(sec, "kv_cache_max_len", &mc.kv_cache_max_len) ||
+        !ReadIntegralField(sec, "vocab_size", &mc.vocab_size) ||
+        !ReadIntegralField(sec, "vocab_align_size", &mc.vocab_align_size) ||
+        !ReadIntArray(sec, "prefill_len", &mc.prefill_len) || !ReadIntArray(sec, "decode_len", &mc.decode_len) ||
+        !ReadScalarField(sec, "kv_cache_format", &mc.kv_cache_format)) {
         return false;
-    if (!get_int("max_io_tokens", &mc.max_io_tokens))
-        return false;
-    // REQ-9 预算闸：显式配置 ≤0 = 配置非法 → 段降级（同 sliding_window 负值
-    // 口径——静默降默认会让配置者拿到相反行为，宁拒勿错；键缺失/null 不写
-    // dst，字段默认 4096 即缺省值）
-    if (mc.max_io_tokens <= 0)
-        return false;
-    if (!get_str("model_type", &mc.model_type))
-        return false;
-    if (!get_int("num_hidden_layers", &mc.num_hidden_layers))
-        return false;
-    if (!get_int("pad_token_id", &mc.pad_token_id))
-        return false;
-    if (!get_int("kv_cache_max_len", &mc.kv_cache_max_len))
-        return false;
-    { // vocab 系（size_t 承载）
-        auto it = sec.find("vocab_size");
-        if (it != sec.end() && !it->is_null()) {
-            auto n = AsInt(*it);
-            if (!n)
-                return false;
-            mc.vocab_size = static_cast<size_t>(*n);
-        }
-        it = sec.find("vocab_align_size");
-        if (it != sec.end() && !it->is_null()) {
-            auto n = AsInt(*it);
-            if (!n)
-                return false;
-            mc.vocab_align_size = static_cast<size_t>(*n);
-        }
     }
-    if (!get_arr("prefill_len", &mc.prefill_len))
+    if (!ReadCacheFields(sec, &mc) || !ReadLayerTypes(sec, &mc) || mc.kv_cache_max_len <= 0 ||
+        mc.num_hidden_layers <= 0 || mc.num_attention_kv_heads <= 0 || mc.num_attention_head_dims <= 0) {
         return false;
-    if (!get_arr("decode_len", &mc.decode_len))
-        return false;
-    if (!get_str("kv_cache_format", &mc.kv_cache_format))
-        return false;
-    // KV 形状/类型：kv_heads/head_dims 缺省 = 桩等效默认（旧硬编码现状）；batch_num
-    // 缺省 = 0（未供给）；kv_cache_type 缺省 = 空（消费点回退 FLOAT16）
-    mc.num_attention_kv_heads = kStubKvHeads;
-    mc.num_attention_head_dims = kStubHeadDim;
-    if (!get_int("num_attention_kv_heads", &mc.num_attention_kv_heads))
-        return false;
-    if (!get_int("num_attention_head_dims", &mc.num_attention_head_dims))
-        return false;
-    if (!get_int("batch_num", &mc.batch_num))
-        return false;
-    if (!get_str("kv_cache_type", &mc.kv_cache_type))
-        return false;
-    // Gemma4 滑窗宽（docs/mask_fill.md D7）：缺省 0 = 无滑窗；负值 = 配置非法 →
-    // 段降级（与容量非法同口径：显式拒绝优于静默当作无滑窗产出错误模型行为）
-    if (!get_int("sliding_window", &mc.sliding_window))
-        return false;
-    if (mc.sliding_window < 0)
-        return false;
-    // 滑窗层 KV 末维（sliding_kv_seq_dim_rebind 新图契约 flag）：缺省 0 = 未配置
-    // → 旧契（滑窗层与 full 层同形期望 kv_max×head_dim，mask_sliding 走 kv_max
-    // 大环）；>0 = 新契（新图）：滑窗层序列轴期望 = W+P、末维期望 = 本值。
-    // 越界组合 → 段降级（D10 宁拒勿错）：新契须 sw>0 且 prefill 档非空全正，
-    // 否则 C = W+P 算不出，静默兜底会让配置者拿到错误形状期望。组合校验与
-    // golden_verify ParseModelConfig 共用 SlidingHeadDimComboValid 单源。
-    if (!get_int("sliding_window_head_dim", &mc.sliding_window_head_dim))
-        return false;
-    if (!SlidingHeadDimComboValid(mc.sliding_window, mc.sliding_window_head_dim, mc.prefill_len))
-        return false;
-    // KV 锚定段（prompt_cache_design.md §2.4）：缺省 0 =
-    // 无锚定段（全缓冲圆环，零行为变化）；0 < v < kv_cache_max_len = 锚定段长。
-    // 越界（< 0 / ≥ kv_max）= 配置非法 → 段降级（同 sliding_window 口径：
-    // 静默降 0 会让"想保护全缓冲"的配置者拿到相反行为，宁拒勿错）
-    if (!get_int("init_token_len", &mc.init_token_len))
-        return false;
-    if (mc.init_token_len < 0 || mc.init_token_len >= mc.kv_cache_max_len)
-        return false;
-    // Qwen3.5 层型映射表（support_qwen3.5.md §4.2）：键缺失/null → 空（全
-    // full_attention，零行为变化）；非数组/元素非字符串/长度≠num_hidden_layers/
-    // 取值 ∉ {"full_attention","linear_attention","sliding_attention"} → 段降级
-    // false（层表残缺不采信；gemma4 滑窗层 sliding_attention 亦进 KV 池——
-    // 新契期望 [b,h,W+P,sw_head_dim]、旧契与 full 层同形，KvCachePool 构造消费）
-    if (auto it = sec.find("layer_types"); it != sec.end() && !it->is_null()) {
-        if (!it->is_array())
-            return false;
-        std::vector<std::string> types;
-        types.reserve(it->size());
-        for (const auto& e : *it) {
-            if (!e.is_string())
-                return false;
-            const auto& s = e.get<std::string>();
-            if (s != "full_attention" && s != "linear_attention" && s != "sliding_attention")
-                return false;
-            types.push_back(s);
-        }
-        if (static_cast<int>(types.size()) != mc.num_hidden_layers)
-            return false;
-        mc.layer_types = std::move(types);
     }
-    // 容量合法性（解析层；非法 → 段降级；加载层另有直调校验，TC_106）
-    if (mc.kv_cache_max_len <= 0 || mc.num_hidden_layers <= 0 || mc.num_attention_kv_heads <= 0 ||
-        mc.num_attention_head_dims <= 0)
-        return false;
     *out = mc;
     return true;
 }
 
-/// tokenizer_config 段 → TokenizerConfig（pad 跨段自 model 段快照）。类型不符 → false
+bool ReadSpecialTokens(const nlohmann::json& section, TokenizerConfig* tokenizer)
+{
+    const auto it = section.find("special_tokens");
+    if (it == section.end() || it->is_null()) {
+        return true;
+    }
+    if (!it->is_object()) {
+        return false;
+    }
+    for (auto element = it->begin(); element != it->end(); ++element) {
+        const auto value = AsInt(element.value());
+        if (!value) {
+            return false;
+        }
+        tokenizer->special_tokens[element.key()] = static_cast<int>(*value);
+    }
+    return true;
+}
+
+/// tokenizer_config 段 → TokenizerConfig（pad 跨段自 model 段快照）。
 bool ParseTokenizerSection(const nlohmann::json& sec, int pad_from_model, TokenizerConfig* out)
 {
     TokenizerConfig tk;
-    auto it = sec.find("tokenizer_file");
-    if (it != sec.end() && !it->is_null()) {
-        if (!it->is_string())
-            return false;
-        tk.tokenizer_file = it->get<std::string>();
-    }
-    auto get_int = [&](const char* key, int* dst) -> bool {
-        auto i = sec.find(key);
-        if (i == sec.end() || i->is_null())
-            return true;
-        auto v = AsInt(*i);
-        if (!v)
-            return false;
-        *dst = static_cast<int>(*v);
-        return true;
-    };
-    auto get_str = [&](const char* key, std::string* dst) -> bool {
-        auto i = sec.find(key);
-        if (i == sec.end() || i->is_null())
-            return true;
-        if (!i->is_string())
-            return false;
-        *dst = i->get<std::string>();
-        return true;
-    };
-    if (!get_int("bos_token_id", &tk.bos_token_id))
+    if (!ReadScalarField(sec, "tokenizer_file", &tk.tokenizer_file) ||
+        !ReadIntegralField(sec, "bos_token_id", &tk.bos_token_id) ||
+        !ReadIntegralField(sec, "eos_token_id", &tk.eos_token_id) ||
+        !ReadScalarField(sec, "bos_token", &tk.bos_token) || !ReadScalarField(sec, "eos_token", &tk.eos_token) ||
+        !ReadScalarField(sec, "add_bos", &tk.add_bos) || !ReadScalarField(sec, "add_eos", &tk.add_eos) ||
+        !ReadSpecialTokens(sec, &tk)) {
         return false;
-    if (!get_int("eos_token_id", &tk.eos_token_id))
-        return false;
-    if (!get_str("bos_token", &tk.bos_token))
-        return false;
-    if (!get_str("eos_token", &tk.eos_token))
-        return false;
-    // 注入开关（B2 通道来源）：bool 缺省 = false（零注入）；类型不符 → 段降级
-    auto get_bool = [&](const char* key, bool* dst) -> bool {
-        auto i = sec.find(key);
-        if (i == sec.end() || i->is_null())
-            return true;
-        if (!i->is_boolean())
-            return false;
-        *dst = i->get<bool>();
-        return true;
-    };
-    if (!get_bool("add_bos", &tk.add_bos))
-        return false;
-    if (!get_bool("add_eos", &tk.add_eos))
-        return false;
-    auto st = sec.find("special_tokens");
-    if (st != sec.end() && !st->is_null()) {
-        if (!st->is_object())
-            return false;
-        for (auto el = st->begin(); el != st->end(); ++el) {
-            auto v = AsInt(el.value());
-            if (!v)
-                return false;
-            tk.special_tokens[el.key()] = static_cast<int>(*v);
-        }
     }
     tk.pad_token_id = pad_from_model;
     *out = tk;
@@ -318,12 +272,14 @@ bool ParseTokenizerSection(const nlohmann::json& sec, int pad_from_model, Tokeni
 /// embedding_config 段 → EmbeddingConfig（vocab/hidden 跨段自 model 段；D-12 直参零中间结构）
 bool ParseEmbeddingSection(const nlohmann::json& sec, size_t vocab, size_t hidden, EmbeddingConfig* out)
 {
-    auto get_str = [&](const char* key) -> std::optional<std::string> {
+    auto get_str = [&sec](const char* key) -> std::optional<std::string> {
         auto it = sec.find(key);
-        if (it == sec.end() || it->is_null())
+        if (it == sec.end() || it->is_null()) {
             return std::string(); // 缺省 = 空串
-        if (!it->is_string())
+        }
+        if (!it->is_string()) {
             return std::nullopt; // 类型不符 = 段降级
+        }
         return it->get<std::string>();
     };
     const auto weights = get_str("embedding_weights");
@@ -337,13 +293,77 @@ bool ParseEmbeddingSection(const nlohmann::json& sec, size_t vocab, size_t hidde
     // FromSection 缺省 fp16，类型不符 → 段降级
     const auto identity_type = get_str("token_identity_type");
     const auto identity_stype = get_str("token_identity_scale_type");
-    if (!weights || !type || !stype || !qmode || !lmode)
+    if (!weights || !type || !stype || !qmode || !lmode) {
         return false;
-    if (!identity_type || !identity_stype)
+    }
+    if (!identity_type || !identity_stype) {
         return false;
+    }
     return EmbeddingConfig::FromSection(*weights, *type, *stype, *qmode, *lmode, *identity_type, *identity_stype, vocab,
                                         hidden, out)
         .ok();
+}
+
+void ParseModelConfig(const nlohmann::json& doc, ParseOutcome& po)
+{
+    // model 段先行（跨段快照：pad/vocab/hidden）。
+    // C-1：能走到此处 ⇒ meta_json 有供给意图且语法合法；
+    // 关键段（model_config）缺失/为空/字段非法 ⇒ config_fatal——桩默认值
+    // （kv_len=16、layers=2 等假配置）会在 Load/形状修正处批量爆炸，错误归因失真。
+    auto mit = doc.find("model_config");
+    if (mit != doc.end() && mit->is_object() && !mit->empty()) {
+        po.model_parsed = ParseModelSection(*mit, &po.model);
+        if (!po.model_parsed) {
+            po.warnings.push_back("model_config: 字段类型非法或容量非法（kv_cache_max_len/num_hidden_layers ≤ 0）");
+            po.config_fatal = true;
+            po.fatal_reason = "model_config: 字段类型非法或容量非法";
+        }
+    } else {
+        po.warnings.push_back("model_config: 段缺失或为空");
+        po.config_fatal = true;
+        po.fatal_reason = "model_config: 段缺失或为空";
+    }
+    if (!po.model_parsed) {
+        po.model = StubModelConfig();
+    }
+}
+
+void ParseTokenizerConfig(const nlohmann::json& doc, ParseOutcome& po)
+{
+    // tokenizer 段（pad 跨段：model 段 Parsed 才取值，否则 -1——F-02 段间影响）
+    auto tit = doc.find("tokenizer_config");
+    if (tit != doc.end() && tit->is_object() && !tit->empty()) {
+        const int pad = po.model_parsed ? po.model.pad_token_id : -1;
+        if (!ParseTokenizerSection(*tit, pad, &po.tokenizer)) {
+            po.warnings.push_back("tokenizer_config: 字段类型非法");
+            po.tokenizer = TokenizerConfig{};
+        }
+    } else {
+        po.warnings.push_back("tokenizer_config: 段缺失或为空");
+    }
+}
+
+void ParseEmbeddingConfig(const nlohmann::json& doc, ParseOutcome& po)
+{
+    // embedding 段（vocab/hidden 跨段：model 段 Parsed 取其值，否则 0——延迟失败 D-09#2）
+    auto eit = doc.find("embedding_config");
+    if (eit != doc.end() && eit->is_object() && !eit->empty()) {
+        const size_t vocab = po.model_parsed ? po.model.vocab_size : 0;
+        const size_t hidden = po.model_parsed ? static_cast<size_t>(po.model.hidden_size) : 0;
+        // embedding_dequant_scale 键已废弃（embedding_weights 单文件含全部
+        // scale 段）；残留非空 → WARN（仅诊断，不降段）
+        auto stale = eit->find("embedding_dequant_scale");
+        if (stale != eit->end() && stale->is_string() && !stale->get<std::string>().empty()) {
+            po.warnings.push_back("embedding_config: embedding_dequant_scale 已废弃"
+                                  "(embedding_weights 单文件含全部 scale 段)，该键被忽略");
+        }
+        if (!ParseEmbeddingSection(*eit, vocab, hidden, &po.embedding)) {
+            po.warnings.push_back("embedding_config: 字段类型非法或枚举未知/配置矛盾");
+            po.embedding = EmbeddingConfig{}; // tokenId 路径
+        }
+    } else {
+        po.warnings.push_back("embedding_config: 段缺失或为空");
+    }
 }
 
 /// 总步骤：获取 → 语法检查 → 三段解析（段间隔离）→ 优先级链。
@@ -389,57 +409,9 @@ ParseOutcome ParseConfigs(const ModelArtifact& artifact, const EngineOptions& op
         return po;
     }
 
-    // model 段先行（跨段快照：pad/vocab/hidden）。
-    // C-1：能走到此处 ⇒ meta_json 有供给意图且语法合法；
-    // 关键段（model_config）缺失/为空/字段非法 ⇒ config_fatal——桩默认值
-    // （kv_len=16、layers=2 等假配置）会在 Load/形状修正处批量爆炸，错误归因失真。
-    auto mit = doc.find("model_config");
-    if (mit != doc.end() && mit->is_object() && !mit->empty()) {
-        po.model_parsed = ParseModelSection(*mit, &po.model);
-        if (!po.model_parsed) {
-            po.warnings.push_back("model_config: 字段类型非法或容量非法（kv_cache_max_len/num_hidden_layers ≤ 0）");
-            po.config_fatal = true;
-            po.fatal_reason = "model_config: 字段类型非法或容量非法";
-        }
-    } else {
-        po.warnings.push_back("model_config: 段缺失或为空");
-        po.config_fatal = true;
-        po.fatal_reason = "model_config: 段缺失或为空";
-    }
-    if (!po.model_parsed)
-        po.model = StubModelConfig();
-
-    // tokenizer 段（pad 跨段：model 段 Parsed 才取值，否则 -1——F-02 段间影响）
-    auto tit = doc.find("tokenizer_config");
-    if (tit != doc.end() && tit->is_object() && !tit->empty()) {
-        const int pad = po.model_parsed ? po.model.pad_token_id : -1;
-        if (!ParseTokenizerSection(*tit, pad, &po.tokenizer)) {
-            po.warnings.push_back("tokenizer_config: 字段类型非法");
-            po.tokenizer = TokenizerConfig{};
-        }
-    } else {
-        po.warnings.push_back("tokenizer_config: 段缺失或为空");
-    }
-
-    // embedding 段（vocab/hidden 跨段：model 段 Parsed 取其值，否则 0——延迟失败 D-09#2）
-    auto eit = doc.find("embedding_config");
-    if (eit != doc.end() && eit->is_object() && !eit->empty()) {
-        const size_t vocab = po.model_parsed ? po.model.vocab_size : 0;
-        const size_t hidden = po.model_parsed ? static_cast<size_t>(po.model.hidden_size) : 0;
-        // embedding_dequant_scale 键已废弃（embedding_weights 单文件含全部
-        // scale 段）；残留非空 → WARN（仅诊断，不降段）
-        auto stale = eit->find("embedding_dequant_scale");
-        if (stale != eit->end() && stale->is_string() && !stale->get<std::string>().empty()) {
-            po.warnings.push_back("embedding_config: embedding_dequant_scale 已废弃"
-                                  "(embedding_weights 单文件含全部 scale 段)，该键被忽略");
-        }
-        if (!ParseEmbeddingSection(*eit, vocab, hidden, &po.embedding)) {
-            po.warnings.push_back("embedding_config: 字段类型非法或枚举未知/配置矛盾");
-            po.embedding = EmbeddingConfig{}; // tokenId 路径
-        }
-    } else {
-        po.warnings.push_back("embedding_config: 段缺失或为空");
-    }
+    ParseModelConfig(doc, po);
+    ParseTokenizerConfig(doc, po);
+    ParseEmbeddingConfig(doc, po);
 
     // 优先级链（REQ-03）：prefill_len[0] > options.default_chunk_size > 1024
     po.prefill_chunk_size = (po.model_parsed && !po.model.prefill_len.empty()) ?
@@ -509,12 +481,15 @@ std::unique_ptr<TokenizerBase> MakeTokenizer(const TokenizerConfig& cfg, Algorit
 /// 空 = 默认 BPE（保持既有行为）；未知值 WARN 后回退 BPE（降级不阻断口径）。
 Algorithm ResolveTokenizerAlgorithm(const std::string& type)
 {
-    if (type.empty() || type == "BPE")
+    if (type.empty() || type == "BPE") {
         return Algorithm::BPE;
-    if (type == "Qwen")
+    }
+    if (type == "Qwen") {
         return Algorithm::Qwen;
-    if (type == "SPM")
+    }
+    if (type == "SPM") {
         return Algorithm::SPM;
+    }
     CANN_LLM_LOGW("config.load.tokenizer_type: unknown '%s', fallback BPE", type.c_str());
     return Algorithm::BPE;
 }
@@ -526,12 +501,14 @@ Algorithm ResolveTokenizerAlgorithm(const std::string& type)
 /// 同 ResolveTokenizerAlgorithm）。
 DataType ResolveKvCacheDtype(const std::string& type)
 {
-    if (type.empty())
+    if (type.empty()) {
         return DataType::FLOAT16;
+    }
     std::string low = type;
     for (char& c : low) { // ASCII 小写化（dtype 名均为 ASCII）
-        if (c >= 'A' && c <= 'Z')
+        if (c >= 'A' && c <= 'Z') {
             c = static_cast<char>(c - 'A' + 'a');
+        }
     }
     static const struct {
         const char* name;
@@ -555,8 +532,9 @@ DataType ResolveKvCacheDtype(const std::string& type)
         {"uint32", DataType::UINT32},
     };
     for (const auto& e : kDtypeMap) {
-        if (low == e.name)
+        if (low == e.name) {
             return e.dt;
+        }
     }
     CANN_LLM_LOGW("config.load.kv_cache_type: unknown '%s', fallback FLOAT16", type.c_str());
     return DataType::FLOAT16;
@@ -648,11 +626,13 @@ SlotProbe ProbeInputSlot(const ModelExecutor& executor, const std::string& name)
 {
     const auto& idx = executor.InputNameIndex();
     auto it = idx.find(name);
-    if (it == idx.end())
+    if (it == idx.end()) {
         return {};
+    }
     const auto& tensors = executor.InputTensors();
-    if (it->second >= tensors.size() || !tensors[it->second])
+    if (it->second >= tensors.size() || !tensors[it->second]) {
         return {};
+    }
 
     SlotProbe p;
     p.found = true;
@@ -671,23 +651,37 @@ SlotProbe ProbeInputSlot(const ModelExecutor& executor, const std::string& name)
     return p;
 }
 
-/// 完整打印 ParsedConfigs（构造观测点，M-08）
-void LogParsedConfigs(const ModelConfig& model, const TokenizerConfig& tokenizer, const EmbeddingConfig& embedding,
-                      Algorithm algorithm, DataType kv_cache_dtype, int prefill_chunk_size, int decode_batch_size)
+void LogLayerTypes(const ModelConfig& model)
 {
-    CANN_LLM_LOGI("=== ParsedConfigs ===");
-    CANN_LLM_LOGI("  prefill_chunk_size = %d", prefill_chunk_size);
-    CANN_LLM_LOGI("  decode_batch_size  = %d", decode_batch_size);
-    CANN_LLM_LOGI("  algorithm          = %s", AlgorithmName(algorithm));
-    CANN_LLM_LOGI("  kv_cache_dtype     = %s", DataTypeName(kv_cache_dtype));
+    size_t full = 0;
+    size_t sliding = 0;
+    size_t linear = 0;
+    for (const auto& t : model.layer_types) {
+        if (t == "linear_attention") {
+            ++linear;
+        } else if (t == "sliding_attention") {
+            ++sliding;
+        } else {
+            ++full;
+        }
+    }
+    if (model.layer_types.empty()) {
+        CANN_LLM_LOGI("    layer_types             = absent");
+    } else {
+        CANN_LLM_LOGI("    layer_types             = [full×%zu, sliding×%zu, linear×%zu]", full, sliding, linear);
+    }
+}
 
+void LogModelConfig(const ModelConfig& model)
+{
     // ModelConfig
     CANN_LLM_LOGI("  --- ModelConfig ---");
     auto join = [](const std::vector<int>& v) -> std::string {
         std::string s = "[";
         for (size_t i = 0; i < v.size(); ++i) {
-            if (i)
+            if (i) {
                 s += ",";
+            }
             s += std::to_string(v[i]);
         }
         s += "]";
@@ -709,26 +703,13 @@ void LogParsedConfigs(const ModelConfig& model, const TokenizerConfig& tokenizer
     CANN_LLM_LOGI("    sliding_window          = %d", model.sliding_window);
     CANN_LLM_LOGI("    sliding_window_head_dim = %d", model.sliding_window_head_dim);
     CANN_LLM_LOGI("    init_token_len          = %d", model.init_token_len);
-    { // layer_types 摘要（support_qwen3.5.md §4.2）：空打印 absent
-        size_t full = 0, sliding = 0, linear = 0;
-        for (const auto& t : model.layer_types) {
-            if (t == "linear_attention") {
-                ++linear;
-            } else if (t == "sliding_attention") {
-                ++sliding;
-            } else {
-                ++full;
-            }
-        }
-        if (model.layer_types.empty()) {
-            CANN_LLM_LOGI("    layer_types             = absent");
-        } else {
-            CANN_LLM_LOGI("    layer_types             = [full×%zu, sliding×%zu, linear×%zu]", full, sliding, linear);
-        }
-    }
+    LogLayerTypes(model);
     CANN_LLM_LOGI("    prefill_len             = %s", join(model.prefill_len).c_str());
     CANN_LLM_LOGI("    decode_len              = %s", join(model.decode_len).c_str());
+}
 
+void LogTokenizerConfig(const TokenizerConfig& tokenizer)
+{
     // TokenizerConfig
     CANN_LLM_LOGI("  --- TokenizerConfig ---");
     CANN_LLM_LOGI("    tokenizer_file     = %s", tokenizer.tokenizer_file.c_str());
@@ -746,7 +727,10 @@ void LogParsedConfigs(const ModelConfig& model, const TokenizerConfig& tokenizer
             CANN_LLM_LOGI("      special_token: %s -> %d", k.c_str(), v);
         }
     }
+}
 
+void LogEmbeddingConfig(const EmbeddingConfig& embedding)
+{
     // EmbeddingConfig
     CANN_LLM_LOGI("  --- EmbeddingConfig ---");
     CANN_LLM_LOGI("    table_path   = %s", embedding.table_path.c_str());
@@ -761,7 +745,6 @@ void LogParsedConfigs(const ModelConfig& model, const TokenizerConfig& tokenizer
     // 读取类型两项；启用与否依图工位，InitEmbedding_ 加载期观测）
     CANN_LLM_LOGI("    identity_type        = %s", EmbeddingTypeName(embedding.token_identity_type));
     CANN_LLM_LOGI("    identity_scale_type  = %s", EmbeddingScaleTypeName(embedding.token_identity_scale_type));
-    CANN_LLM_LOGI("=== End ParsedConfigs ===");
 }
 
 } // namespace
@@ -780,90 +763,50 @@ struct AutoregressivePipelineExecutor::ParsedConfigs {
     std::string fatal_reason;
 };
 
-AutoregressivePipelineExecutor::AutoregressivePipelineExecutor(const ModelArtifact& artifact,
-                                                               const EngineOptions& options)
-    : parsed_([artifact, &options]() -> std::unique_ptr<ParsedConfigs> {
-          // ① 解析步骤（恒成功；降级 WARN 逐条落日志——D-16 全量口径）
-          ParseOutcome po = ParseConfigs(artifact, options);
-          for (const auto& w : po.warnings) {
-              CANN_LLM_LOGW("config.load.section: %s", w.c_str());
-          }
-          auto pc = std::make_unique<ParsedConfigs>();
-          pc->model = po.model;
-          pc->tokenizer = po.tokenizer;
-          pc->embedding = po.embedding;
-          pc->prefill_chunk_size = po.prefill_chunk_size;
-          pc->decode_batch_size = po.decode_batch_size;
-          pc->config_fatal = po.config_fatal; // C-1：三段 WARN 照发，门控在构造
-          pc->fatal_reason = po.fatal_reason;
-          // options 层覆盖（EngineOptions 显式供给优先于 meta_json）：
-          // tokenizer_path 非空 → 覆盖 tokenizer_file（词表供给的第二通道，优先级高）；
-          // tokenizer_type → 算法选择（空 = BPE 默认，未知 = WARN 回退）。
-          if (!options.tokenizer_path.empty()) {
-              pc->tokenizer.tokenizer_file = options.tokenizer_path;
-          }
-          pc->algorithm = ResolveTokenizerAlgorithm(options.tokenizer_type);
-          // kv_cache_type 解析终值（空/未知回退 FLOAT16；KvCachePool 构造消费）
-          pc->kv_cache_dtype = ResolveKvCacheDtype(po.model.kv_cache_type);
-          return pc;
-      }()),
-      // ② tokenizer 创建（词表路径驱动；失败置空不阻断，TC_107）——
-      //    L5（perf_optimize.md §3.5）：926ms 解析段改异步发起，与 ④ 执行器
-      //    Load（prefill 1733ms + decode 567ms）完全互掩；join 收口 + preprocessor
-      //    重接线全部前移到任何早退 return 之前（RAII guard 防 C-1/Load 失败
-      //    路径 async 悬挂）。初始化序此处只置空，构造体 :745 前发 async。
-      tokenizer_(nullptr),
-      prefill_executor_(/*pool=*/nullptr, /*asm_=*/nullptr, /*dfx=*/nullptr),
-      decode_executor_(/*pool=*/nullptr, /*asm_=*/nullptr, /*dfx=*/nullptr),
-      // ⑥ preprocessor/scheduler 接线（解析终值驱动——成员声明序保证 parsed_ 先就绪）
-      //    L5：tokenizer 接线后移构造尾（async join 后 SetTokenizer），
-      //    构造期传空（PreparePrefill 持空防御 INVALID_STATE，构造期无调用方）
-      preprocessor_(/*tokenizer=*/nullptr, &text_embedding_, parsed_->prefill_chunk_size),
-      scheduler_(&prefill_executor_, &decode_executor_, &preprocessor_, &text_embedding_, parsed_->decode_batch_size)
+std::unique_ptr<AutoregressivePipelineExecutor::ParsedConfigs> AutoregressivePipelineExecutor::BuildParsedConfigs(
+    const ModelArtifact& artifact, const EngineOptions& options)
 {
-    // ① async 解析 tokenizer.json（与 KV 池构造/执行器 Load 天然并行——
-    //    MakeTokenizer 只读 parsed_->tokenizer 配置与 tokenizer.json 文件，
-    //    与 executor Load/KV 池构造无共享写）。RAII guard：任何 return
-    //    路径（C-1 失败 / executor Load 失败 / identity 失败）析构时收口
-    //    join，async 线程不悬挂（R-1）。valid() 守卫：join 收口点先取走
-    //    future 后 guard 析构为 no-op（future::get 二次调用抛 future_error）。
-    std::future<std::unique_ptr<TokenizerBase>> tok_future = std::async(
-        std::launch::async,
-        [cfg = parsed_->tokenizer, algo = parsed_->algorithm]() { return MakeTokenizer(cfg, algo); });
-    struct TokJoinGuard {
-        std::future<std::unique_ptr<TokenizerBase>>& fut;
-        ~TokJoinGuard()
-        {
-            if (fut.valid()) {
-                (void)fut.get();
-            }
-        }
-    } tok_guard{tok_future};
-
-    // 调试观测点：完整打印解析后的 ParsedConfigs
-    LogParsedConfigs(parsed_->model, parsed_->tokenizer, parsed_->embedding, parsed_->algorithm,
-                     parsed_->kv_cache_dtype, parsed_->prefill_chunk_size, parsed_->decode_batch_size);
-
-    // 模型图位配置态（omc path/buffer 任一非空 = 部署形态；双空 = stub 形态）。
-    // 用于 C-1 门控（下）与 ④ 严格加载 / C-2 就绪断言（后）。声明一处，构造体内复用。
-    const bool omc_configured = (artifact.prefill_omc.data.data != nullptr && artifact.prefill_omc.data.size > 0) ||
-                                !artifact.prefill_omc.path.empty() ||
-                                (artifact.decode_omc.data.data != nullptr && artifact.decode_omc.data.size > 0) ||
-                                !artifact.decode_omc.path.empty();
-
-    // C-1（D-1 温和口径）：meta_json 有供给意图（buffer/path/同名派生）且
-    // 关键内容坏——不可读/读空、语法非法、model_config 段缺失或解析失败
-    // ⇒ 部署形态下升级构造失败：桩默认值（kv_len=16、layers=2 等假配置）
-    // 会在下游批量爆炸，错误归因失真。无意图（stub 形态 / omc-only 工件）
-    // 维持 D-16 降级口径——TC_101/TC_204/MissingModelArtifact 等既有用例
-    // 行为不变。tokenizer/embedding 段维持降级：分别由 C-2 断言与
-    // InitEmbedding_（B-10）收口。
-    if (omc_configured && parsed_->config_fatal) {
-        CANN_LLM_LOGE("pipeline.init: model meta_json invalid (%s), init aborted", parsed_->fatal_reason.c_str());
-        init_status_ = Status::INVALID_ARGUMENT;
-        return; // KV 未建、执行器未 Load、worker 未启动：无资源需要释放
+    // ① 解析步骤（恒成功；降级 WARN 逐条落日志——D-16 全量口径）
+    ParseOutcome po = ParseConfigs(artifact, options);
+    for (const auto& w : po.warnings) {
+        CANN_LLM_LOGW("config.load.section: %s", w.c_str());
     }
+    auto pc = std::make_unique<ParsedConfigs>();
+    pc->model = po.model;
+    pc->tokenizer = po.tokenizer;
+    pc->embedding = po.embedding;
+    pc->prefill_chunk_size = po.prefill_chunk_size;
+    pc->decode_batch_size = po.decode_batch_size;
+    pc->config_fatal = po.config_fatal; // C-1：三段 WARN 照发，门控在构造
+    pc->fatal_reason = po.fatal_reason;
+    // options 层覆盖（EngineOptions 显式供给优先于 meta_json）：
+    // tokenizer_path 非空 → 覆盖 tokenizer_file（词表供给的第二通道，优先级高）；
+    // tokenizer_type → 算法选择（空 = BPE 默认，未知 = WARN 回退）。
+    if (!options.tokenizer_path.empty()) {
+        pc->tokenizer.tokenizer_file = options.tokenizer_path;
+    }
+    pc->algorithm = ResolveTokenizerAlgorithm(options.tokenizer_type);
+    // kv_cache_type 解析终值（空/未知回退 FLOAT16；KvCachePool 构造消费）
+    pc->kv_cache_dtype = ResolveKvCacheDtype(po.model.kv_cache_type);
+    return pc;
+}
 
+void AutoregressivePipelineExecutor::LogConfigs() const
+{
+    // 调试观测点：完整打印解析后的 ParsedConfigs
+    CANN_LLM_LOGI("=== ParsedConfigs ===");
+    CANN_LLM_LOGI("  prefill_chunk_size = %d", parsed_->prefill_chunk_size);
+    CANN_LLM_LOGI("  decode_batch_size  = %d", parsed_->decode_batch_size);
+    CANN_LLM_LOGI("  algorithm          = %s", AlgorithmName(parsed_->algorithm));
+    CANN_LLM_LOGI("  kv_cache_dtype     = %s", DataTypeName(parsed_->kv_cache_dtype));
+    LogModelConfig(parsed_->model);
+    LogTokenizerConfig(parsed_->tokenizer);
+    LogEmbeddingConfig(parsed_->embedding);
+    CANN_LLM_LOGI("=== End ParsedConfigs ===");
+}
+
+void AutoregressivePipelineExecutor::InitializePools()
+{
     // ③ KV 池对象定容（T1：tensor 显存创建后移——Cache_pool_simplify.md）：
     //    构造期仅层表/槽位记账 + HF 期望值预计算（R3 比对值，meta 权威量：
     //    层表 layer_types / 槽数 batch_num 链 / 光标容量 kv_cache_max_len /
@@ -879,10 +822,10 @@ AutoregressivePipelineExecutor::AutoregressivePipelineExecutor(const ModelArtifa
     assembler_ = std::make_shared<InputAssembler>(kv_pool_, parsed_->decode_batch_size, parsed_->model.sliding_window,
                                                   PrefillMaxLen(parsed_->model.prefill_len),
                                                   parsed_->model.sliding_window_head_dim);
-    (void)prefill_executor_.AttachPool(kv_pool_);
-    (void)prefill_executor_.AttachAssembler(assembler_);
-    (void)decode_executor_.AttachPool(kv_pool_);
-    (void)decode_executor_.AttachAssembler(assembler_);
+    static_cast<void>(prefill_executor_.AttachPool(kv_pool_));
+    static_cast<void>(prefill_executor_.AttachAssembler(assembler_));
+    static_cast<void>(decode_executor_.AttachPool(kv_pool_));
+    static_cast<void>(decode_executor_.AttachAssembler(assembler_));
     // ③b Qwen3.5 线性状态池（support_qwen3.5.md §4.6）：layer_types 声明
     //    linear_attention 层才创建（无 linear 层 / 空 = 不创建，零行为变化）；
     //    构造期只有层清单无 tensor——状态形状以 om 图工位 desc 为权威
@@ -894,10 +837,27 @@ AutoregressivePipelineExecutor::AutoregressivePipelineExecutor(const ModelArtifa
         std::count(parsed_->model.layer_types.begin(), parsed_->model.layer_types.end(), "linear_attention"));
     if (linear_layers > 0) {
         state_pool_ = std::make_shared<LinearStatePool>(parsed_->model.layer_types);
-        (void)prefill_executor_.AttachStatePool(state_pool_);
-        (void)decode_executor_.AttachStatePool(state_pool_);
+        static_cast<void>(prefill_executor_.AttachStatePool(state_pool_));
+        static_cast<void>(decode_executor_.AttachStatePool(state_pool_));
     }
+}
 
+uint32_t AutoregressivePipelineExecutor::SharedWeightsId(const ModelArtifact& artifact) const
+{
+    uint32_t prefill_model_id = 0;
+    if (artifact.isEnableSharedWeight) {
+        prefill_model_id = prefill_executor_.ModelId();
+        if (prefill_model_id == 0) {
+            CANN_LLM_LOGW("pipeline.init: prefill ModelId()==0, decode skips share-weights binding");
+        }
+    } else {
+        CANN_LLM_LOGI("pipeline.init: sharedWeight not enabled, prefill_model_id keeps 0");
+    }
+    return prefill_model_id;
+}
+
+Status AutoregressivePipelineExecutor::LoadExecutors(const ModelArtifact& artifact, bool omc_configured)
+{
     // ④ 双执行器各 Load 各自图位（D-03 澄清版；先 prefill 后 decode）：
     //    prefill 图为形状权威（与 token_identity「prefill 权威」约定统一；Qwen3.5 状态池
     //    设计同口径，由先 Load 的 prefill 图惰性创建）；KV 池 tensor 同由先 Load 的
@@ -930,35 +890,24 @@ AutoregressivePipelineExecutor::AutoregressivePipelineExecutor(const ModelArtifa
             // isEnableSharedWeight（C API ModelArtifact 透传，默认 false）门控：
             // 未配置 = prefill_model_id 保持 0（decode 不绑定），INFO 落观测；
             // id==0（老 ROM 取不到 GetModelID）：decode 不绑定（默认 0），行为不变。
-            uint32_t prefill_model_id = 0;
-            if (artifact.isEnableSharedWeight) {
-                prefill_model_id = prefill_executor_.ModelId();
-                if (prefill_model_id == 0) {
-                    CANN_LLM_LOGW("pipeline.init: prefill ModelId()==0, decode skips share-weights binding");
-                }
-            } else {
-                CANN_LLM_LOGI("pipeline.init: sharedWeight not enabled, prefill_model_id keeps 0");
-            }
+            const auto prefill_model_id = SharedWeightsId(artifact);
             exec_st = decode_executor_.Load(artifact.decode_omc, artifact.decode_weight, parsed_->model, 1,
                                             /*share_weights_model_id=*/prefill_model_id);
         }
         if (!exec_st.ok()) {
             CANN_LLM_LOGE("pipeline.init: executor load failed (st=%d), init aborted and executors unloaded",
                           exec_st.code);
-            (void)decode_executor_.Unload();
-            (void)prefill_executor_.Unload();
-            init_status_ = exec_st;
-            return; // 不加载 embedding、不启动 worker；构造正常完成（失败态经 InitStatus 上抛）
+            static_cast<void>(decode_executor_.Unload());
+            static_cast<void>(prefill_executor_.Unload());
+            return exec_st; // 不加载 embedding、不启动 worker；构造正常完成（失败态经 InitStatus 上抛）
         }
     }
 
-    // L5 join 收口（断言点即 join 点）：执行器 Load 与 tokenizer 解析并行
-    // 面到此结束，C-2 的 TokenizerReady() 观察到的是 tokenizer 创建终态。
-    // 构造期任何早退已过（C-1 / executor Load 失败——RAII guard 已静默
-    // join，tokenizer_ 保持空 = C-2 将拒 / stub 形态无断言）。
-    tokenizer_ = tok_guard.fut.get();             // 取走 future ⇒ guard 析构 no-op
-    preprocessor_.SetTokenizer(tokenizer_.get()); // 重接线（worker 前）
+    return Status::SUCCESS;
+}
 
+Status AutoregressivePipelineExecutor::FinishInitialization(bool omc_configured)
+{
     // C-2：部署形态就绪性断言。不存在免 tokenizer 的部署形态——
     // preprocessor 对 prompt.text 无条件 encode，tokenizer 坏则失败必然推迟
     // 到首个请求才暴露。故部署形态（omc 已配置）下构造成功必须蕴含
@@ -969,10 +918,9 @@ AutoregressivePipelineExecutor::AutoregressivePipelineExecutor(const ModelArtifa
     if (omc_configured && !TokenizerReady()) {
         CANN_LLM_LOGE("pipeline.init: deployed form requires a usable tokenizer "
                       "(vocab_size > 0), init aborted and executors unloaded");
-        (void)decode_executor_.Unload();
-        (void)prefill_executor_.Unload();
-        init_status_ = Status::INVALID_STATE;
-        return; // 不加载 embedding、不启动 worker；失败态经 InitStatus 上抛
+        static_cast<void>(decode_executor_.Unload());
+        static_cast<void>(prefill_executor_.Unload());
+        return Status::INVALID_STATE; // 不加载 embedding、不启动 worker；失败态经 InitStatus 上抛
     }
 
     // ⑤ embedding 表路径非空才 Load（主表失败降级 tokenId，不阻断 init——D-11；
@@ -982,15 +930,93 @@ AutoregressivePipelineExecutor::AutoregressivePipelineExecutor(const ModelArtifa
         CANN_LLM_LOGE("pipeline.init: embedding identity readiness check failed (st=%d), "
                       "init aborted and executors unloaded",
                       embed_st.code);
-        (void)decode_executor_.Unload();
-        (void)prefill_executor_.Unload();
-        init_status_ = embed_st;
-        return; // 不启动 worker；失败态经 InitStatus 上抛
+        static_cast<void>(decode_executor_.Unload());
+        static_cast<void>(prefill_executor_.Unload());
+        return embed_st; // 不启动 worker；失败态经 InitStatus 上抛
     }
     // ⑥ sampler vocab_size 注入（parsed_->model 含 meta_json 解析的 vocab_size；
     //    host 无模型时 vocab_size=0 → Sample 返回 INVALID_STATE，pipeline 上游短路走不到）
     sampler_.Configure(parsed_->model);
 
+    return Status::SUCCESS;
+}
+
+AutoregressivePipelineExecutor::AutoregressivePipelineExecutor(const ModelArtifact& artifact,
+                                                               const EngineOptions& options)
+    : parsed_(BuildParsedConfigs(artifact, options)),
+      // ② tokenizer 创建（词表路径驱动；失败置空不阻断，TC_107）——
+      //    L5（perf_optimize.md §3.5）：926ms 解析段改异步发起，与 ④ 执行器
+      //    Load（prefill 1733ms + decode 567ms）完全互掩；join 收口 + preprocessor
+      //    重接线全部前移到任何早退 return 之前（RAII guard 防 C-1/Load 失败
+      //    路径 async 悬挂）。初始化序此处只置空，构造体 :745 前发 async。
+      tokenizer_(nullptr),
+      prefill_executor_(/*pool=*/nullptr, /*asm_=*/nullptr, /*dfx=*/nullptr),
+      decode_executor_(/*pool=*/nullptr, /*asm_=*/nullptr, /*dfx=*/nullptr),
+      // ⑥ preprocessor/scheduler 接线（解析终值驱动——成员声明序保证 parsed_ 先就绪）
+      //    L5：tokenizer 接线后移构造尾（async join 后 SetTokenizer），
+      //    构造期传空（PreparePrefill 持空防御 INVALID_STATE，构造期无调用方）
+      preprocessor_(/*tokenizer=*/nullptr, &text_embedding_, parsed_->prefill_chunk_size),
+      scheduler_(&prefill_executor_, &decode_executor_, &preprocessor_, &text_embedding_, parsed_->decode_batch_size)
+{
+    // ① async 解析 tokenizer.json（与 KV 池构造/执行器 Load 天然并行——
+    //    MakeTokenizer 只读 parsed_->tokenizer 配置与 tokenizer.json 文件，
+    //    与 executor Load/KV 池构造无共享写）。RAII guard：任何 return
+    //    路径（C-1 失败 / executor Load 失败 / identity 失败）析构时收口
+    //    join，async 线程不悬挂（R-1）。valid() 守卫：join 收口点先取走
+    //    future 后 guard 析构为 no-op（future::get 二次调用抛 future_error）。
+    std::future<std::unique_ptr<TokenizerBase>> tok_future = std::async(
+        std::launch::async,
+        [cfg = parsed_->tokenizer, algo = parsed_->algorithm]() { return MakeTokenizer(cfg, algo); });
+    struct TokJoinGuard {
+        std::future<std::unique_ptr<TokenizerBase>>& fut;
+        ~TokJoinGuard()
+        {
+            if (fut.valid()) {
+                static_cast<void>(fut.get());
+            }
+        }
+    } tok_guard{tok_future};
+
+    LogConfigs();
+
+    // 模型图位配置态（omc path/buffer 任一非空 = 部署形态；双空 = stub 形态）。
+    // 用于 C-1 门控（下）与 ④ 严格加载 / C-2 就绪断言（后）。声明一处，构造体内复用。
+    const bool omc_configured = (artifact.prefill_omc.data.data != nullptr && artifact.prefill_omc.data.size > 0) ||
+                                !artifact.prefill_omc.path.empty() ||
+                                (artifact.decode_omc.data.data != nullptr && artifact.decode_omc.data.size > 0) ||
+                                !artifact.decode_omc.path.empty();
+
+    // C-1（D-1 温和口径）：meta_json 有供给意图（buffer/path/同名派生）且
+    // 关键内容坏——不可读/读空、语法非法、model_config 段缺失或解析失败
+    // ⇒ 部署形态下升级构造失败：桩默认值（kv_len=16、layers=2 等假配置）
+    // 会在下游批量爆炸，错误归因失真。无意图（stub 形态 / omc-only 工件）
+    // 维持 D-16 降级口径——TC_101/TC_204/MissingModelArtifact 等既有用例
+    // 行为不变。tokenizer/embedding 段维持降级：分别由 C-2 断言与
+    // InitEmbedding_（B-10）收口。
+    if (omc_configured && parsed_->config_fatal) {
+        CANN_LLM_LOGE("pipeline.init: model meta_json invalid (%s), init aborted", parsed_->fatal_reason.c_str());
+        init_status_ = Status::INVALID_ARGUMENT;
+        return; // KV 未建、执行器未 Load、worker 未启动：无资源需要释放
+    }
+
+    InitializePools();
+
+    init_status_ = LoadExecutors(artifact, omc_configured);
+    if (!init_status_.ok()) {
+        return;
+    }
+
+    // L5 join 收口（断言点即 join 点）：执行器 Load 与 tokenizer 解析并行
+    // 面到此结束，C-2 的 TokenizerReady() 观察到的是 tokenizer 创建终态。
+    // 构造期任何早退已过（C-1 / executor Load 失败——RAII guard 已静默
+    // join，tokenizer_ 保持空 = C-2 将拒 / stub 形态无断言）。
+    tokenizer_ = tok_guard.fut.get();             // 取走 future ⇒ guard 析构 no-op
+    preprocessor_.SetTokenizer(tokenizer_.get()); // 重接线（worker 前）
+
+    init_status_ = FinishInitialization(omc_configured);
+    if (!init_status_.ok()) {
+        return;
+    }
     worker_ = std::thread(&AutoregressivePipelineExecutor::RunLoop, this);
 }
 
@@ -1001,8 +1027,9 @@ AutoregressivePipelineExecutor::~AutoregressivePipelineExecutor()
         std::lock_guard<std::mutex> lk(worker_mtx_);
     }
     worker_cv_.notify_all();
-    if (worker_.joinable())
+    if (worker_.joinable()) {
         worker_.join();
+    }
 }
 
 // ── 配置解析观测点（SR20260903001 M-08 §8：UT 载体，只读）─────────────────────
@@ -1016,6 +1043,51 @@ DataType AutoregressivePipelineExecutor::ParsedKvCacheDtype() const { return par
 const KvCachePool* AutoregressivePipelineExecutor::ParsedKvPool() const { return kv_pool_.get(); }
 const LinearStatePool* AutoregressivePipelineExecutor::ParsedStatePool() const { return state_pool_.get(); }
 bool AutoregressivePipelineExecutor::TokenizerReady() const { return tokenizer_ && tokenizer_->vocab_size() > 0; }
+
+Status AutoregressivePipelineExecutor::ConfigureIdentitySlot(std::size_t width, bool scale_slot_pre,
+                                                             EmbeddingConfig& cfg)
+{
+    // decode 交叉校验（Q9：decode 图同带工位）：两图同源导出应当一致；不一致 ⇒
+    // 必有一图会被填入错宽数据 ⇒ 构造致命
+    const SlotProbe dec = ProbeInputSlot(decode_executor_, kTokenIdentitySlotName);
+    if (dec.found && dec.width != width) {
+        CANN_LLM_LOGE("loader.load.token_identity: decode row width %zu != prefill %zu "
+                      "(same-source graphs must agree) — init aborted",
+                      dec.width, width);
+        return Status::INVALID_STATE;
+    }
+    // scale 工位（以图定读取与否；identity scale 段在 embedding_weights 单文件）。
+    // 工位名 per_layer_token_identity_scale（c42 新转换器实名正拼；老转换器
+    // …sacle 拼写工位不再探测，其图须重导出）
+    const bool scale_slot_dec = ProbeInputSlot(decode_executor_, kTokenIdentityScaleSlotName).found;
+    if (!scale_slot_pre && scale_slot_dec) {
+        CANN_LLM_LOGE("loader.load.token_identity: decode graph has per_layer_token_identity_scale "
+                      "slot but prefill does not (same-source graphs must agree) — decode scale "
+                      "slot would have no source, init aborted");
+        return Status::INVALID_STATE;
+    }
+    if (scale_slot_pre && !scale_slot_dec) {
+        CANN_LLM_LOGW("loader.load.token_identity: prefill graph has per_layer_token_identity_scale "
+                      "slot but decode does not — graphs not aligned (prefill fills, decode needs "
+                      "none; harmless but worth checking graph export)");
+    }
+    // prefill 带 scale 工位而主表无 scale 段（scale_type=None）⇒ identity scale
+    // 段无从定位 ⇒ 构造致命（工位无法正确填充）
+    if (scale_slot_pre && cfg.scale_type == EmbeddingScaleType::None) {
+        CANN_LLM_LOGE("loader.load.token_identity: graph has per_layer_token_identity_scale slot "
+                      "but embedding scale segment is absent (embedding_scale_type=none) — scale "
+                      "slot cannot be filled, init aborted");
+        return Status::INVALID_STATE;
+    }
+
+    // 依图回填读取意图（LoadTokenIdentity 单信号：token_identity_scale_type ≠
+    // None）：图缺 scale 工位 ⇒ 不读 identity scale 段（静默——正常形态）
+    if (!scale_slot_pre) {
+        cfg.token_identity_scale_type = EmbeddingScaleType::None;
+    }
+    cfg.token_identity_row_width = width;
+    return Status::SUCCESS;
+}
 
 Status AutoregressivePipelineExecutor::InitEmbedding_(const EmbeddingConfig& config)
 {
@@ -1062,45 +1134,9 @@ Status AutoregressivePipelineExecutor::InitEmbedding_(const EmbeddingConfig& con
     Status identity_status = Status::SUCCESS;
     EmbeddingConfig cfg = config;
     if (pre.found && !config.table_path.empty()) {
-        // decode 交叉校验（Q9：decode 图同带工位）：两图同源导出应当一致；不一致 ⇒
-        // 必有一图会被填入错宽数据 ⇒ 构造致命
-        const SlotProbe dec = ProbeInputSlot(decode_executor_, kTokenIdentitySlotName);
-        if (dec.found && dec.width != pre.width) {
-            CANN_LLM_LOGE("loader.load.token_identity: decode row width %zu != prefill %zu "
-                          "(same-source graphs must agree) — init aborted",
-                          dec.width, pre.width);
-            return Status::INVALID_STATE;
+        if (auto status = ConfigureIdentitySlot(pre.width, scale_slot_pre, cfg); !status.ok()) {
+            return status;
         }
-        // scale 工位（以图定读取与否；identity scale 段在 embedding_weights 单文件）。
-        // 工位名 per_layer_token_identity_scale（c42 新转换器实名正拼；老转换器
-        // …sacle 拼写工位不再探测，其图须重导出）
-        const bool scale_slot_dec = ProbeInputSlot(decode_executor_, kTokenIdentityScaleSlotName).found;
-        if (!scale_slot_pre && scale_slot_dec) {
-            CANN_LLM_LOGE("loader.load.token_identity: decode graph has per_layer_token_identity_scale "
-                          "slot but prefill does not (same-source graphs must agree) — decode scale "
-                          "slot would have no source, init aborted");
-            return Status::INVALID_STATE;
-        }
-        if (scale_slot_pre && !scale_slot_dec) {
-            CANN_LLM_LOGW("loader.load.token_identity: prefill graph has per_layer_token_identity_scale "
-                          "slot but decode does not — graphs not aligned (prefill fills, decode needs "
-                          "none; harmless but worth checking graph export)");
-        }
-        // prefill 带 scale 工位而主表无 scale 段（scale_type=None）⇒ identity scale
-        // 段无从定位 ⇒ 构造致命（工位无法正确填充）
-        if (scale_slot_pre && config.scale_type == EmbeddingScaleType::None) {
-            CANN_LLM_LOGE("loader.load.token_identity: graph has per_layer_token_identity_scale slot "
-                          "but embedding scale segment is absent (embedding_scale_type=none) — scale "
-                          "slot cannot be filled, init aborted");
-            return Status::INVALID_STATE;
-        }
-
-        // 依图回填读取意图（LoadTokenIdentity 单信号：token_identity_scale_type ≠
-        // None）：图缺 scale 工位 ⇒ 不读 identity scale 段（静默——正常形态）
-        if (!scale_slot_pre) {
-            cfg.token_identity_scale_type = EmbeddingScaleType::None;
-        }
-        cfg.token_identity_row_width = pre.width;
         // identity 段并行发起：两段读同一文件不相交偏移，成员集不相交
         CANN_LLM_LOGI("loader.load.token_identity: identity segment load launched in "
                       "parallel with main table (L1)");
@@ -1124,8 +1160,9 @@ Status AutoregressivePipelineExecutor::InitEmbedding_(const EmbeddingConfig& con
     if (identity_async.valid()) {
         identity_status = identity_async.get();
     }
-    if (!text_embedding_.Loaded())
+    if (!text_embedding_.Loaded()) {
         return Status::SUCCESS;
+    }
 
     if (!pre.found) {
         CANN_LLM_LOGW("loader.load.token_identity: per_layer_token_identity slot not available on "
@@ -1145,10 +1182,52 @@ Status AutoregressivePipelineExecutor::InitEmbedding_(const EmbeddingConfig& con
 
 // ── Context 管理 ──────────────────────────────────────────────────────────────
 
+Status AutoregressivePipelineExecutor::PopulateContextPool(KvCachePool& pool)
+{
+    if (!kv_pool_ || kv_pool_->KvLayerIds().empty()) {
+        return Status::SUCCESS;
+    }
+    const auto& layers = kv_pool_->KvLayerIds();
+    const bool any = std::any_of(layers.begin(), layers.end(),
+                                 [this](int layer) { return kv_pool_->KvDesc(layer, false).has_value(); });
+    if (!any) {
+        CANN_LLM_LOGD("pipeline.create_context: template desc ledger empty — "
+                      "zero-tensor context (host/stub form, Q12)");
+        return Status::SUCCESS;
+    }
+    if (!kv_pool_->DescLedgerComplete()) {
+        CANN_LLM_LOGE("pipeline.create_context: template desc ledger incomplete — "
+                      "拒绝建 Context（all-or-nothing）");
+        return Status::FAILURE;
+    }
+    for (const int layer : kv_pool_->KvLayerIds()) {
+        for (int kv = 0; kv < 2; ++kv) {
+            const bool is_value = (kv == 1);
+            std::optional<TensorDesc> d = kv_pool_->KvDesc(layer, is_value);
+            if (!d) {
+                CANN_LLM_LOGE("pipeline.create_context: template pool desc "
+                              "missing (layer=%d, %s) — 账本不完整，拒绝",
+                              layer, is_value ? "V" : "K");
+                return Status::FAILURE;
+            }
+            Status ensure_status = pool.EnsureKvTensor(layer, is_value, *d);
+            if (!ensure_status.ok()) {
+                CANN_LLM_LOGE("pipeline.create_context: EnsureKvTensor failed "
+                              "(layer=%d, %s, st=%d) — Context 不诞生"
+                              "（all-or-nothing）",
+                              layer, is_value ? "V" : "K", ensure_status.code);
+                return ensure_status; // cache 不入注册表 = 已建层自然回滚
+            }
+        }
+    }
+    return Status::SUCCESS;
+}
+
 Status AutoregressivePipelineExecutor::CreateContext(Context* out)
 {
-    if (!out)
+    if (!out) {
         return Status::INVALID_ARGUMENT;
+    }
 
     ContextId id;
     id.value = next_context_id_.fetch_add(1, std::memory_order_relaxed);
@@ -1169,54 +1248,12 @@ Status AutoregressivePipelineExecutor::CreateContext(Context* out)
         parsed_->model.num_attention_kv_heads, parsed_->model.num_attention_head_dims, parsed_->model.layer_types,
         parsed_->model.sliding_window, parsed_->model.init_token_len, PrefillMaxLen(parsed_->model.prefill_len),
         parsed_->model.sliding_window_head_dim); // 双池同参（BindFrom 同层表前提）
-    if (!cache.pool)
+    if (!cache.pool) {
         return Status::FAILURE;
+    }
 
-    // 按模板池 desc 账本逐层实建 KV tensor（ADR-0002：Load 期只记账，
-    // 此处为真机形态唯一建点）。判别三种形态：
-    //  - 零记账（host/stub：Load 未跑——Q12 裁定 a）→ 零 tensor Context
-    //    合法，无事可建，直接通过；
-    //  - 全记账（真机 Load 完成）→ 逐层 EnsureKvTensor 实建（内含创建
-    //    即整只清零 + R1/R2/R3 校验；desc 以模板池账本为权威——om 图
-    //    工位 desc 经账本传递）；
-    //  - 半记账（有记而不全，= Load 异常残留，正常不可达）→ 防御拒绝。
-    if (kv_pool_ && !kv_pool_->KvLayerIds().empty()) {
-        bool any_desc = false;
-        for (const int layer : kv_pool_->KvLayerIds()) {
-            if (kv_pool_->KvDesc(layer, /*is_value=*/false).has_value()) {
-                any_desc = true;
-                break;
-            }
-        }
-        if (!any_desc) {
-            CANN_LLM_LOGD("pipeline.create_context: template desc ledger empty — "
-                          "zero-tensor context (host/stub form, Q12)");
-        } else if (!kv_pool_->DescLedgerComplete()) {
-            CANN_LLM_LOGE("pipeline.create_context: template desc ledger incomplete — "
-                          "拒绝建 Context（all-or-nothing）");
-            return Status::FAILURE;
-        } else {
-            for (const int layer : kv_pool_->KvLayerIds()) {
-                for (int kv = 0; kv < 2; ++kv) {
-                    const bool is_value = (kv == 1);
-                    std::optional<TensorDesc> d = kv_pool_->KvDesc(layer, is_value);
-                    if (!d) {
-                        CANN_LLM_LOGE("pipeline.create_context: template pool desc "
-                                      "missing (layer=%d, %s) — 账本不完整，拒绝",
-                                      layer, is_value ? "V" : "K");
-                        return Status::FAILURE;
-                    }
-                    Status ensure_status = cache.pool->EnsureKvTensor(layer, is_value, *d);
-                    if (!ensure_status.ok()) {
-                        CANN_LLM_LOGE("pipeline.create_context: EnsureKvTensor failed "
-                                      "(layer=%d, %s, st=%d) — Context 不诞生"
-                                      "（all-or-nothing）",
-                                      layer, is_value ? "V" : "K", ensure_status.code);
-                        return ensure_status; // cache 不入注册表 = 已建层自然回滚
-                    }
-                }
-            }
-        }
+    if (const auto status = PopulateContextPool(*cache.pool); !status.ok()) {
+        return status;
     }
 
     cache.history = std::make_shared<HistoryPromptManager>();
@@ -1323,8 +1360,9 @@ Status AutoregressivePipelineExecutor::DestroyContext(ContextId cid)
         // 不可达 Run。非活动 Context 仅释放条目（shared_ptr 自然析构
         // KV tensor 显存）。
         if (active_context_ && *active_context_ == cid) {
-            if (kv_pool_)
-                kv_pool_->ClearTensors();     // 模板池转发列表回"未指向"态
+            if (kv_pool_) {
+                kv_pool_->ClearTensors(); // 模板池转发列表回"未指向"态
+            }
             prefill_executor_.DetachKvPool(); // 执行器 KV 工位回空占位
             decode_executor_.DetachKvPool();  // + pool_ 引用置空
             active_context_.reset();
@@ -1339,8 +1377,9 @@ Status AutoregressivePipelineExecutor::DestroyContext(ContextId cid)
 Status AutoregressivePipelineExecutor::ConfigureContext(ContextId cid, const ContextOptions&)
 {
     std::lock_guard<std::mutex> lk(context_mtx_);
-    if (contexts_.find(cid) == contexts_.end())
+    if (contexts_.find(cid) == contexts_.end()) {
         return Status::NOT_FOUND;
+    }
     // ContextOptions 为空占位，当前无配置项
     return Status::SUCCESS;
 }
@@ -1354,10 +1393,11 @@ Status AutoregressivePipelineExecutor::CancelContext(ContextId cid)
     // 构成 ABBA。故先出锁判存在性，再无锁委托 Scheduler。
     {
         std::lock_guard<std::mutex> lk(context_mtx_);
-        if (contexts_.find(cid) == contexts_.end())
+        if (contexts_.find(cid) == contexts_.end()) {
             return Status::NOT_FOUND;
+        }
     }
-    (void)scheduler_.CancelContext(cid);
+    static_cast<void>(scheduler_.CancelContext(cid));
     return Status::SUCCESS;
 }
 
@@ -1368,173 +1408,123 @@ Status AutoregressivePipelineExecutor::Generate(const Prompt& prompt, const Samp
 {
     RequestHandle handle;
     Status st = GenerateAsync(prompt, sp, ro, &handle, {});
-    if (!st.ok())
+    if (!st.ok()) {
         return st;
+    }
     return handle.Wait(out);
 }
 
-Status AutoregressivePipelineExecutor::GenerateAsync(const Prompt& prompt, const SamplingParams& sp,
-                                                     const RequestOptions& ro, RequestHandle* out,
-                                                     StreamCallback callback)
-{
-    if (!out)
-        return Status::INVALID_ARGUMENT;
-    out->~RequestHandle();
-    *out = RequestHandle{};
-
-    ContextId cid;
-    // S2：无活动 Context → 拒绝（Q3 裁定 b：显式优于隐式）；
-    // 并发检查口径（ADR-0002 §2.3 并发衔接）：所有 Generate 都归属活动
-    // Context，同 Context 并发 Generate 维持旧拒绝（INVALID_STATE）。
-    {
-        std::lock_guard<std::mutex> lk(context_mtx_);
-        if (!active_context_) {
-            CANN_LLM_LOGW("pipeline.submit: no active context — SetContext required "
-                          "before Generate (S2)");
-            return Status::INVALID_STATE;
-        }
-        cid = *active_context_;
-        if (active_generates_.count(cid) > 0) {
-            CANN_LLM_LOGW("pipeline.submit: concurrent generate on active context (id=%llu)",
-                          static_cast<unsigned long long>(cid.value));
-            return Status::INVALID_STATE;
-        }
-        active_generates_.insert(cid);
-    }
-
-    // RAII 清理：异常/失败路径清除 active 标记
-    auto clear_active = [&]() {
-        std::lock_guard<std::mutex> lk(context_mtx_);
-        active_generates_.erase(cid);
-    };
-
-    // 预处理：tokenize + 比对 + 增量切块（PromptCache 数据流 design §2.2；
-    // 多轮上下文组织归客户端，引擎不拼历史，remove_multi_turn.md R1）。
-    // 快照原则（R10）：回退目标 = 本轮提交前状态——快照取 Match **前**的
-    // 台账与池记账；终态 Failed/Cancel 回退 = Restore 快照 + RollbackTo。
+struct AutoregressivePipelineExecutor::PreparedRequest {
     std::vector<TokenId> prompt_ids;
     HistoryPromptManager::MatchStats mstats;
     std::size_t reusable = 0;
     std::vector<TokenId> history_snapshot;
     std::size_t pool_snapshot = 0;
-    // 命中请求预绑定工位（台账 KvSlotId；-1 = miss/普通请求走 Alloc）。
-    // 命中链 mstats/history_snapshot 均按 ResumeSlot 成功后的落定值取用。
     SlotId prefill_slot = -1;
-    {
-        // 锁内只记错误码的所有失败路径，出锁后统一 clear_active() 再 return
-        // ——不可在持 context_mtx_ 时调 clear_active()（其内自取同一非递归
-        // mutex，同线程二锁即自死锁）。
-        Status fail_code = Status::SUCCESS;
-        std::unique_lock<std::mutex> lk(context_mtx_);
-        auto it = context_caches_.find(cid);
-        ContextCache* cache = nullptr;
-        // keep_cap：PromptCache Match 绕回门的"复用保真容量"= 各层环容量最小值
-        // min(sw_ring, kv_max)。契约词（与 prompt_cache spec/design 文档用词
-        // 一致），保留原名不展开（2026-10-27 命名处置裁定）。
-        std::size_t keep_cap = 0;
-        if (it == context_caches_.end()) {
-            // 防御：并发 DestroyContext 窗口（active_generates_ 检查持同锁，
-            // 正常序列不可达）
-            fail_code = Status::NOT_FOUND;
-        } else if (!it->second.pool || !it->second.history) {
-            // 防御：ContextCache 不完整（不可达，构造期成对建）
-            fail_code = Status::INVALID_STATE;
-        } else {
-            cache = &it->second;
-            // D6（sliding_kv_seq_dim_rebind）：绕回判别门取各层环保真容量最小值
-            // ——新契滑窗层环容量 C=W+P（§2.2 证环内窗口位本代恒在），full 层
-            // 环恒 kv_max。新契 keep_cap = min(kv_max, C)：C≥kv_max 取 kv_max
-            // （gemma4 实形门限不变）；C<kv_max（小 P 窄环）取 C 守住
-            // 先绕回的滑窗层，防台账 ∈ (C, kv_max] 区间放走"滑窗层窗尾已旧"的
-            // 部分命中复用（静默读旧代）。gemma4 实形：W=256、P=2048、C=2304
-            // ≥ kv_max=2048 → 门限不变。旧契（sw_head_dim=0）= kv_max——
-            // b688221 的 w 收窄作废（D8），回 pre-b688221 恒定值（当时调用点
-            // 即传 kv_max）。分派只看配置 flag（D9），不做宽度相等比较。
-            const std::size_t sw_ring = (parsed_->model.sliding_window_head_dim > 0) ?
-                                            SlidingLayerWidth(parsed_->model.sliding_window,
-                                                              PrefillMaxLen(parsed_->model.prefill_len)) :
-                                            static_cast<std::size_t>(parsed_->model.kv_cache_max_len > 0 ?
-                                                                         parsed_->model.kv_cache_max_len :
-                                                                         0);
-            keep_cap = std::min(sw_ring, static_cast<std::size_t>(cache->pool->kv_cache_max_len()));
-        }
-        if (cache) {
-            // REQ-9 容量前置校验（Match 之前、台账未动时拒绝——"不改任何
-            // cache 状态"）：单轮全量输入上界归口 max_io_tokens（与 kv_max
-            // 解耦——超 kv_max 输入放行走环形绕回）。
-            // 先 encode（比对需要 ids；切片与台账追加同帧复用，不再二次 encode）
-            std::vector<std::vector<TokenId>> dummy;
-            Status prepare_status = preprocessor_.PreparePrefill(prompt, &dummy,
-                                                                 /*reusable=*/0, &prompt_ids);
-            if (!prepare_status.ok()) {
-                fail_code = prepare_status; // stub-era encode 失败即此路径
-            } else if (prompt_ids.size() > static_cast<std::size_t>(parsed_->model.max_io_tokens)) {
-                // REQ-9 预算闸（输入上界归口 max_io_tokens，与 KV 缓冲容量
-                // 解耦——单轮输入超 kv_max 放行走环形绕回；解析层已保证
-                // max_io_tokens 恒为正值，闸无条件生效）
-                CANN_LLM_LOGE("promptcache.capacity: input %zu > max_io_tokens %d (ctx=%llu) — "
-                              "rejected, cache untouched",
-                              prompt_ids.size(), parsed_->model.max_io_tokens,
-                              static_cast<unsigned long long>(cid.value));
-                fail_code = Status::INVALID_ARGUMENT;
-            }
-        }
-        if (fail_code.code != Status::SUCCESS) {
-            lk.unlock(); // 先出锁再清理（clear_active 内自取锁）
-            clear_active();
-            return fail_code;
-        }
+};
 
-        // R10 提交前快照（Match 变账前）
-        history_snapshot = cache->history->SnapshotTokens();
-        pool_snapshot = cache->pool->TotalWritten(0);
-
-        // 台账比对（design §3.2 规则表；R3 禁用 / 首轮恒 0；绕回门 = keep_cap
-        // 复用保真容量，D10 收窄——取值见上方赋值点注释）
-        reusable = cache->history->MatchCachedTokens(prompt_ids, keep_cap, &mstats);
-
-        // 池记账落定（REQ-4）：命中 ⇒ 台账登记工位续原身份回退到复用边界
-        // （REQ-1 验收：prefill 首 token 绝对位 == LCP ⇒ 池 total_written ==
-        // reusable），并预绑定该工位进请求（kv_slot_prefilled ≥ 0 ⇒
-        // scheduler Step 跳过 AllocKvSlot——Alloc 的复用/驱逐路径会清零槽
-        // 记账并从绝对位 0 重写 KV，必然毁掉已恢复的缓存前缀，故命中链
-        // 必须绕开）。miss 非首轮 ⇒ 显式清零台账登记工位重建（R13，
-        // 不依赖 Alloc 路径的隐式清零）；miss 首轮/R3 ⇒ 池侧不动。
-        // 单 batch 下台账登记工位恒 0。
-        if (reusable > 0) {
-            const int bound_slot = cache->history->KvSlotId();
-            if (cache->pool->ResumeSlot(bound_slot, reusable).ok()) {
-                prefill_slot = bound_slot;
-            } else {
-                // 防御：回退被拒（台账长超池记账的脏账态，正常不可达）——
-                // 按未命中处理，落回清零重建路径。
-                reusable = 0;
-                cache->pool->ResetLedgerOnSlot(bound_slot);
-                cache->history->Clear();
-            }
-        } else if (reusable == 0 && mstats.history_len > 0) {
-            cache->pool->ResetLedgerOnSlot(cache->history->KvSlotId());
-        }
+Status AutoregressivePipelineExecutor::ReserveActiveContext(ContextId& cid)
+{
+    std::lock_guard<std::mutex> lk(context_mtx_);
+    if (!active_context_) {
+        CANN_LLM_LOGW("pipeline.submit: no active context — SetContext required "
+                      "before Generate (S2)");
+        return Status::INVALID_STATE;
     }
+    cid = *active_context_;
+    if (active_generates_.count(cid) > 0) {
+        CANN_LLM_LOGW("pipeline.submit: concurrent generate on active context (id=%llu)",
+                      static_cast<unsigned long long>(cid.value));
+        return Status::INVALID_STATE;
+    }
+    active_generates_.insert(cid);
+    return Status::SUCCESS;
+}
 
-    // REQ-11 比对埋点（单点单条；hit = reusable > 0；input=0 = 空 prompt）。
+void AutoregressivePipelineExecutor::AlignPromptCache(ContextCache& cache, std::size_t keep_cap,
+                                                      PreparedRequest& prepared)
+{
+    // R10 提交前快照（Match 变账前）
+    prepared.history_snapshot = cache.history->SnapshotTokens();
+    prepared.pool_snapshot = cache.pool->TotalWritten(0);
+
+    // 台账比对（design §3.2 规则表；R3 禁用 / 首轮恒 0；绕回门 = keep_cap
+    // 复用保真容量，D10 收窄——取值见上方赋值点注释）
+    prepared.reusable = cache.history->MatchCachedTokens(prepared.prompt_ids, keep_cap, &prepared.mstats);
+
+    // 池记账落定（REQ-4）：命中 ⇒ 台账登记工位续原身份回退到复用边界
+    // （REQ-1 验收：prefill 首 token 绝对位 == LCP ⇒ 池 total_written ==
+    // prepared.reusable），并预绑定该工位进请求（kv_slot_prefilled ≥ 0 ⇒
+    // scheduler Step 跳过 AllocKvSlot——Alloc 的复用/驱逐路径会清零槽
+    // 记账并从绝对位 0 重写 KV，必然毁掉已恢复的缓存前缀，故命中链
+    // 必须绕开）。miss 非首轮 ⇒ 显式清零台账登记工位重建（R13，
+    // 不依赖 Alloc 路径的隐式清零）；miss 首轮/R3 ⇒ 池侧不动。
+    // 单 batch 下台账登记工位恒 0。
+    if (prepared.reusable > 0) {
+        const int bound_slot = cache.history->KvSlotId();
+        if (cache.pool->ResumeSlot(bound_slot, prepared.reusable).ok()) {
+            prepared.prefill_slot = bound_slot;
+        } else {
+            // 防御：回退被拒（台账长超池记账的脏账态，正常不可达）——
+            // 按未命中处理，落回清零重建路径。
+            prepared.reusable = 0;
+            cache.pool->ResetLedgerOnSlot(bound_slot);
+            cache.history->Clear();
+        }
+    } else if (prepared.reusable == 0 && prepared.mstats.history_len > 0) {
+        cache.pool->ResetLedgerOnSlot(cache.history->KvSlotId());
+    }
+}
+
+void AutoregressivePipelineExecutor::LogPromptMatch(ContextId cid, const PreparedRequest& prepared)
+{
+    // REQ-11 比对埋点（单点单条；hit = prepared.reusable > 0；input=0 = 空 prompt）。
     // wrapped 字段语义 = 台账长超 keep_cap（复用保真容量 = 各层环最小值：
     // 新契 min(kv_max, C=W+P)、旧契 kv_max，sliding_kv_seq_dim_rebind D6）
     // ——非仅 kv_max 环绕回；日志格式零变化。
     CANN_LLM_LOGI("promptcache.match: ctx=%llu hit=%d reusable=%zu history=%zu "
                   "input=%zu lcp=%zu wrapped=%d",
-                  static_cast<unsigned long long>(cid.value), reusable > 0 ? 1 : 0, reusable, mstats.history_len,
-                  prompt_ids.size(), mstats.lcp, mstats.wrapped ? 1 : 0);
+                  static_cast<unsigned long long>(cid.value), prepared.reusable > 0 ? 1 : 0, prepared.reusable,
+                  prepared.mstats.history_len, prepared.prompt_ids.size(), prepared.mstats.lcp,
+                  prepared.mstats.wrapped ? 1 : 0);
+}
 
-    // 增量切块（R8/REQ-6）：仅作用 [reusable, len)；二次调用传 ids 直切
-    // （tokenizer 不复发——此处 ids 为 encode 全量产物切片，纯 host 操作）
-    std::vector<std::vector<TokenId>> chunks;
-    Status st = preprocessor_.SliceChunks(prompt_ids, reusable, &chunks);
-    if (!st.ok()) {
-        clear_active();
-        return st;
+Status AutoregressivePipelineExecutor::PrepareRequest(const Prompt& prompt, ContextId cid, PreparedRequest& prepared)
+{
+    std::lock_guard<std::mutex> lock(context_mtx_);
+    const auto it = context_caches_.find(cid);
+    if (it == context_caches_.end()) {
+        return Status::NOT_FOUND;
     }
+    auto& cache = it->second;
+    if (!cache.pool || !cache.history) {
+        return Status::INVALID_STATE;
+    }
+    const auto& model = parsed_->model;
+    const auto ring = model.sliding_window_head_dim > 0 ?
+                          SlidingLayerWidth(model.sliding_window, PrefillMaxLen(model.prefill_len)) :
+                          static_cast<std::size_t>(std::max(0, model.kv_cache_max_len));
+    const auto keep_cap = std::min(ring, static_cast<std::size_t>(cache.pool->kv_cache_max_len()));
 
+    std::vector<std::vector<TokenId>> unusedChunks;
+    const auto status = preprocessor_.PreparePrefill(prompt, &unusedChunks, 0, &prepared.prompt_ids);
+    if (!status.ok()) {
+        return status;
+    }
+    if (prepared.prompt_ids.size() > static_cast<std::size_t>(model.max_io_tokens)) {
+        CANN_LLM_LOGE("promptcache.capacity: input %zu > max_io_tokens %d (ctx=%llu) — rejected, cache untouched",
+                      prepared.prompt_ids.size(), model.max_io_tokens, static_cast<unsigned long long>(cid.value));
+        return Status::INVALID_ARGUMENT;
+    }
+    AlignPromptCache(cache, keep_cap, prepared);
+    return Status::SUCCESS;
+}
+
+std::shared_ptr<RequestImpl> AutoregressivePipelineExecutor::BuildRequest(ContextId cid, const SamplingParams& sp,
+                                                                          const RequestOptions& ro,
+                                                                          const StreamCallback& callback,
+                                                                          PreparedRequest& prepared)
+{
     // 创建 RequestImpl（采样旋钮 + 请求级终止参数分层落位：
     // sp 纯采样；ro 的 max_tokens / stop 集归请求终止语义；另有 meta
     // eos_token_id 停止（RunLoop 直判不落请求字段——见停止检查段））
@@ -1550,11 +1540,11 @@ Status AutoregressivePipelineExecutor::GenerateAsync(const Prompt& prompt, const
     req->stop_strings = ro.stop_strings;
     // PromptCache 请求级记账（design §4.4）：快照 + 全量 ids（REQ-2.1
     // prefill 完成点追加台账用）+ 复用长
-    req->history_snapshot = std::move(history_snapshot);
-    req->pool_total_written_snapshot = pool_snapshot;
-    req->prompt_ids = prompt_ids;
-    req->reusable_len = reusable;
-    req->kv_slot_prefilled = prefill_slot;
+    req->history_snapshot = std::move(prepared.history_snapshot);
+    req->pool_total_written_snapshot = prepared.pool_snapshot;
+    req->prompt_ids = prepared.prompt_ids;
+    req->reusable_len = prepared.reusable;
+    req->kv_slot_prefilled = prepared.prefill_slot;
     // R10 通道②：Scheduler 内部终态点（Cancel 驱逐 / ReclaimAndFill_ 清理 /
     // not-ready Fail）pipeline 不可见 req，回退闭包随 req 携带。方法：捕 raw
     // `this` + req 的 raw 指针（pipeline 与 RequestImpl 互为作用于对方寿命内——
@@ -1568,11 +1558,12 @@ Status AutoregressivePipelineExecutor::GenerateAsync(const Prompt& prompt, const
     req->rollback_cache = [this, cid, req_raw, snap_hist = req->history_snapshot,
                            snap_total = req->pool_total_written_snapshot]() {
         ContextCache cache = ResolveCache_(cid);
-        if (!cache.history || !cache.pool)
+        if (!cache.history || !cache.pool) {
             return; // Context 已销毁——随池释放，无事可回
+        }
         cache.history->Restore(snap_hist);
         if (snap_total < cache.pool->TotalWritten(0)) {
-            (void)cache.pool->RollbackTo(0, snap_total);
+            static_cast<void>(cache.pool->RollbackTo(0, snap_total));
         }
         // terminal 取 req 实时终态（调用点已 SetTerminal 完毕，必为
         // Failed/Canceled 二者之一）
@@ -1582,11 +1573,41 @@ Status AutoregressivePipelineExecutor::GenerateAsync(const Prompt& prompt, const
                       static_cast<std::size_t>(cache.pool->TotalWritten(0)));
     };
 
+    return req;
+}
+
+Status AutoregressivePipelineExecutor::GenerateAsync(const Prompt& prompt, const SamplingParams& sp,
+                                                     const RequestOptions& ro, RequestHandle* out,
+                                                     StreamCallback callback)
+{
+    if (!out) {
+        return Status::INVALID_ARGUMENT;
+    }
+    *out = RequestHandle{};
+
+    ContextId cid;
+    if (const auto status = ReserveActiveContext(cid); !status.ok()) {
+        return status;
+    }
+    PreparedRequest prepared;
+    if (const auto status = PrepareRequest(prompt, cid, prepared); !status.ok()) {
+        ClearActiveGenerate_(cid);
+        return status;
+    }
+    LogPromptMatch(cid, prepared);
+
+    std::vector<std::vector<TokenId>> chunks;
+    if (const auto status = preprocessor_.SliceChunks(prepared.prompt_ids, prepared.reusable, &chunks); !status.ok()) {
+        ClearActiveGenerate_(cid);
+        return status;
+    }
+    auto req = BuildRequest(cid, sp, ro, callback, prepared);
+
     // 提交到 Scheduler（Submit 仅在入参为空时失败，null 卫哨不记日志）
     RequestId req_id;
-    st = scheduler_.Submit(std::move(chunks), req, &req_id);
+    const auto st = scheduler_.Submit(std::move(chunks), req, &req_id);
     if (!st.ok()) {
-        clear_active();
+        ClearActiveGenerate_(cid);
         return st;
     }
 
@@ -1602,6 +1623,270 @@ Status AutoregressivePipelineExecutor::GenerateAsync(const Prompt& prompt, const
 
 // ── Worker RunLoop ────────────────────────────────────────────────────────────
 
+void AutoregressivePipelineExecutor::RecordPrefillHistory(RequestImpl& req)
+{
+    // ── PromptCache 台账记账（spec REQ-2；worker 单线程）──
+    // 2.1 prefill 段：末块完成点一次性追加本轮输入增量段
+    //     [reusable, |prompt_ids|)。多块期间池逐块 Advance 在前、
+    //     台账末块补记在后，末块末对齐——"比对点/终态一致"口径
+    //     见 spec REQ-2（采样记账点与池 Advance 点存在固有相位
+    //     差，非"任意时刻"相等；评审报告 (c)-1/(c)-4 同旗收敛）。
+    //     空输入 / R3 禁用 = 无从记（Fix-3：禁用 Context 比对恒
+    //     miss（MatchCachedTokens 早退），记账侧必须同口径门控——
+    //     否则台账无界增长且下轮无法构建有效命中，违 REQ-10
+    //     "禁用恒零回归"。Enabled() 门控兼作 kv_slot/init 链写入
+    //     门：禁用链无台账⇒工位/锚定登记同样无意义）。
+    if (!req.history_prefill_applied) {
+        req.history_prefill_applied = true;
+        std::lock_guard<std::mutex> lk(context_mtx_);
+        auto it = context_caches_.find(req.context_id);
+        if (it != context_caches_.end() && it->second.history && it->second.history->Enabled()) {
+            const std::size_t lo = std::min(req.reusable_len, req.prompt_ids.size());
+            for (std::size_t i = lo; i < req.prompt_ids.size(); ++i) {
+                it->second.history->AppendDecodedToken(req.prompt_ids[i]);
+            }
+            // 工位绑定回写：本请求实际占用的池工位（Step 期回写的
+            // kv_slot_actual——命中预绑定 / Alloc 分配两路统一）登记
+            // 进台账，供下轮命中直用。单 batch 下恒 0 号工位；走请求
+            // 携带值而非 hardcode，多 batch 扩展仅改取值链。
+            if (it->second.pool && req.kv_slot_actual >= 0) {
+                it->second.history->SetKvSlotId(req.kv_slot_actual);
+            }
+            // initTokenLen 值由 meta_json model_config.init_token_len
+            // 构造期供给（双池构造传参 + CreateContext 台账镜像）；
+            // miss 重建恢复由 KvCachePool::ResetLedgerOnSlot 按
+            // configured_init_len_ 基线承担。
+        }
+    }
+}
+
+void AutoregressivePipelineExecutor::RecordSampleHistory(const RequestImpl& req, TokenId token, bool eos_hit)
+{
+    // 2.2 decode 每步：采样输出 token 进 KV 后立即记（Fix-3：与 2.1
+    //     同口径 Enabled() 门控——禁用 Context 生成侧同样不记，禁用
+    //     语义 = 全链路零台账交互（REQ-10 台账恒 0））。
+    //     eos 不入台账（D-4）：eos 是控制哨兵非内容 token，台账须与
+    //     客户端可见内容对齐——终态台账长 = 池 total_written（原 +1
+    //     相位差消除）；下轮 token 级重建含 eos 时按"末 token 强制
+    //     重算"回退 1，至多损 1 token 复用（正确性无损，方案 §6）。
+    //     首 token 即 eos（prefill 末块采样）同被本门控挡住：台账 =
+    //     纯 prompt，与池对齐。prompt 侧 eos（2.1）不在此列——用户
+    //     显式送进 prompt 的 eos 属输入内容，照常入账。
+    {
+        std::lock_guard<std::mutex> lk(context_mtx_);
+        auto it = context_caches_.find(req.context_id);
+        if (it != context_caches_.end() && it->second.history && it->second.history->Enabled() && !eos_hit) {
+            it->second.history->AppendDecodedToken(token);
+        }
+    }
+}
+
+std::string AutoregressivePipelineExecutor::DecodeSample(TokenId token, bool eos_hit)
+{
+    // detokenize（skip_special_tokens 已从推理链路移除：终止字面量须保留在
+    // 文本中，stop_strings 匹配才可达；剥离能力保留在 tokenizer 模块，引擎
+    // 不用）。eos 命中时本步不 detokenize 亦不拼入（D-2：text 不含 eos
+    // 字面量、token_ids 含——拼入恒空，直接跳过省一次查表）
+    std::string text_piece;
+    if (tokenizer_ && !eos_hit) {
+        DecodeOptions dec_opts;
+        dec_opts.skip_special_tokens = false;
+        Status dec_st = tokenizer_->decode({static_cast<int>(token)}, dec_opts, &text_piece);
+        if (!dec_st.ok()) {
+            CANN_LLM_LOGW("postprocess.detokenize: decode failed (st=%d), text piece dropped", dec_st.code);
+        }
+    }
+    return text_piece;
+}
+
+bool AutoregressivePipelineExecutor::FindFinishReason(RequestImpl& req, TokenId token, bool eos_hit,
+                                                      FinishReason& reason)
+{
+    // 停止检查链（同 stop_hit 骨架先到先停）：请求级 stop_token_ids
+    // （用户显式集，归因优先）→ meta eos_token_id（D-1：复用
+    // StopToken；token_ids 含 / text 不含 / 不入台账）→ stop_strings
+    // → max_tokens → io_budget
+    bool stop_hit = false;
+    FinishReason finish_reason = FinishReason::MaxTokens;
+
+    if (!req.stop_token_ids.empty()) {
+        auto it = std::find(req.stop_token_ids.begin(), req.stop_token_ids.end(), token);
+        if (it != req.stop_token_ids.end()) {
+            stop_hit = true;
+            finish_reason = FinishReason::StopToken;
+        }
+    }
+
+    // eos 检查（meta tokenizer_config.eos_token_id 命中即终止；与用户
+    // 显式集同 FinishReason::StopToken，仅归因次序——显式集先查）
+    if (!stop_hit && eos_hit) {
+        stop_hit = true;
+        finish_reason = FinishReason::StopToken;
+    }
+
+    // stop_string 检查
+    if (!stop_hit && !req.stop_strings.empty()) {
+        for (const auto& ss : req.stop_strings) {
+            if (ss.size() <= req.text.size() && req.text.compare(req.text.size() - ss.size(), ss.size(), ss) == 0) {
+                stop_hit = true;
+                finish_reason = FinishReason::StopString;
+                // 去掉停止部分
+                req.text.resize(req.text.size() - ss.size());
+                break;
+            }
+        }
+    }
+
+    // max_tokens 检查（请求级；≤0 = 默认上限）
+    int max_tokens = req.max_tokens;
+    if (max_tokens <= 0) {
+        max_tokens = 1024;
+    }
+
+    if (!stop_hit && static_cast<int>(req.token_ids.size()) >= max_tokens) {
+        stop_hit = true;
+        finish_reason = FinishReason::MaxTokens;
+    }
+
+    // REQ-9 预算闸：输入 + 生成共占 max_io_tokens 总预算。prefill 末块
+    // 出口采样的第 1 个 token 已计入 token_ids，此处每步复验——达限即
+    // 终止本请求推理（生成总量 = max_io_tokens − prompt_len）。两闸正交
+    // 共存（请求级 max_tokens 限生成量 / 模型级 io_budget 限输入+生成
+    // 总量），同处 stop_hit 骨架先到先停。size_t 求和防 int 溢出
+    // （生产链 GenerateAsync 恒拷入 > 0；缺省 SIZE_MAX = 绕过拷入的
+    // 直构路径无预算不截断。首 token 边界 max_io_tokens == prompt_len
+    // 时生成量恰 1）。预算终止 = Completed 成功终态（不进 R10 回退，
+    // 成功账面保留供下轮复用）。
+    if (!stop_hit && req.prompt_ids.size() + req.token_ids.size() >= req.io_budget) {
+        CANN_LLM_LOGI("promptcache.budget: input %zu + generated %zu >= max_io_tokens %zu "
+                      "(ctx=%llu) — request finished by budget",
+                      req.prompt_ids.size(), req.token_ids.size(), req.io_budget,
+                      static_cast<unsigned long long>(req.context_id.value));
+        stop_hit = true;
+        finish_reason = FinishReason::MaxTokens;
+    }
+
+    reason = finish_reason;
+    return stop_hit;
+}
+
+void AutoregressivePipelineExecutor::EmitSample(RequestImpl& req, TokenId token, const std::string& text_piece,
+                                                bool stop_hit, FinishReason finish_reason)
+{
+    // Budget exhaustion still produces a normal output token. Emit it
+    // before publishing completion; stop/EOS tokens remain suppressed.
+    if (req.callback && (!stop_hit || finish_reason == FinishReason::MaxTokens)) {
+        try {
+            req.callback(token, text_piece);
+        } catch (const std::exception& e) {
+            CANN_LLM_LOGW("postprocess.callback: user callback threw (%s), swallowed", e.what());
+        } catch (...) {
+            CANN_LLM_LOGW("postprocess.callback: user callback threw (unknown), swallowed");
+        }
+    }
+
+    if (stop_hit) {
+        // decode 整体完成观测（自首个 decode 前向后——ReclaimAndFill_
+        // 入池点起，含最后一轮 forward + 终态判定；token 数不含 prompt
+        // 段（token_ids 为纯生成量）；吞吐 = 生成 tokens / decode 墙钟）。
+        if (req.decode_start_us > 0) {
+            const double ms = UsToMs(NowUs() - req.decode_start_us);
+            CANN_LLM_LOGI("perf.decode.total: ctx=%llu tokens=%zu elapsed=%.3f ms "
+                          "speed=%.1f tokens/s",
+                          static_cast<unsigned long long>(req.context_id.value), req.token_ids.size(), ms,
+                          ms > 0.0 ? req.token_ids.size() * 1000.0 / ms : 0.0);
+        }
+        req.SetTerminal(RequestStatus::Completed, finish_reason);
+        ClearActiveGenerate_(req.context_id);
+    }
+}
+
+bool AutoregressivePipelineExecutor::SampleOutput(const StepOutput& out, int slot_idx, RequestImpl& req, TokenId* token)
+{
+    // 采样
+    if (!out.logits) {
+        CANN_LLM_LOGE("postprocess.sample: logits missing after forward");
+        req.SetTerminal(RequestStatus::Failed, FinishReason::Error);
+        RollbackHistoryIfNeeded_(req, RequestStatus::Failed);
+        ClearActiveGenerate_(req.context_id);
+        return false;
+    }
+
+    // 采样段耗时定标（perf_optimize.md D10/R1）：RunSync 返回后到 token
+    // 就绪的 host 段 = logits 行拷贝/fp16 展开 + softmax/argmax 全量占比，
+    // 先行埋点定标 35~55ms 轮尾中采样贡献，R1（贪心免归一化）收益对账面
+    const std::int64_t sample_start = NowUs();
+    const auto st = sampler_.Sample(*out.logits, slot_idx, req.sampling_params, req.token_ids, token,
+                                    req.sampling_random);
+    CANN_LLM_LOGI("perf.sample: elapsed=%.3f ms, slot=%d, step=%zu", UsToMs(NowUs() - sample_start), slot_idx,
+                  req.token_ids.size());
+    if (!st.ok()) {
+        CANN_LLM_LOGE("postprocess.sample: sample failed (st=%d)", st.code);
+        req.SetTerminal(RequestStatus::Failed, FinishReason::Error);
+        RollbackHistoryIfNeeded_(req, RequestStatus::Failed);
+        ClearActiveGenerate_(req.context_id);
+        return false;
+    }
+
+    return true;
+}
+
+void AutoregressivePipelineExecutor::ProcessOutput(StepOutput& out, int slot_idx, int eos_id)
+{
+    auto& req = out.slots[slot_idx];
+    if (!req) {
+        return;
+    }
+
+    // 检查 cancel
+    if (req->canceled.load(std::memory_order_acquire)) {
+        req->SetTerminal(RequestStatus::Canceled, FinishReason::Canceled);
+        RollbackHistoryIfNeeded_(*req, RequestStatus::Canceled);
+        ClearActiveGenerate_(req->context_id);
+        return;
+    }
+
+    // 终态防御扫描（Step 内部失败终态化的请求会带着 Failed 出现在
+    // out.slots——assembler/sampler 前的统一 R10 回退点）
+    if (req->status.load(std::memory_order_acquire) == RequestStatus::Failed) {
+        RollbackHistoryIfNeeded_(*req, RequestStatus::Failed);
+        ClearActiveGenerate_(req->context_id);
+        return;
+    }
+
+    // prefill 非末块出口：logits 是对本块末位 prompt 真值的预测（真值
+    // 已在下一块输入中），采样/记账/token_ids/text 全部不适用——直接
+    // 推进下一 Step（对齐参考实现"块循环层纯 Forward"分界，评审报告
+    // (c)-4）。cancel/Failed 扫描在前，失败回退语义不受影响。
+    if (out.is_prefill && !out.is_prefill_last) {
+        return;
+    }
+
+    TokenId token = 0;
+    if (!SampleOutput(out, slot_idx, *req, &token)) {
+        return;
+    }
+    // 打印采样结果（step 为本步已生成 token 数，即新 token 的 0-based 位置）
+    CANN_LLM_LOGD("debug.sampled: step=%zu slot=%d token=%d", req->token_ids.size(), slot_idx, static_cast<int>(token));
+
+    // 追加 token
+    req->token_ids.push_back(token);
+
+    // eos 命中判定（紧随 push_back、先于台账/text/停止检查——D-4 台账
+    // 门控与 D-2 text 口径共用此标志；归因优先级见下方停止检查段）
+    const bool eos_hit = (eos_id >= 0) && (token == static_cast<TokenId>(eos_id));
+
+    if (out.is_prefill_last) {
+        RecordPrefillHistory(*req);
+    }
+    RecordSampleHistory(*req, token, eos_hit);
+    const auto text_piece = DecodeSample(token, eos_hit);
+    req->text += text_piece;
+    FinishReason finish_reason;
+    const bool stop_hit = FindFinishReason(*req, token, eos_hit, finish_reason);
+    EmitSample(*req, token, text_piece, stop_hit, finish_reason);
+}
+
 void AutoregressivePipelineExecutor::RunLoop()
 {
     // eos 停止判定配置（meta tokenizer_config.eos_token_id，D-1/D-2/D-4）：
@@ -1616,7 +1901,7 @@ void AutoregressivePipelineExecutor::RunLoop()
             // 无活任务 → 休眠等待唤醒
             std::unique_lock<std::mutex> lk(worker_mtx_);
             worker_cv_.wait_for(lk, std::chrono::milliseconds(100),
-                                [&] { return stop_.load(std::memory_order_acquire); });
+                                [this] { return stop_.load(std::memory_order_acquire); });
             continue;
         }
 
@@ -1628,228 +1913,8 @@ void AutoregressivePipelineExecutor::RunLoop()
             continue;
         }
 
-        // 逐 slot 后处理（M-07）
         for (int slot_idx = 0; slot_idx < static_cast<int>(out.slots.size()); ++slot_idx) {
-            auto& req = out.slots[slot_idx];
-            if (!req)
-                continue;
-
-            // 检查 cancel
-            if (req->canceled.load(std::memory_order_acquire)) {
-                req->SetTerminal(RequestStatus::Canceled, FinishReason::Canceled);
-                RollbackHistoryIfNeeded_(*req, RequestStatus::Canceled);
-                ClearActiveGenerate_(req->context_id);
-                continue;
-            }
-
-            // 终态防御扫描（Step 内部失败终态化的请求会带着 Failed 出现在
-            // out.slots——assembler/sampler 前的统一 R10 回退点）
-            if (req->status.load(std::memory_order_acquire) == RequestStatus::Failed) {
-                RollbackHistoryIfNeeded_(*req, RequestStatus::Failed);
-                ClearActiveGenerate_(req->context_id);
-                continue;
-            }
-
-            // prefill 非末块出口：logits 是对本块末位 prompt 真值的预测（真值
-            // 已在下一块输入中），采样/记账/token_ids/text 全部不适用——直接
-            // 推进下一 Step（对齐参考实现"块循环层纯 Forward"分界，评审报告
-            // (c)-4）。cancel/Failed 扫描在前，失败回退语义不受影响。
-            if (out.is_prefill && !out.is_prefill_last) {
-                continue;
-            }
-
-            // 采样
-            TokenId token = 0;
-            if (!out.logits) {
-                CANN_LLM_LOGE("postprocess.sample: logits missing after forward");
-                req->SetTerminal(RequestStatus::Failed, FinishReason::Error);
-                RollbackHistoryIfNeeded_(*req, RequestStatus::Failed);
-                ClearActiveGenerate_(req->context_id);
-                continue;
-            }
-
-            // 采样段耗时定标（perf_optimize.md D10/R1）：RunSync 返回后到 token
-            // 就绪的 host 段 = logits 行拷贝/fp16 展开 + softmax/argmax 全量占比，
-            // 先行埋点定标 35~55ms 轮尾中采样贡献，R1（贪心免归一化）收益对账面
-            const std::int64_t sample_start = NowUs();
-            st = sampler_.Sample(*out.logits, slot_idx, req->sampling_params, req->token_ids, &token);
-            CANN_LLM_LOGI("perf.sample: elapsed=%.3f ms, slot=%d, step=%zu", UsToMs(NowUs() - sample_start), slot_idx,
-                          req->token_ids.size());
-            if (!st.ok()) {
-                CANN_LLM_LOGE("postprocess.sample: sample failed (st=%d)", st.code);
-                req->SetTerminal(RequestStatus::Failed, FinishReason::Error);
-                RollbackHistoryIfNeeded_(*req, RequestStatus::Failed);
-                ClearActiveGenerate_(req->context_id);
-                continue;
-            }
-
-            // 打印采样结果（step 为本步已生成 token 数，即新 token 的 0-based 位置）
-            CANN_LLM_LOGD("debug.sampled: step=%zu slot=%d token=%d", req->token_ids.size(), slot_idx,
-                          static_cast<int>(token));
-
-            // 追加 token
-            req->token_ids.push_back(token);
-
-            // eos 命中判定（紧随 push_back、先于台账/text/停止检查——D-4 台账
-            // 门控与 D-2 text 口径共用此标志；归因优先级见下方停止检查段）
-            const bool eos_hit = (eos_id >= 0) && (token == static_cast<TokenId>(eos_id));
-
-            // ── PromptCache 台账记账（spec REQ-2；worker 单线程）──
-            // 2.1 prefill 段：末块完成点一次性追加本轮输入增量段
-            //     [reusable, |prompt_ids|)。多块期间池逐块 Advance 在前、
-            //     台账末块补记在后，末块末对齐——"比对点/终态一致"口径
-            //     见 spec REQ-2（采样记账点与池 Advance 点存在固有相位
-            //     差，非"任意时刻"相等；评审报告 (c)-1/(c)-4 同旗收敛）。
-            //     空输入 / R3 禁用 = 无从记（Fix-3：禁用 Context 比对恒
-            //     miss（MatchCachedTokens 早退），记账侧必须同口径门控——
-            //     否则台账无界增长且下轮无法构建有效命中，违 REQ-10
-            //     "禁用恒零回归"。Enabled() 门控兼作 kv_slot/init 链写入
-            //     门：禁用链无台账⇒工位/锚定登记同样无意义）。
-            if (out.is_prefill_last && !req->history_prefill_applied) {
-                req->history_prefill_applied = true;
-                std::lock_guard<std::mutex> lk(context_mtx_);
-                auto it = context_caches_.find(req->context_id);
-                if (it != context_caches_.end() && it->second.history && it->second.history->Enabled()) {
-                    const std::size_t lo = std::min(req->reusable_len, req->prompt_ids.size());
-                    for (std::size_t i = lo; i < req->prompt_ids.size(); ++i) {
-                        it->second.history->AppendDecodedToken(req->prompt_ids[i]);
-                    }
-                    // 工位绑定回写：本请求实际占用的池工位（Step 期回写的
-                    // kv_slot_actual——命中预绑定 / Alloc 分配两路统一）登记
-                    // 进台账，供下轮命中直用。单 batch 下恒 0 号工位；走请求
-                    // 携带值而非 hardcode，多 batch 扩展仅改取值链。
-                    if (it->second.pool && req->kv_slot_actual >= 0) {
-                        it->second.history->SetKvSlotId(req->kv_slot_actual);
-                    }
-                    // initTokenLen 值由 meta_json model_config.init_token_len
-                    // 构造期供给（双池构造传参 + CreateContext 台账镜像）；
-                    // miss 重建恢复由 KvCachePool::ResetLedgerOnSlot 按
-                    // configured_init_len_ 基线承担。
-                }
-            }
-            // 2.2 decode 每步：采样输出 token 进 KV 后立即记（Fix-3：与 2.1
-            //     同口径 Enabled() 门控——禁用 Context 生成侧同样不记，禁用
-            //     语义 = 全链路零台账交互（REQ-10 台账恒 0））。
-            //     eos 不入台账（D-4）：eos 是控制哨兵非内容 token，台账须与
-            //     客户端可见内容对齐——终态台账长 = 池 total_written（原 +1
-            //     相位差消除）；下轮 token 级重建含 eos 时按"末 token 强制
-            //     重算"回退 1，至多损 1 token 复用（正确性无损，方案 §6）。
-            //     首 token 即 eos（prefill 末块采样）同被本门控挡住：台账 =
-            //     纯 prompt，与池对齐。prompt 侧 eos（2.1）不在此列——用户
-            //     显式送进 prompt 的 eos 属输入内容，照常入账。
-            {
-                std::lock_guard<std::mutex> lk(context_mtx_);
-                auto it = context_caches_.find(req->context_id);
-                if (it != context_caches_.end() && it->second.history && it->second.history->Enabled() && !eos_hit) {
-                    it->second.history->AppendDecodedToken(token);
-                }
-            }
-
-            // detokenize（skip_special_tokens 已从推理链路移除：终止字面量须保留在
-            // 文本中，stop_strings 匹配才可达；剥离能力保留在 tokenizer 模块，引擎
-            // 不用）。eos 命中时本步不 detokenize 亦不拼入（D-2：text 不含 eos
-            // 字面量、token_ids 含——拼入恒空，直接跳过省一次查表）
-            std::string text_piece;
-            if (tokenizer_ && !eos_hit) {
-                DecodeOptions dec_opts;
-                dec_opts.skip_special_tokens = false;
-                Status dec_st = tokenizer_->decode({static_cast<int>(token)}, dec_opts, &text_piece);
-                if (!dec_st.ok()) {
-                    CANN_LLM_LOGW("postprocess.detokenize: decode failed (st=%d), text piece dropped", dec_st.code);
-                }
-            }
-            req->text += text_piece;
-
-            // 停止检查链（同 stop_hit 骨架先到先停）：请求级 stop_token_ids
-            // （用户显式集，归因优先）→ meta eos_token_id（D-1：复用
-            // StopToken；token_ids 含 / text 不含 / 不入台账）→ stop_strings
-            // → max_tokens → io_budget
-            bool stop_hit = false;
-            FinishReason finish_reason = FinishReason::MaxTokens;
-
-            if (!req->stop_token_ids.empty()) {
-                auto it = std::find(req->stop_token_ids.begin(), req->stop_token_ids.end(), token);
-                if (it != req->stop_token_ids.end()) {
-                    stop_hit = true;
-                    finish_reason = FinishReason::StopToken;
-                }
-            }
-
-            // eos 检查（meta tokenizer_config.eos_token_id 命中即终止；与用户
-            // 显式集同 FinishReason::StopToken，仅归因次序——显式集先查）
-            if (!stop_hit && eos_hit) {
-                stop_hit = true;
-                finish_reason = FinishReason::StopToken;
-            }
-
-            // stop_string 检查
-            if (!stop_hit && !req->stop_strings.empty()) {
-                for (const auto& ss : req->stop_strings) {
-                    if (ss.size() <= req->text.size() &&
-                        req->text.compare(req->text.size() - ss.size(), ss.size(), ss) == 0) {
-                        stop_hit = true;
-                        finish_reason = FinishReason::StopString;
-                        // 去掉停止部分
-                        req->text.resize(req->text.size() - ss.size());
-                        break;
-                    }
-                }
-            }
-
-            // max_tokens 检查（请求级；≤0 = 默认上限）
-            int max_tokens = req->max_tokens;
-            if (max_tokens <= 0)
-                max_tokens = 1024;
-
-            if (!stop_hit && static_cast<int>(req->token_ids.size()) >= max_tokens) {
-                stop_hit = true;
-                finish_reason = FinishReason::MaxTokens;
-            }
-
-            // REQ-9 预算闸：输入 + 生成共占 max_io_tokens 总预算。prefill 末块
-            // 出口采样的第 1 个 token 已计入 token_ids，此处每步复验——达限即
-            // 终止本请求推理（生成总量 = max_io_tokens − prompt_len）。两闸正交
-            // 共存（请求级 max_tokens 限生成量 / 模型级 io_budget 限输入+生成
-            // 总量），同处 stop_hit 骨架先到先停。size_t 求和防 int 溢出
-            // （生产链 GenerateAsync 恒拷入 > 0；缺省 SIZE_MAX = 绕过拷入的
-            // 直构路径无预算不截断。首 token 边界 max_io_tokens == prompt_len
-            // 时生成量恰 1）。预算终止 = Completed 成功终态（不进 R10 回退，
-            // 成功账面保留供下轮复用）。
-            if (!stop_hit && req->prompt_ids.size() + req->token_ids.size() >= req->io_budget) {
-                CANN_LLM_LOGI("promptcache.budget: input %zu + generated %zu >= max_io_tokens %zu "
-                              "(ctx=%llu) — request finished by budget",
-                              req->prompt_ids.size(), req->token_ids.size(), req->io_budget,
-                              static_cast<unsigned long long>(req->context_id.value));
-                stop_hit = true;
-                finish_reason = FinishReason::MaxTokens;
-            }
-
-            // Budget exhaustion still produces a normal output token. Emit it
-            // before publishing completion; stop/EOS tokens remain suppressed.
-            if (req->callback && (!stop_hit || finish_reason == FinishReason::MaxTokens)) {
-                try {
-                    req->callback(token, text_piece);
-                } catch (const std::exception& e) {
-                    CANN_LLM_LOGW("postprocess.callback: user callback threw (%s), swallowed", e.what());
-                } catch (...) {
-                    CANN_LLM_LOGW("postprocess.callback: user callback threw (unknown), swallowed");
-                }
-            }
-
-            if (stop_hit) {
-                // decode 整体完成观测（自首个 decode 前向后——ReclaimAndFill_
-                // 入池点起，含最后一轮 forward + 终态判定；token 数不含 prompt
-                // 段（token_ids 为纯生成量）；吞吐 = 生成 tokens / decode 墙钟）。
-                if (req->decode_start_us > 0) {
-                    const double ms = UsToMs(NowUs() - req->decode_start_us);
-                    CANN_LLM_LOGI("perf.decode.total: ctx=%llu tokens=%zu elapsed=%.3f ms "
-                                  "speed=%.1f tokens/s",
-                                  static_cast<unsigned long long>(req->context_id.value), req->token_ids.size(), ms,
-                                  ms > 0.0 ? req->token_ids.size() * 1000.0 / ms : 0.0);
-                }
-                req->SetTerminal(RequestStatus::Completed, finish_reason);
-                ClearActiveGenerate_(req->context_id);
-            }
+            ProcessOutput(out, slot_idx, eos_id);
         }
     }
 }
@@ -1873,16 +1938,18 @@ void AutoregressivePipelineExecutor::RollbackHistoryIfNeeded_(const RequestImpl&
 {
     // R10 失败/取消一致性：台账与池记账回退到本轮提交前快照（该轮视为
     // 未发生）。Completed 不回滚（成功链保留供下轮复用）。
-    if (terminal == RequestStatus::Completed)
+    if (terminal == RequestStatus::Completed) {
         return;
+    }
     ContextCache cache = ResolveCache_(req.context_id);
-    if (!cache.history || !cache.pool)
+    if (!cache.history || !cache.pool) {
         return; // Context 已销毁——随池释放，无事可回
+    }
     cache.history->Restore(req.history_snapshot);
     if (req.pool_total_written_snapshot < cache.pool->TotalWritten(0)) {
         // 仅回退（快照 < 当前 = 本轮推进过）；快照 == 当前（请求尚未
         // 写 KV 即终态）为幂等 no-op。
-        (void)cache.pool->RollbackTo(0, req.pool_total_written_snapshot);
+        static_cast<void>(cache.pool->RollbackTo(0, req.pool_total_written_snapshot));
     }
     CANN_LLM_LOGI("promptcache.rollback: ctx=%llu terminal=%d history=%zu pool_total=%zu",
                   static_cast<unsigned long long>(req.context_id.value), static_cast<int>(terminal),
@@ -1894,10 +1961,12 @@ void AutoregressivePipelineExecutor::RollbackHistoryIfNeeded_(const RequestImpl&
 Status PipelineExecutorFactory::create(PipelineType type, const ModelArtifact& artifact, const EngineOptions& options,
                                        std::unique_ptr<PipelineExecutorBase>* out)
 {
-    if (!out)
+    if (!out) {
         return Status::INVALID_ARGUMENT;
-    if (type != PipelineType::Autoregressive)
+    }
+    if (type != PipelineType::Autoregressive) {
         return Status::INVALID_ARGUMENT;
+    }
     // 加载失败即终止：构造内终止初始化并完成卸载的实例不写入
     // *out、不交出（局部 unique_ptr 析构收尾，KV 池等剩余资源随之确定性释放），
     // 错误码原样上抛（含权重 InitWeights 失败，如设备端 NPU 配额耗尽）。

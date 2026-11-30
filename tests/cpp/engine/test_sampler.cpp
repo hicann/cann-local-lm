@@ -512,6 +512,44 @@ TEST(SamplerTest, SampleWithSeedReproducesAcrossCalls_TC215)
     }
 }
 
+TEST(SamplerTest, RequestRandomStateAdvancesAndReproducesAcrossRequests)
+{
+    Sampler sampler;
+    SamplingParams params;
+    params.temperature = 0.8f;
+    params.seed = 99;
+    FixedTensorBuffer logits({0.0f, 0.0f});
+    Sampler::RandomState firstRequest;
+    Sampler::RandomState secondRequest;
+    std::mt19937_64 expected(params.seed);
+    std::uniform_real_distribution<float> draw(0.0f, 1.0f);
+    for (int i = 0; i < 16; ++i) {
+        TokenId first = 0;
+        TokenId second = 0;
+        ASSERT_TRUE(sampler.Sample(logits, 0, params, {}, &first, firstRequest).ok());
+        ASSERT_TRUE(sampler.Sample(logits, 0, params, {}, &second, secondRequest).ok());
+        EXPECT_EQ(first, draw(expected) < 0.5f ? 0u : 1u);
+        EXPECT_EQ(second, first);
+    }
+}
+
+TEST(SamplerTest, RequestRandomStateIsLazyWithoutSeed)
+{
+    Sampler sampler;
+    SamplingParams params;
+    FixedTensorBuffer logits({0.0f, 0.0f});
+    Sampler::RandomState random;
+    TokenId token = 0;
+    ASSERT_TRUE(sampler.Sample(logits, 0, params, {}, &token, random).ok());
+    EXPECT_FALSE(random.has_value());
+    params.temperature = 0.8f;
+    ASSERT_TRUE(sampler.Sample(logits, 0, params, {}, &token, random).ok());
+    ASSERT_TRUE(random.has_value());
+    const auto previous = *random;
+    ASSERT_TRUE(sampler.Sample(logits, 0, params, {}, &token, random).ok());
+    EXPECT_NE(*random, previous);
+}
+
 // UT-TC-SAMPLER-217: C ABI 零初始化防御——rep=0.0 须视为关闭（H-1 回归锚点：
 // 旧行为 0.0 != 1.0 放行 → penalty=0 除零 → 已生成 token 概率被 softmax 兜底归零）
 TEST(SamplerTest, SampleWithZeroRepetitionPenaltyTreatedAsOff_TC217)

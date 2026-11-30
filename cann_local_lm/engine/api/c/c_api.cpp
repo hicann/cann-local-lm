@@ -9,6 +9,7 @@
 // library and freed by the caller via CANN_LMEngine_ResultDestroy().
 // ═══════════════════════════════════════════════════════════════════════════
 #include "api/c/c_api.h"
+#include "securec.h"
 
 #include "api/cpp/engine_executor.h"
 #include "api/cpp/request_handle.h"
@@ -94,17 +95,19 @@ static cann_local_lm::engine::SamplingParams to_cpp_params(const CANN_LMEngine_S
 static cann_local_lm::engine::RequestOptions to_cpp_request_options(const CANN_LMEngine_RequestOptions* o)
 {
     cann_local_lm::engine::RequestOptions ro;
-    if (o) {
-        ro.max_tokens = o->max_tokens;
-        if (o->stop_token_ids && o->stop_token_ids_count > 0) {
-            ro.stop_token_ids.assign(o->stop_token_ids, o->stop_token_ids + o->stop_token_ids_count);
-        }
-        if (o->stop_strings && o->stop_strings_count > 0) {
-            for (size_t i = 0; i < o->stop_strings_count; i++) {
-                if (o->stop_strings[i]) {
-                    ro.stop_strings.emplace_back(o->stop_strings[i]);
-                }
-            }
+    if (!o) {
+        return ro;
+    }
+    ro.max_tokens = o->max_tokens;
+    if (o->stop_token_ids && o->stop_token_ids_count > 0) {
+        ro.stop_token_ids.assign(o->stop_token_ids, o->stop_token_ids + o->stop_token_ids_count);
+    }
+    if (!o->stop_strings) {
+        return ro;
+    }
+    for (size_t i = 0; i < o->stop_strings_count; ++i) {
+        if (o->stop_strings[i]) {
+            ro.stop_strings.emplace_back(o->stop_strings[i]);
         }
     }
     return ro;
@@ -122,21 +125,27 @@ static cann_local_lm::engine::StreamCallback wrap_callback(CANN_LMEngine_StreamC
 
 static void fill_c_result(const cann_local_lm::engine::Result& cpp, CANN_LMEngine_Result* out)
 {
-    out->token_ids_count = cpp.token_ids.size();
-    if (out->token_ids_count > 0) {
-        out->token_ids = static_cast<CANN_LMEngine_TokenId*>(
-            std::malloc(out->token_ids_count * sizeof(CANN_LMEngine_TokenId)));
-        if (out->token_ids) {
-            std::memcpy(out->token_ids, cpp.token_ids.data(), out->token_ids_count * sizeof(CANN_LMEngine_TokenId));
+    out->token_ids_count = 0;
+    if (!cpp.token_ids.empty()) {
+        const auto bytes = cpp.token_ids.size() * sizeof(CANN_LMEngine_TokenId);
+        out->token_ids = static_cast<CANN_LMEngine_TokenId*>(std::malloc(bytes));
+        if (out->token_ids && memcpy_s(out->token_ids, bytes, cpp.token_ids.data(), bytes) != EOK) {
+            std::free(out->token_ids);
+            out->token_ids = nullptr;
         }
     } else {
         out->token_ids = nullptr;
     }
 
+    if (out->token_ids) {
+        out->token_ids_count = cpp.token_ids.size();
+    }
     out->text = static_cast<char*>(std::malloc(cpp.text.size() + 1));
     if (out->text) {
-        std::memcpy(out->text, cpp.text.data(), cpp.text.size());
-        out->text[cpp.text.size()] = '\0';
+        if (memcpy_s(out->text, cpp.text.size() + 1, cpp.text.c_str(), cpp.text.size() + 1) != EOK) {
+            std::free(out->text);
+            out->text = nullptr;
+        }
     }
 
     out->finish_reason = static_cast<CANN_LMEngine_FinishReason>(cpp.finish_reason);
@@ -148,8 +157,9 @@ extern "C" CANN_LMEngine_Status CANN_LMEngine_ExecutorCreate(const CANN_LMEngine
                                                              const CANN_LMEngine_EngineOptions* options,
                                                              CANN_LMEngine_Executor** out)
 {
-    if (!artifact || !out)
+    if (!artifact || !out) {
         return CANN_LM_ENGINE_INVALID_ARGUMENT;
+    }
     *out = nullptr;
     try {
         auto art = to_cpp_artifact(artifact);
@@ -180,14 +190,16 @@ extern "C" void CANN_LMEngine_ExecutorDestroy(CANN_LMEngine_Executor* executor) 
 extern "C" CANN_LMEngine_Status CANN_LMEngine_ContextCreate(CANN_LMEngine_Executor* executor,
                                                             CANN_LMEngine_ContextId* out)
 {
-    if (!executor || !out)
+    if (!executor || !out) {
         return CANN_LM_ENGINE_INVALID_ARGUMENT;
+    }
     *out = 0;
     try {
         cann_local_lm::engine::Context ctx;
         auto s = executor->engine_executor->CreateContext(&ctx);
-        if (!s.ok())
+        if (!s.ok()) {
             return status_to_c(s);
+        }
         auto id = ctx.id();
         executor->contexts[id.value] = std::move(ctx);
         *out = id.value;
@@ -202,8 +214,9 @@ extern "C" CANN_LMEngine_Status CANN_LMEngine_ContextCreate(CANN_LMEngine_Execut
 extern "C" CANN_LMEngine_Status CANN_LMEngine_ContextDestroy(CANN_LMEngine_Executor* executor,
                                                              CANN_LMEngine_ContextId context_id)
 {
-    if (!executor)
+    if (!executor) {
         return CANN_LM_ENGINE_INVALID_ARGUMENT;
+    }
     try {
         cann_local_lm::engine::ContextId cid{context_id};
         auto s = executor->engine_executor->DestroyContext(cid);
@@ -219,8 +232,9 @@ extern "C" CANN_LMEngine_Status CANN_LMEngine_ContextDestroy(CANN_LMEngine_Execu
 extern "C" CANN_LMEngine_Status CANN_LMEngine_ExecutorSetContext(CANN_LMEngine_Executor* executor,
                                                                  CANN_LMEngine_ContextId context_id)
 {
-    if (!executor)
+    if (!executor) {
         return CANN_LM_ENGINE_INVALID_ARGUMENT;
+    }
     try {
         cann_local_lm::engine::ContextId cid{context_id};
         auto s = executor->engine_executor->SetContext(cid);
@@ -235,8 +249,9 @@ extern "C" CANN_LMEngine_Status CANN_LMEngine_ExecutorSetContext(CANN_LMEngine_E
 extern "C" CANN_LMEngine_Status CANN_LMEngine_ContextCancel(CANN_LMEngine_Executor* executor,
                                                             CANN_LMEngine_ContextId context_id)
 {
-    if (!executor)
+    if (!executor) {
         return CANN_LM_ENGINE_INVALID_ARGUMENT;
+    }
     try {
         cann_local_lm::engine::ContextId cid{context_id};
         auto s = executor->engine_executor->CancelContext(cid);
@@ -257,8 +272,9 @@ extern "C" CANN_LMEngine_Status CANN_LMEngine_ExecutorGenerate(CANN_LMEngine_Exe
                                                                const CANN_LMEngine_RequestOptions* options,
                                                                CANN_LMEngine_Result* out)
 {
-    if (!executor || !prompt_text || !out)
+    if (!executor || !prompt_text || !out) {
         return CANN_LM_ENGINE_INVALID_ARGUMENT;
+    }
     *out = CANN_LMEngine_Result{};
     try {
         cann_local_lm::engine::Prompt prompt;
@@ -283,8 +299,9 @@ extern "C" CANN_LMEngine_Status CANN_LMEngine_ExecutorGenerateAsync(
     const CANN_LMEngine_RequestOptions* options, CANN_LMEngine_Request** out, CANN_LMEngine_StreamCallback callback,
     void* user_data)
 {
-    if (!executor || !prompt_text || !out)
+    if (!executor || !prompt_text || !out) {
         return CANN_LM_ENGINE_INVALID_ARGUMENT;
+    }
     *out = nullptr;
     try {
         cann_local_lm::engine::Prompt prompt;
@@ -311,29 +328,33 @@ extern "C" CANN_LMEngine_Status CANN_LMEngine_ExecutorGenerateAsync(
 
 extern "C" CANN_LMEngine_RequestStatus CANN_LMEngine_RequestGetStatus(const CANN_LMEngine_Request* request)
 {
-    if (!request)
+    if (!request) {
         return CANN_LM_ENGINE_REQUEST_QUEUED;
+    }
     return static_cast<CANN_LMEngine_RequestStatus>(request->handle.GetStatus());
 }
 
 extern "C" int CANN_LMEngine_RequestIsDone(const CANN_LMEngine_Request* request)
 {
-    if (!request)
+    if (!request) {
         return 0;
+    }
     return request->handle.IsDone() ? 1 : 0;
 }
 
 extern "C" CANN_LMEngine_Status CANN_LMEngine_RequestCancel(CANN_LMEngine_Request* request)
 {
-    if (!request)
+    if (!request) {
         return CANN_LM_ENGINE_SUCCESS;
+    }
     return status_to_c(request->handle.Cancel());
 }
 
 extern "C" CANN_LMEngine_Status CANN_LMEngine_RequestWait(CANN_LMEngine_Request* request, CANN_LMEngine_Result* out)
 {
-    if (!request || !out)
+    if (!request || !out) {
         return CANN_LM_ENGINE_INVALID_ARGUMENT;
+    }
     *out = CANN_LMEngine_Result{};
     try {
         cann_local_lm::engine::Result cpp_result;
@@ -352,8 +373,9 @@ extern "C" CANN_LMEngine_Status CANN_LMEngine_RequestWait(CANN_LMEngine_Request*
 extern "C" CANN_LMEngine_Status CANN_LMEngine_RequestTryGetResult(const CANN_LMEngine_Request* request,
                                                                   CANN_LMEngine_Result* out)
 {
-    if (!request || !out)
+    if (!request || !out) {
         return CANN_LM_ENGINE_INVALID_ARGUMENT;
+    }
     *out = CANN_LMEngine_Result{};
     try {
         cann_local_lm::engine::Result cpp_result;
@@ -375,8 +397,9 @@ extern "C" void CANN_LMEngine_RequestDestroy(CANN_LMEngine_Request* request) { d
 
 extern "C" void CANN_LMEngine_ResultDestroy(CANN_LMEngine_Result* result)
 {
-    if (!result)
+    if (!result) {
         return;
+    }
     std::free(result->token_ids);
     result->token_ids = nullptr;
     result->token_ids_count = 0;

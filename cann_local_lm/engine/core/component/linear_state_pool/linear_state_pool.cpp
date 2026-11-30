@@ -2,6 +2,7 @@
 // 惰性创建 + 跨图一致性校验 + lane 切片清零；tensor 申请经 TensorManager
 // 通用通道（CreateTensor），TensorManager 零改动。
 #include "core/component/linear_state_pool/linear_state_pool.h"
+#include "securec.h"
 #include "infra/log.h"
 
 #include <cstring>
@@ -27,8 +28,9 @@ const std::vector<int>& LinearStatePool::LinearLayerIds() const noexcept { retur
 int LinearStatePool::GroupIndex(int layer) const noexcept
 {
     for (std::size_t i = 0; i < linear_layer_ids_.size(); ++i) {
-        if (linear_layer_ids_[i] == layer)
+        if (linear_layer_ids_[i] == layer) {
             return static_cast<int>(i);
+        }
     }
     return -1;
 }
@@ -83,6 +85,13 @@ Status LinearStatePool::EnsureStateTensor(int layer, StateKind kind, const Tenso
         return Status::SUCCESS; // 一致 → 复用
     }
 
+    return CreateStateTensor(layer, kind, desc, slot);
+}
+
+Status LinearStatePool::CreateStateTensor(int layer, StateKind kind, const TensorDesc& desc,
+                                          std::shared_ptr<ITensorBuffer>& slot)
+{
+    const char* kind_name = kind == StateKind::Conv ? "conv" : "r";
     // 惰性创建：desc 合法性（dims 非空、全 >0、dtype 非 RESERVED）
     if (desc.dims.empty() || desc.dataType == DataType::RESERVED) {
         CANN_LLM_LOGE("state_pool.ensure: layer %d kind %s invalid desc "
@@ -107,7 +116,10 @@ Status LinearStatePool::EnsureStateTensor(int layer, StateKind kind, const Tenso
         return create_status;
     }
     // 创建即整体清零（图首次读须是干净状态）
-    std::memset(t->GetData(), 0, t->GetSize());
+    const auto size = t->GetSize();
+    if (size != 0 && memset_s(t->GetData(), size, 0, size) != EOK) {
+        return Status::FAILURE;
+    }
     slot = std::move(t);
     CANN_LLM_LOGI("state_pool.ensure: layer %d kind %s tensor created (dims[0]=%d, "
                   "bytes=%zu)",
@@ -120,8 +132,9 @@ Status LinearStatePool::ResetLane(SlotId slot)
     std::lock_guard<std::mutex> lk(mtx_);
     for (std::size_t group = 0; group < tensors_.size(); ++group) {
         for (auto& t : {tensors_[group].first, tensors_[group].second}) {
-            if (!t)
+            if (!t) {
                 continue;
+            }
             const auto& dims = t->GetTensorDesc().dims;
             if (dims.empty() || dims[0] <= 0) {
                 CANN_LLM_LOGW("state_pool.reset_lane: invalid batch dim (layer "
@@ -137,9 +150,13 @@ Status LinearStatePool::ResetLane(SlotId slot)
             // lane 步长 = 实际 buffer 大小 / batch（dims[0]；§8 Q3）
             const std::size_t lane_bytes = t->GetSize() / static_cast<std::size_t>(batch);
             auto* base = static_cast<uint8_t*>(t->GetData());
-            if (!base || lane_bytes == 0)
+            if (!base || lane_bytes == 0) {
                 continue;
-            std::memset(base + static_cast<std::size_t>(slot) * lane_bytes, 0, lane_bytes);
+            }
+            auto* lane = base + static_cast<std::size_t>(slot) * lane_bytes;
+            if (memset_s(lane, lane_bytes, 0, lane_bytes) != EOK) {
+                return Status::FAILURE;
+            }
         }
     }
     return Status::SUCCESS;

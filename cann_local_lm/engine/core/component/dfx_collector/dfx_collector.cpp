@@ -10,29 +10,33 @@ DfxCollector::DfxCollector(DfxConfig cfg, std::shared_ptr<KvCachePool> pool)
 Status DfxCollector::OnForwardStart(const std::vector<std::shared_ptr<ITensorBuffer>>& /*inputs*/,
                                     const std::vector<SlotId>& /*slots*/, bool dump)
 {
-    if (!cfg_.io_dump || !dump)
+    if (!cfg_.io_dump || !dump) {
         return Status::SUCCESS;
+    }
     return Status::SUCCESS;
 }
 
 Status DfxCollector::OnForwardEnd(const std::shared_ptr<ITensorBuffer>& /*logits*/, double /*elapsed_us*/)
 {
-    if (cfg_.timing)
+    if (cfg_.timing) {
         forward_count_.fetch_add(1, std::memory_order_relaxed);
+    }
     return Status::SUCCESS;
 }
 
 Status DfxCollector::PoolSnapshot(std::vector<SlotInfo>* out) const
 {
-    if (!pool_ || !out)
+    if (!pool_ || !out) {
         return Status::FAILURE;
+    }
     return pool_->Snapshot(out);
 }
 
 Status DfxCollector::FlushTimings(void* out) const
 {
-    if (out)
+    if (out) {
         *static_cast<int*>(out) = forward_count_.load(std::memory_order_relaxed);
+    }
     return Status::SUCCESS;
 }
 

@@ -119,6 +119,15 @@ public:
 private:
     // ① 内联解析步骤产物（D-10：.cpp 内定义的私有嵌套结构；构造期解析、构造后只读）
     struct ParsedConfigs;
+    static std::unique_ptr<ParsedConfigs> BuildParsedConfigs(const ModelArtifact& artifact,
+                                                             const EngineOptions& options);
+    void LogConfigs() const;
+    void InitializePools();
+    uint32_t SharedWeightsId(const ModelArtifact& artifact) const;
+    Status LoadExecutors(const ModelArtifact& artifact, bool omc_configured);
+    Status FinishInitialization(bool omc_configured);
+    Status PopulateContextPool(KvCachePool& pool);
+
     std::unique_ptr<ParsedConfigs> parsed_;
     // 构造期初始化结果（默认 SUCCESS；执行器 Load 失败时置错误码，
     // 见 InitStatus()——工厂据此拒交实例并上抛）
@@ -161,6 +170,14 @@ private:
         std::shared_ptr<KvCachePool> pool;
         std::shared_ptr<HistoryPromptManager> history;
     };
+    struct PreparedRequest;
+    Status ReserveActiveContext(ContextId& cid);
+    Status PrepareRequest(const Prompt& prompt, ContextId cid, PreparedRequest& prepared);
+    void AlignPromptCache(ContextCache& cache, std::size_t keep_cap, PreparedRequest& prepared);
+    static void LogPromptMatch(ContextId cid, const PreparedRequest& prepared);
+    std::shared_ptr<RequestImpl> BuildRequest(ContextId cid, const SamplingParams& sp, const RequestOptions& ro,
+                                              const StreamCallback& callback, PreparedRequest& prepared);
+    Status ConfigureIdentitySlot(std::size_t width, bool scale_slot_pre, EmbeddingConfig& cfg);
     std::map<ContextId, ContextCache> context_caches_; // 取代旧 histories_
     /// 活动上下文（ADR-0002 取代 active_cache_ctx_）：最近一次 SetContext 成功
     /// 绑定、且未被销毁/另行切换的 Context；nullopt = 无活动态（S6 后回退面）。
@@ -171,6 +188,14 @@ private:
     std::atomic<uint64_t> next_context_id_{1};
 
     // worker 线程：循环 Step + 后处理，无活任务时休眠
+    void ProcessOutput(StepOutput& out, int slot_idx, int eos_id);
+    bool SampleOutput(const StepOutput& out, int slot_idx, RequestImpl& req, TokenId* token);
+    void RecordPrefillHistory(RequestImpl& req);
+    void RecordSampleHistory(const RequestImpl& req, TokenId token, bool eos_hit);
+    std::string DecodeSample(TokenId token, bool eos_hit);
+    static bool FindFinishReason(RequestImpl& req, TokenId token, bool eos_hit, FinishReason& reason);
+    void EmitSample(RequestImpl& req, TokenId token, const std::string& text_piece, bool stop_hit,
+                    FinishReason finish_reason);
     void RunLoop();
     /// SR20260903001：embedding_config 段直供（U-8 通道取代，D-12）——主表路径非空
     /// （embedding 路径）才 Load；失败不阻断 init（保持未加载态，tokenId 路径仍可用）。

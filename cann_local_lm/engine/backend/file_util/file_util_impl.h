@@ -4,8 +4,8 @@
  *
  */
 
-#ifndef _FMK_FILE_UTIL_IMPL_H
-#define _FMK_FILE_UTIL_IMPL_H
+#ifndef CANN_LM_BACKEND_FILE_UTIL_IMPL_H
+#define CANN_LM_BACKEND_FILE_UTIL_IMPL_H
 
 #include <cstdint>
 #include <cstdio>

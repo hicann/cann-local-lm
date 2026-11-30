@@ -62,6 +62,8 @@ public:
     std::size_t TensorCount() const noexcept;
 
 private:
+    static Status CreateStateTensor(int layer, StateKind kind, const TensorDesc& desc,
+                                    std::shared_ptr<ITensorBuffer>& slot);
     /// 全局层号 → tensors_ 组下标；非 linear 层 → -1（linear_layer_ids_ 升序）。
     int GroupIndex(int layer) const noexcept;
 

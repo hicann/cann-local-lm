@@ -25,7 +25,9 @@ class StreamingUtf8Test(unittest.TestCase):
                             start = i
                     pieces.append(raw[start:])
                     events = []
-                    callback, _ = _make_callback(lambda t, s: events.append((t, s)))
+                    callback, _ = _make_callback(
+                        lambda t, s, events=events: events.append((t, s))
+                    )
                     for token, piece in enumerate(pieces):
                         emit(callback, token, piece)
                     self.assertEqual("".join(s for _, s in events), text)

@@ -292,9 +292,7 @@ def test_swap_linear_from_sd_happy_path_swaps_quantlinear():
     assert info["group_size"] == 4
     assert info["bit"] == 4
     assert info["dopt_unsigned_quant"] == 0.0
-    # weight_q pre-transposed to [k//2, n] (nibble-packed int4; CPU PoC kernel
-    # doesn't unpack nibbles, so forward is export-only — verify buffers, not eager)
-    assert model.q_proj.weight_q.shape == (8 // 2, 4)
+    assert model.q_proj.weight_q.shape == (4, 8 // 2)
     assert model.q_proj.weight_q.dtype == torch.int8
     assert model.q_proj.weight_scale.shape == (8 // 4, 4)
     assert model.q_proj.weight_scale.dtype == torch.float32
@@ -518,3 +516,123 @@ def test_swap_from_dopt_end_to_end_stub(tmp_path):
     int8, scale = embed_quant["model.embed_tokens.weight"]
     assert int8.shape == (10, 8)
     assert scale.shape == (10,)
+
+
+# ── W8A8 routing (bit width + target SoC, no CLI switch) ──
+
+
+def _make_w8a8_sd(out_f=4, in_f=8):
+    """dopt W8A8 product: weight fakequant + one scale per output channel."""
+    q0 = torch.randint(-127, 127, (out_f, in_f), dtype=torch.int8)
+    s = (torch.rand(out_f, dtype=torch.float32) + 0.5) * 0.01
+    sd = {
+        "q_proj.weight": q0.float() * s.unsqueeze(1),
+        "q_proj.quant_op.weight_quantizer.s": s,
+    }
+    pre = "q_proj.quant_op.weight_quantizer"
+    sd[f"{pre}.bit"] = torch.tensor(8, dtype=torch.int64)
+    sd[f"{pre}.unsigned_quant"] = torch.tensor(0.0, dtype=torch.float32)
+    sd[f"{pre}.offset"] = torch.zeros(out_f, dtype=torch.float32)
+    return sd
+
+
+def test_swap_linear_from_sd_routes_bit8_to_w8a8_on_ascend():
+    model = _LinearModel()
+    sd = _make_w8a8_sd()
+    param_map = {
+        "q_proj": {
+            "group_size": 8,
+            "bit": 8,
+            "blocksize": 128,
+            "per_channel": True,
+            "weight_algo": "min_max",
+        }
+    }
+    info = _swap_linear_from_sd(
+        model, sd, param_map=param_map, target_soc="Ascend910_9362"
+    )
+
+    assert isinstance(model.q_proj, QuantLinear)
+    assert info["scheme"] == "W8A8-s8s8"
+    assert info["op"] == "cann_local_lm::quant_matmul"
+    assert info["act_quant"] is True
+    assert model.q_proj.group_size == 0
+    assert model.q_proj.weight_q8_0.shape == (8, 4)  # [k, n], plain ND
+    assert model.q_proj.weight_channel_scale_0.shape == (4,)
+    assert info["group_size"] == 0  # kernel contract: per-output-channel, no K grouping
+    assert "QuantBatchMatmulV4 group_size=0" in info["weight_encoding"]
+
+
+def test_swap_linear_from_sd_w8a8_rejects_grouped_scale():
+    model = _LinearModel()
+    sd = _make_w8a8_sd()
+    # Two K groups: the scale count matches the config, so the failure has to be
+    # the W8A8 per-channel requirement rather than the numel consistency check.
+    sd["q_proj.quant_op.weight_quantizer.s"] = torch.ones(8, dtype=torch.float32) * 0.1
+    sd["q_proj.quant_op.weight_quantizer.offset"] = torch.zeros(8, dtype=torch.float32)
+    param_map = {"q_proj": {"group_size": 4, "bit": 8}}
+    with pytest.raises(ValueError, match="W8A8 requires a per-output-channel scale"):
+        _swap_linear_from_sd(model, sd, param_map=param_map)
+
+
+def test_swap_linear_from_sd_routes_bit4_to_w4a16_on_ascend():
+    # W4A16 packs 8 int4 lanes along N, so N (out_features) must be a multiple of 8.
+    class _WideOut(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.q_proj = nn.Linear(8, 8, bias=False)
+
+    model = _WideOut()
+    sd = _make_q_proj_sd(out_f=8, in_f=8, group=4)
+    info = _swap_linear_from_sd(model, sd, target_soc="Ascend910_9362")
+
+    assert info["scheme"] == "W4A16-antiquant"
+    assert info["op"] == "cann_local_lm::weight_quant_matmul"
+    assert info["act_quant"] is False
+
+
+@pytest.mark.parametrize("target_soc", ["Ascend910B", "KirinX90"])
+def test_swap_linear_from_sd_keeps_existing_w4a8(target_soc):
+    model = nn.Module()
+    model.q_proj = nn.Linear(8, 16, bias=False)
+    sd = _make_q_proj_sd(out_f=16, in_f=8, group=4)
+    info = _swap_linear_from_sd(model, sd, target_soc=target_soc)
+    assert info["scheme"] == "W4A8-s8s4"
+    assert model.q_proj.weight_q.shape == (16, 4)
+    assert model.q_proj.weight_q.dtype == torch.int8
+    assert model.q_proj.weight_scale.shape == (2, 16)
+    assert model.q_proj.weight_scale.dtype == torch.float32
+
+
+def test_read_quant_param_map_reads_nested_weight_block(tmp_path):
+    (tmp_path / "dopt_config.json").write_text(
+        json.dumps(
+            {
+                "layer_strategy": {
+                    "q_proj": {
+                        "quant_strategy": "Quant_W8A8",
+                        "weight": {
+                            "bit": 8,
+                            "group_size": 8,
+                            "per_channel": True,
+                            "weight_algo": "min_max",
+                        },
+                    }
+                }
+            }
+        )
+    )
+    params = _read_quant_param_map(tmp_path)
+    assert params["q_proj"]["group_size"] == 8
+    assert params["q_proj"]["bit"] == 8
+    assert params["q_proj"]["weight_algo"] == "min_max"
+
+
+@pytest.mark.parametrize("include_unsigned", [False, True])
+def test_read_dopt_bit8_rejects_missing_offset(include_unsigned):
+    pre = "linear.quant_op.weight_quantizer"
+    sd = {f"{pre}.bit": torch.tensor(8)}
+    if include_unsigned:
+        sd[f"{pre}.unsigned_quant"] = torch.tensor(0.0)
+    with pytest.raises(ValueError, match=r"incomplete quantization metadata.*offset"):
+        _read_dopt_quant_meta(sd, "linear", 8, 16, 16)

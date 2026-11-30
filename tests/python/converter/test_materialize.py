@@ -11,6 +11,7 @@ from cann_local_lm.converter.export.quant_swap.materialize import (
     _SCALE_MASK,
     materialize_int4_per_group_symmetric,
     materialize_int8_per_channel_symmetric,
+    materialize_int8_w8a8,
     pack_int4,
     restore_scale,
     transdata_scale,
@@ -168,3 +169,40 @@ def test_materialize_int8_scale_shape_error():
     s = torch.rand(4, dtype=torch.float32) + 0.1  # 应是 (3,) 不是 (4,)
     with pytest.raises(ValueError, match="scale shape"):
         materialize_int8_per_channel_symmetric(w, s)
+
+
+# ── materialize_int8_w8a8 ──
+
+
+def test_materialize_int8_w8a8_layout_transposes_to_k_n():
+    out_f, in_f = 4, 8
+    q0 = torch.randint(-127, 127, (out_f, in_f), dtype=torch.int8)
+    s = (torch.rand(out_f, dtype=torch.float32) + 0.1) * 0.01
+    w = q0.float() * s.unsqueeze(1)
+
+    weight_q, weight_scale = materialize_int8_w8a8(w, s)
+
+    # QuantBatchMatmulV4 group_size=0 contract: weight [k, n], scale fp32 [n]
+    assert weight_q.shape == (in_f, out_f) and weight_q.dtype == torch.int8
+    assert weight_scale.shape == (out_f,) and weight_scale.dtype == torch.float32
+    assert torch.equal(weight_q, q0.t())
+    assert torch.equal(weight_scale, s)
+
+
+def test_materialize_int8_w8a8_roundtrip_matches_fakequant():
+    out_f, in_f = 6, 12
+    q0 = torch.randint(-127, 127, (out_f, in_f), dtype=torch.int8)
+    s = (torch.rand(out_f, dtype=torch.float32) + 0.5) * 0.01
+    w = q0.float() * s.unsqueeze(1)
+
+    weight_q, weight_scale = materialize_int8_w8a8(w, s)
+    dequant = weight_q.float() * weight_scale.unsqueeze(0)  # [k,n] * [n] -> [k,n]
+
+    assert torch.equal(dequant, w.t())
+
+
+def test_materialize_int8_w8a8_clamps_out_of_range():
+    w = torch.tensor([[100.0, -100.0], [0.5, -0.5]])
+    s = torch.tensor([0.1, 0.1], dtype=torch.float32)
+    weight_q, _ = materialize_int8_w8a8(w, s)
+    assert weight_q.min() >= -128 and weight_q.max() <= 127

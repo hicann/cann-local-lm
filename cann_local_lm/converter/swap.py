@@ -18,11 +18,15 @@ import json
 from pathlib import Path
 
 import torch
+
+from cann_local_lm.converter import is_ascend_a3
 import torch.nn as nn
 
 from cann_local_lm.converter.export.quant_swap.materialize import (
     materialize_int4_per_group_symmetric,
+    materialize_int4_w4a16,
     materialize_int8_per_channel_symmetric,
+    materialize_int8_w8a8,
 )
 from cann_local_lm.converter.export.quant_swap.quant_linear import QuantLinear
 
@@ -158,6 +162,13 @@ _STRATEGY_DEFAULT_PARAMS: dict[str, dict] = {
         "per_channel": True,
         "weight_algo": "omni_group_min_max",
     },
+    "Quant_W8A8": {
+        "group_size": None,
+        "bit": 8,
+        "blocksize": 128,
+        "per_channel": True,
+        "weight_algo": "min_max",
+    },
 }
 
 
@@ -202,7 +213,12 @@ def _read_quant_param_map(dopt_path: str | Path | None) -> dict[str, dict]:
         if defaults is None:
             continue  # strategy has no weight defaults (e.g. Quant_Embed_MinMax is embedding-side)
         params = dict(defaults)
-        # dopt_config.json layer 字段优先(覆盖默认),suffix ";gs" 最后覆盖 group_size
+        # dopt_config.json 的 weight 子块优先, 其次 layer 平铺字段, suffix ";gs" 最后覆盖
+        weight_cfg = layer.get("weight")
+        if isinstance(weight_cfg, dict):
+            for key in ("group_size", "bit", "blocksize", "per_channel", "weight_algo"):
+                if key in weight_cfg:
+                    params[key] = weight_cfg[key]
         for key in ("group_size", "bit", "blocksize", "per_channel", "weight_algo"):
             if key in layer:
                 params[key] = layer[key]
@@ -251,7 +267,7 @@ def _swap_linear_from_sd(
     param_map: dict[str, dict] | None = None,
     target_soc: str = "",
 ) -> dict:
-    """Port a loaded dopt GPTQ sd -> materialize int4 -> swap QuantLinear in place.
+    """Port a loaded dopt GPTQ sd -> materialize weights -> swap QuantLinear in place.
 
     Takes an already-loaded sd (from load_dopt_state_dict) to avoid re-reading.
     lm_head is not in ``skip`` -> also quantized.
@@ -268,6 +284,7 @@ def _swap_linear_from_sd(
     """
     n_q = 0
     n_skip = 0
+    layer_scheme = None
     bit = uq = None
     group_size = None
     blocksize = per_channel = weight_algo = None
@@ -288,7 +305,8 @@ def _swap_linear_from_sd(
         params = param_map.get(name)
         if params is not None and "group_size" in params:
             # from dopt_config.json: group_size/bit/blocksize/per_channel/weight_algo
-            group_size = params["group_size"]
+            # group_size=None means per-output-channel (W8A8): one scale per output row.
+            group_size = params["group_size"] or in_f
             if in_f % group_size != 0:
                 raise ValueError(
                     f"{name}: in_features ({in_f}) not divisible by group_size "
@@ -325,39 +343,67 @@ def _swap_linear_from_sd(
                 "cann_local_lm::quant_matmul (symmetric offset=0 only). Re-run dopt with a "
                 "symmetric strategy."
             )
-        # weight_q 保持 materialize 原生 [N, K//2] nibble (不转置):
-        # _quant_matmul_converter 取 N = x2 dim0, Bitcast 得 [N, K] int4 元素视角,
-        # HostCpu TransData 重排约定输入物理布局为 [N, K//2] 行主序 — 转置会破坏整条链.
-        # weight_scale 仍转置到 [k//g, n] (V4 x2_scale 口径).
-        # KirinX90 在 GE converter 里 Bitcast int8→DT_INT4.
-        weight_q, weight_scale = materialize_int4_per_group_symmetric(
-            w_gptq, scale2d, group_size, signed=True, nbits=bit, packed=True
-        )
-        weight_scale = weight_scale.transpose(-1, -2).contiguous()  # [n,k//g]->[k//g,n]
+        kernel_group_size = group_size
+        if bit == 8:
+            layer_scheme = "w8a8"
+            if groups != 1:
+                raise ValueError(
+                    f"{name}: W8A8 requires a per-output-channel scale "
+                    f"(numel={out_f}), got {s_flat.numel()} values "
+                    f"(group_size={group_size}). Re-run dopt with a per-channel "
+                    "8-bit weight strategy such as Quant_W8A8."
+                )
+            weight_q, weight_scale = materialize_int8_w8a8(w_gptq, s_flat)
+            kernel_group_size = 0
+        elif bit == 4 and is_ascend_a3(target_soc):
+            layer_scheme = "w4a16"
+            weight_q, weight_scale = materialize_int4_w4a16(
+                w_gptq, scale2d, group_size, scale_dtype=torch.bfloat16
+            )
+        elif bit == 4:
+            layer_scheme = "w4a8"
+            weight_q, weight_scale = materialize_int4_per_group_symmetric(
+                w_gptq, scale2d, group_size, signed=True, nbits=bit, packed=True
+            )
+            weight_scale = weight_scale.transpose(-1, -2).contiguous()
+        else:
+            raise NotImplementedError(f"{name}: weight bit={bit}; expected 4 or 8")
+
         ql = QuantLinear(
             weight_q,
             weight_scale,
-            group_size,
+            kernel_group_size,
             bias=m.bias,
-            act_quant=True,
+            act_quant=layer_scheme != "w4a16",
+            scheme=layer_scheme,
         )
         parent, child = _resolve_parent(model, name)
         setattr(parent, child, ql)
         n_q += 1
-    scheme = "W4A8-s8s4"
+    scheme_name = {
+        "w4a16": "W4A16-antiquant",
+        "w8a8": "W8A8-s8s8",
+        "w4a8": "W4A8-s8s4",
+    }.get(layer_scheme, "unquantized")
+    weight_encoding = {
+        "w4a16": "int4 packed as int32 [k, n//8] along N (ND) — WeightQuantBatchMatmulV2",
+        "w8a8": "int8 [k, n] plain ND, per-output-channel fp32 scale — QuantBatchMatmulV4 group_size=0",
+        "w4a8": "nibble-packed int8 [n, k//2], low nibble first",
+    }.get(layer_scheme, "unknown")
+    op_name = "weight_quant_matmul" if layer_scheme == "w4a16" else "quant_matmul"
     return {
-        "scheme": scheme,
-        "group_size": group_size,
+        "scheme": scheme_name,
+        "group_size": 0 if layer_scheme == "w8a8" else group_size,
         "bit": bit,
         "blocksize": blocksize,
         "per_channel": per_channel,
         "weight_algo": weight_algo,
-        "act_quant": True,
+        "act_quant": layer_scheme != "w4a16",
         "scope": f"all nn.Linear except {list(skip)}",
         "n_quantized": n_q,
         "n_skipped_no_dopt_key": n_skip,
-        "weight_int4_encoding": "nibble-packed int8 [n,k//2] natural (low nibble=even k, signed [-8,7]) — cann_local_lm::quant_matmul x2",
-        "op": "cann_local_lm::quant_matmul",
+        "weight_encoding": weight_encoding,
+        "op": f"cann_local_lm::{op_name}",
         "dopt_unsigned_quant": uq,
         "offset_supported": "symmetric only (offset=0); non-zero offset rejected",
     }

@@ -27,7 +27,7 @@ PREFILL_OM = os.environ.get("PREFILL_OM", "/tmp/opencode/qwen3_5_pd/prefill.om")
 DECODE_OM = os.environ.get("DECODE_OM", "/tmp/opencode/qwen3_5_pd/decode.om")
 HF = os.environ["HF"]
 KV_MAX = 2048
-DEV = 0
+DEV = int(os.environ.get("DEVICE_ID", "0"))
 MAX_NEW = 20
 PREFILL_SEQ = int(os.environ.get("PREFILL_SEQ", 8))
 os.environ.setdefault("TORCH_DEVICE_BACKEND_AUTOLOAD", "0")
@@ -38,6 +38,7 @@ from cann_local_lm.models.qwen3_5 import (
     load_qwen3_5_weights,
 )
 from cann_local_lm.models.qwen3_5.export_wrapper import Qwen3_5ExportWrapper
+from host_embeddings import load_quant_embeddings
 from transformers import AutoTokenizer
 
 import acl
@@ -123,10 +124,12 @@ class OMRunner:
         return outs
 
 
-def real_emb(model, input_ids):
-    """host 查表: embeddings = embed_tokens(input_ids). (qwen3.5 embed_tokens 内部含 scale, 无 PLE)"""
-    with torch.no_grad():
-        return model.model.embed_tokens(input_ids).detach()
+def lookup_embeddings(wrapper, ids):
+    name = "model.model.embed_tokens.weight"
+    if name in wrapper._quant_embeddings:
+        weight, scale = wrapper._quant_embeddings[name]
+        return weight[ids], scale[ids]
+    return wrapper.model.model.embed_tokens(ids).detach(), None
 
 
 def flatten_prefill(sample, in_names):
@@ -141,7 +144,7 @@ def flatten_prefill(sample, in_names):
         embeddings,
         output_pos,
         _ple,
-        _emb_s,
+        emb_scale,
         delta_states,
     ) = sample
     conv_flat, rec_flat = delta_states
@@ -152,6 +155,7 @@ def flatten_prefill(sample, in_names):
     delta_flat = list(conv_flat) + list(rec_flat)
     by_name = {
         "embeddings": embeddings,
+        "embeddings_scale": emb_scale,
         "attention_mask": mask,
         "position_ids": pos,
         "new_kv_cache_pos": new_kv,
@@ -217,7 +221,9 @@ def build_prefill(
     else:
         delta = wrapper._build_zero_delta_states()
         conv_flat, rec_flat = list(delta[0]), list(delta[1])
-    embeddings = real_emb(model, chunk_ids)  # host 查表 [1, PREFILL_SEQ, hidden]
+    embeddings, emb_scale = lookup_embeddings(
+        wrapper, chunk_ids
+    )  # host 查表 [1, PREFILL_SEQ, hidden]
     sample = (
         None,
         mask,
@@ -227,14 +233,14 @@ def build_prefill(
         embeddings,
         out_pos,
         None,
-        None,
+        emb_scale,
         (conv_flat, rec_flat),
     )
     return flatten_prefill(sample, in_names)
 
 
 def flatten_decode(
-    embeddings, mask, pos, kv_pairs, new_kv, output_pos, delta_flat, in_names
+    embeddings, emb_scale, mask, pos, kv_pairs, new_kv, output_pos, delta_flat, in_names
 ):
     kv_flat = []
     for k, v in kv_pairs:
@@ -242,6 +248,7 @@ def flatten_decode(
         kv_flat.append(v)
     by_name = {
         "embeddings": embeddings,
+        "embeddings_scale": emb_scale,
         "attention_mask": mask,
         "position_ids": pos,
         "new_kv_cache_pos": new_kv,
@@ -267,11 +274,12 @@ def flatten_decode(
     return inputs
 
 
-def reconstruct_kv(outs):
+def reconstruct_kv(outs, num_kv_pairs):
     logits = outs[0]
-    kv_flat = outs[1:13]
-    kv_pairs = [(kv_flat[i], kv_flat[i + 1]) for i in range(0, 12, 2)]
-    delta_out = list(outs[13:49])
+    kv_end = 1 + 2 * num_kv_pairs
+    kv_flat = outs[1:kv_end]
+    kv_pairs = [(kv_flat[i], kv_flat[i + 1]) for i in range(0, len(kv_flat), 2)]
+    delta_out = list(outs[kv_end:])
     conv_flat = delta_out[0::2]
     rec_flat = delta_out[1::2]
     delta_flat = conv_flat + rec_flat
@@ -324,7 +332,9 @@ def run_turn(tok, model, wrapper, runner_pf, runner_dc, messages, prompt):
             runner_pf.in_names,
         )
         pf_outs = runner_pf.run(pf_inputs)
-        logits, kv_pairs, delta_flat = reconstruct_kv(pf_outs)
+        logits, kv_pairs, delta_flat = reconstruct_kv(
+            pf_outs, len(wrapper._get_full_attn_layer_indices())
+        )
         kv_prev = kv_pairs
         delta_prev = delta_flat
         print(f"    chunk {ci}: tokens [{start}:{end}] (real={clen}) → ok")
@@ -337,7 +347,7 @@ def run_turn(tok, model, wrapper, runner_pf, runner_dc, messages, prompt):
     print(f"  decode ({MAX_NEW} steps, cached_len={cached_len}):")
     for step in range(MAX_NEW):
         nt = torch.tensor([[next_tok]], dtype=torch.int64)
-        emb = real_emb(model, nt)  # host 查表 [1,1,hidden]
+        emb, emb_scale = lookup_embeddings(wrapper, nt)  # host 查表 [1,1,hidden]
         mask = torch.zeros(1, 1, 1, KV_MAX, dtype=torch.bool)  # BOOL, False=attend
         if cached_len + 1 < KV_MAX:
             mask[:, :, :, cached_len + 1 :] = True  # mask-out k>cached_len
@@ -345,10 +355,18 @@ def run_turn(tok, model, wrapper, runner_pf, runner_dc, messages, prompt):
         new_kv = torch.tensor([cached_len], dtype=torch.int32)
         out_pos = torch.tensor([0], dtype=torch.int32)
         dc_inputs = flatten_decode(
-            emb, mask, pos, kv_pairs, new_kv, out_pos, delta_flat, runner_dc.in_names
+            emb,
+            emb_scale,
+            mask,
+            pos,
+            kv_pairs,
+            new_kv,
+            out_pos,
+            delta_flat,
+            runner_dc.in_names,
         )
         dc_outs = runner_dc.run(dc_inputs)
-        logits, kv_pairs, delta_flat = reconstruct_kv(dc_outs)
+        logits, kv_pairs, delta_flat = reconstruct_kv(dc_outs, len(kv_pairs))
         cached_len += 1
         next_tok = logits[0, 0].argmax().item()
         tokens.append(next_tok)
@@ -370,7 +388,16 @@ def main():
     cfg = Qwen3_5TextConfig.from_pretrained(HF)
     model = Qwen3_5ForCausalLM(cfg).to(dtype=torch.bfloat16).eval()
     model = load_qwen3_5_weights(model, HF, device="cpu", dtype=torch.bfloat16)
+    num_layers = int(os.environ.get("NUM_LAYERS", "0"))
+    if num_layers:
+        model.model.layers = model.model.layers[:num_layers]
     wrapper = Qwen3_5ExportWrapper(model, kv_cache_max_len=KV_MAX, batch=1).eval()
+    tables = load_quant_embeddings(
+        os.environ.get("HOST_WEIGHTS_INFO"), ("model.model.embed_tokens",)
+    )
+    wrapper.set_quant_embeddings(
+        {name + ".weight": pair for name, pair in tables.items()}
+    )
     wrapper._delta_cache_box[0] = None
 
     print("\n[1] init ACL + load prefill.om + decode.om (use-emb)")

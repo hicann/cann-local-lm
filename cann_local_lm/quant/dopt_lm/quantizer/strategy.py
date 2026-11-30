@@ -32,6 +32,19 @@ strategy_dict = {
             "unsigned_quant": True,
         },
     },
+    "Quant_W8A8": {
+        "weight": {
+            "bit": 8,
+            "per_channel": True,
+            "weight_algo": "min_max",
+        },
+        "input": {
+            "bit": 8,
+            "per_channel": False,
+            "input_algo": "dyn_s8",
+            "unsigned_quant": False,
+        },
+    },
     "Quant_INT8-4_ECO": {
         "weight": {
             "blocksize": 128,

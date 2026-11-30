@@ -57,6 +57,12 @@ def register_ge_converters() -> None:
         convert_dynamic_quant
     )
 
+    from ._weight_quant_matmul_converter import convert_weight_quant_matmul
+
+    register_fx_node_ge_converter(torch.ops.cann_local_lm.weight_quant_matmul.default)(
+        convert_weight_quant_matmul
+    )
+
     # softplus: torchair placeholder -> ge.SoftplusV2. reg_register.h must register SoftplusV2
     # (else GetGEGraph heap corruption). beta/threshold float() (aten Scalar is int, ge .f is float).
     @register_fx_node_ge_converter(torch.ops.aten.softplus.default)

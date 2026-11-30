@@ -23,8 +23,18 @@ except ImportError:
     if str(_PROJECT_ROOT) not in sys.path:
         sys.path.insert(0, str(_PROJECT_ROOT))
 
-_LINEAR_STRATEGY = "Quant_INT8-4_ECO"
+_LINEAR_STRATEGY_4BIT = "Quant_INT8-4_ECO"
+_LINEAR_STRATEGY_8BIT = "Quant_W8A8"
 _EMBED_STRATEGY = "Quant_Embed_MinMax"
+
+
+def _linear_strategy(weight_bits: int) -> str:
+    """Select the dopt preset for the requested weight width."""
+    if weight_bits == 8:
+        return _LINEAR_STRATEGY_8BIT
+    if weight_bits == 4:
+        return _LINEAR_STRATEGY_4BIT
+    raise ValueError(f"unsupported weight bits {weight_bits}; expected 4 or 8")
 
 
 def _read_model_type(model_path: str) -> str:
@@ -32,16 +42,20 @@ def _read_model_type(model_path: str) -> str:
         return json.load(f).get("model_type", "")
 
 
-def build_layer_strategy(model, model_type: str) -> dict:
+def build_layer_strategy(model, model_type: str, weight_bits: int = 4) -> dict:
     layer_strategy = {}
     for name, m in model.named_modules():
         if isinstance(m, torch.nn.Linear):
             if "embed_tokens" in name:
                 continue
-            layer_strategy[name] = {
+            entry = {
                 "type": str(type(m)),
-                "quant_strategy": _LINEAR_STRATEGY,
+                "quant_strategy": _linear_strategy(weight_bits),
             }
+            if weight_bits == 8:
+                # A full input row forms one group per output channel.
+                entry["weight"] = {"group_size": m.in_features, "blocksize": 128}
+            layer_strategy[name] = entry
         elif isinstance(m, torch.nn.Embedding):
             strategy = _EMBED_STRATEGY
             layer_strategy[name] = {"type": str(type(m)), "quant_strategy": strategy}
@@ -54,6 +68,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--optimize-config", required=True)
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--hf-type-save", action="store_true", default=False)
+    parser.add_argument(
+        "--weight-bits",
+        type=int,
+        default=4,
+        choices=[4, 8],
+        help="Weight bit width for Linear layers (4 = W4A8/W4A16, 8 = W8A8)",
+    )
     return parser.parse_args()
 
 
@@ -62,14 +83,16 @@ def main() -> None:
     os.makedirs(args.output_dir, exist_ok=True)
 
     model_type = _read_model_type(args.model_path)
-    print(f"[wrapper] model_type={model_type}", flush=True)
+    print(
+        f"[wrapper] model_type={model_type} weight_bits={args.weight_bits}", flush=True
+    )
 
     from dopt_lm.opt_funcs.eco_stage.train import model_define, weight_quant_pipline
 
     print("[wrapper] loading transformers model (fp16)...", flush=True)
     model = model_define(args.model_path, torch_dtype=torch.float16)
 
-    layer_strategy = build_layer_strategy(model, model_type)
+    layer_strategy = build_layer_strategy(model, model_type, args.weight_bits)
     dopt_config_path = os.path.join(args.output_dir, "dopt_config.json")
     with open(dopt_config_path, "w") as f:
         json.dump({"layer_strategy": layer_strategy}, f, indent=2)

@@ -150,3 +150,49 @@ def test_quant_method_gptq_alone_accepted():
     )
     assert args.quant_method == "gptq"
     assert args.quant_path is None
+
+
+def test_weight_bits_only_applies_to_gptq():
+    args = ["--hf-path", "/model", "--output-dir", "/output", "--weight-bits", "8"]
+    _expect_exit(args)
+    _expect_exit(args + ["--quant-path", "/quant"])
+    assert _run_parse(args + ["--quant-method", "gptq"]).weight_bits == 8
+
+
+@pytest.mark.parametrize("auto_quant", [False, True], ids=["quant-path", "gptq"])
+def test_convert_quantized_model_uses_quant_entry(tmp_path, monkeypatch, auto_quant):
+    from unittest.mock import Mock
+
+    import torch
+
+    from cann_local_lm.converter import loader, quant_entry, saver
+    from cann_local_lm.converter.cann_lm_converter import convert
+
+    product = tmp_path / "quant"
+    product.mkdir()
+    artifact = Mock(model=torch.nn.Linear(8, 4), tokenizer_files=[], wrapper_cls=None)
+    run_gptq = Mock(return_value=str(product))
+    info = {"n_quantized": 1, "n_skipped_no_dopt_key": 0, "group_size": 0}
+    swap = Mock(return_value=(info, {}))
+    monkeypatch.setattr(loader, "load_model", lambda *args, **kwargs: artifact)
+    monkeypatch.setattr(quant_entry, "run_auto_quant", run_gptq)
+    monkeypatch.setattr(quant_entry, "swap_from_dopt", swap)
+    monkeypatch.setattr(saver, "save_epair_prefill_decode", Mock())
+
+    options = {"quant_method": "gptq"} if auto_quant else {"quant_path": str(product)}
+    convert(
+        "hf",
+        str(tmp_path / "out"),
+        torch.bfloat16,
+        target_soc="Ascend910_9362",
+        weight_bits=8,
+        **options,
+    )
+
+    swap.assert_called_once_with(
+        artifact.model, str(product), target_soc="Ascend910_9362"
+    )
+    if auto_quant:
+        run_gptq.assert_called_once_with("hf", weight_bits=8)
+    else:
+        run_gptq.assert_not_called()

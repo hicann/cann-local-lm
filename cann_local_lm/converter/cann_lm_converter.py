@@ -33,8 +33,8 @@ def _derive_dtype(target_soc: str) -> torch.dtype:
     op-info on Ascend declares input dtype=bfloat16 only (no float16 kernel).
     Kirin (KirinX90) → float16: kirinx90 op-info supports float16.
     """
-    s = target_soc or ""
-    if s.startswith("Kirin"):
+    s = (target_soc or "").lower()
+    if s.startswith("kirin"):
         return torch.float16
     return torch.bfloat16
 
@@ -54,6 +54,7 @@ def convert(
     quant_method: str
     | None = None,  # quant algo, currently only "gptq" (auto-spawns dopt); mutually exclusive with quant_path
     target_soc: str = "KirinX90",
+    weight_bits: int = 4,
 ) -> None:
     """Programmatic entry: HF model -> epair.
 
@@ -69,10 +70,12 @@ def convert(
     dopt_out_path = None
     dopt_out_is_temp = False  # True = converter temp dir (scene 2), cleaned after swap; False = user path (scene 1)
     if quant_method == "gptq":
-        from cann_local_lm.quant_entry import run_auto_quant
+        from cann_local_lm.converter.quant_entry import run_auto_quant
 
-        print("[1/2] Quant: --quant-method gptq, spawn dopt subprocess (GPTQ)")
-        dopt_out_path = run_auto_quant(hf_path)
+        print(
+            f"[1/2] Quant: --quant-method gptq, spawn dopt subprocess (GPTQ, {weight_bits}-bit)"
+        )
+        dopt_out_path = run_auto_quant(hf_path, weight_bits=weight_bits)
         dopt_out_is_temp = True
         print(f"      dopt GPTQ done: {dopt_out_path}")
         print(f"      Loading cann_local_lm model from {hf_path}")
@@ -111,10 +114,10 @@ def convert(
     # swap (scene 1: quant_path; scene 2: run_auto_quant's temp dir) — after load_model.
     embed_quant = None
     if dopt_out_path:
-        from cann_local_lm.quant_entry import swap_from_dopt
+        from cann_local_lm.converter.quant_entry import swap_from_dopt
 
         print(
-            "      Quant: materialize int4 (auto group_size) -> swap QuantLinear (W4A8)"
+            "      Quant: materialize from the product's bit width -> swap QuantLinear"
         )
         info, embed_quant = swap_from_dopt(
             artifact.model, dopt_out_path, target_soc=target_soc
@@ -208,7 +211,7 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="GPTQ output path of the CANN lightweight quantization tool "
         "(safetensors/.pth/dir). Scene 1: converter loads the tool output, "
-        "auto-infers group_size, swaps QuantLinear (W4A8), auto-detects "
+        "infers group_size and selects the quantized linear by SoC and weight bit width, detects "
         "embed quant. Fine-tuning (layer strategy/group_size/algo params) "
         "is done in the tool CLI, step by step. Mutually exclusive with "
         "--quant-method.",
@@ -220,7 +223,20 @@ def parse_args() -> argparse.Namespace:
         help="Quant algo (currently only gptq). Scene 2: converter auto-spawns a tool subprocess to "
         "run GPTQ (NPU/GPU/CPU env; CPU only for small models). Mutually exclusive with --quant-path.",
     )
-    return parser.parse_args()
+    parser.add_argument(
+        "--weight-bits",
+        type=int,
+        choices=[4, 8],
+        help="Quantized weight bit width for --quant-method gptq "
+        "(4 = int4 preset, 8 = W8A8). The export scheme is derived from "
+        "the product's bit width and --target-soc, not from a CLI switch.",
+    )
+    args = parser.parse_args()
+    if args.weight_bits is not None and args.quant_method != "gptq":
+        parser.error("--weight-bits requires --quant-method gptq")
+    if args.weight_bits is None:
+        args.weight_bits = 4
+    return args
 
 
 def main() -> None:
@@ -240,6 +256,7 @@ def main() -> None:
         quant_path=args.quant_path,
         quant_method=args.quant_method,
         target_soc=args.target_soc,
+        weight_bits=args.weight_bits,
     )
 
 

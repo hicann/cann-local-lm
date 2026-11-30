@@ -100,7 +100,7 @@ cann_local_lm/quant/                  # 轻量化工具 GPTQ 工具链 + 校准�
 cann_local_lm/converter/swap.py                 # 编排模块（converter 根，peer of loader/saver；load→swap→save 中间步）
                                            # 绝对 import 自 quant_swap/：轻量化工具产物加载 + Linear→QuantLinear swap + 层策略解析
 
-cann_local_lm/quant_entry.py          # 量化入口 facade（converter 根）：re-export run_auto_quant + swap_from_dopt
+cann_local_lm/converter/quant_entry.py          # 量化入口 facade（converter 根）：re-export run_auto_quant + swap_from_dopt
                                            # cann_lm_converter 单一量化 import 点（惰性，no-quant 不触发 swap 副作用）
 
 cann_local_lm/converter/export/quant_swap/      # 量化物化内部（materialize + QuantLinear，被 swap.py 调用）
@@ -128,16 +128,16 @@ cann_local_lm/converter/export/quant_swap/__init__.py (物化内部, re-export 6
 
 cann_local_lm/quant/auto_quant.py   ← 场景 2 实现 (run_auto_quant)，subprocess 调 dopt_wrapper.py (独立进程，不 import swap)
 cann_local_lm/converter/swap.py               ← 场景 1/2 实现 (swap_from_dopt)，绝对 import quant_swap/
-cann_local_lm/quant_entry.py        ← facade，re-export run_auto_quant + swap_from_dopt
+cann_local_lm/converter/quant_entry.py        ← facade，re-export run_auto_quant + swap_from_dopt
                                      ↑
                                      │ 外部消费者 (唯一量化入口)
                  cann_lm_converter.py:
-                     from cann_local_lm.quant_entry import run_auto_quant, swap_from_dopt
+                     from cann_local_lm.converter.quant_entry import run_auto_quant, swap_from_dopt
                      (惰性 import 在 convert() 量化条件块内；no-quant 不导入 facade → 不触发 swap 的 npu op 注册副作用)
 ```
 
 - **无循环依赖**：`materialize ← swap → quant_linear` 的有向无环图；`materialize` 与 `quant_linear` 互不依赖；`auto_quant.py` 与 `swap.py` 解耦（subprocess 不 import swap）。
-- **cann_lm_converter 经 `cann_local_lm.quant_entry` 单一 facade 访问量化入口**（`run_auto_quant` 实现 `quant/auto_quant.py` + `swap_from_dopt` 实现 `swap.py`，facade re-export 二者）。`quant_swap/__init__.py` re-export 6 个物化符号（`materialize_*` / `transdata_scale` / `restore_scale` / `pack_int4` / `QuantLinear`）。`swap_from_dopt`（主路径，场景 1/2 共用，一次 load sd 同时做 Linear swap + Embedding 抽取）+ `run_auto_quant`（场景 2 spawn subprocess）。其余对外暴露为测试/离线/将来直接调用预留：
+- **cann_lm_converter 经 `cann_local_lm.converter.quant_entry` 单一 facade 访问量化入口**（`run_auto_quant` 实现 `quant/auto_quant.py` + `swap_from_dopt` 实现 `swap.py`，facade re-export 二者）。`quant_swap/__init__.py` re-export 6 个物化符号（`materialize_*` / `transdata_scale` / `restore_scale` / `pack_int4` / `QuantLinear`）。`swap_from_dopt`（主路径，场景 1/2 共用，一次 load sd 同时做 Linear swap + Embedding 抽取）+ `run_auto_quant`（场景 2 spawn subprocess）。其余对外暴露为测试/离线/将来直接调用预留：
   - `swap_embeddings_from_dopt`（embedding int8+scale 抽取，被 `swap_from_dopt` 内部组合调用；位于 `cann_local_lm.converter.swap`）
   - `load_dopt_state_dict`（轻量化工具产物加载，被 `swap_from_dopt` 内部调用；位于 `cann_local_lm.converter.swap`）
   - `materialize_int4_per_group_symmetric` / `materialize_int8_per_channel_symmetric` / `QuantLinear`（位于 `cann_local_lm.converter.export.quant_swap`，经 `swap.py` 绝对 import 使用）

@@ -2,9 +2,8 @@
 
 测: ConsolidatedWeights dataclass 字段, _pack_weights_to_dir 按 max_file_size 切分逻辑
 (小 max_file_size 触发多分片/bf16→int16/weight_scale→int64 transdata/单 tensor 超限占独立文件),
-consolidated_weights_save 写 weights_*.bin + weight_info.json + ep_json, _strip_none_input_descs
-清理 QuantBatchMatmulV4 的 None inputDesc, inline_fused_attn_seq_constants/
-inline_weight_scale_dtype 原地改写 ep_json.
+consolidated_weights_save 写 weights_*.bin + weight_info.json + ep_json（可选输入占位保持原样），
+inline_fused_attn_seq_constants/inline_weight_scale_dtype 原地改写 ep_json.
 跳过: pack_weights (遗留函数: 写 cwd "." 且不返回 index, 已被 _pack_weights_to_dir 取代;
       仍用 monkeypatch.chdir 轻测落盘); 需真实 EpairContents/ExportedProgram/torchair 的路径.
 """
@@ -20,6 +19,8 @@ from cann_local_lm.converter.export.epair_utils import (
     _pack_weights_pd_dedup,
     _pack_weights_to_dir,
     _pack_weights_v2,
+    _sync_input_desc_layout,
+    _sync_weight_scale_dtype,
     _strip_none_input_descs,
     consolidated_weights_save,
     inline_fused_attn_seq_constants,
@@ -396,6 +397,65 @@ def test_strip_none_input_descs_skips_when_length_mismatch():
     assert len(op["inputDesc"]) == 2  # 原样未动
 
 
+def _quant_ep(ops, tensors=None):
+    graph = {"tensor_values": tensors or {}, "nodes": [{"ascend_ir": {"ops": ops}}]}
+    return {"graph_module": {"graph": graph}}
+
+
+def test_consolidated_weights_save_keeps_optional_input_placeholders(tmp_path):
+    desc = [{"dtype": dt} for dt in ("DT_INT8", "DT_UNDEFINED", None, "DT_FLOAT")]
+    inputs = ["x", "", "", "s"]
+    ep = _quant_ep([_qbm_op(desc, inputs)])
+    consolidated_weights_save(
+        _FakeContents({}, ep_json=ep),
+        tmp_path,
+        save_weights=False,
+        ep_json_filename="ep.json",
+        preserve_optional_slots=True,
+    )
+    saved = json.loads((tmp_path / "ep.json").read_text())
+    op = saved["graph_module"]["graph"]["nodes"][0]["ascend_ir"]["ops"][0]
+    assert op["inputDesc"] == desc
+    assert op["input"] == inputs
+
+
+def _qbmv4_op(x2_ref, scale_ref):
+    names = ["x1", "x2", "bias", "x1_scale", "x2_scale"]
+    desc = [
+        {"name": name, "dtype": "DT_INT8" if name in ("x1", "x2") else "DT_FLOAT"}
+        for name in names
+    ]
+    return _qbm_op(desc, ["q", x2_ref, "b", "s1", scale_ref])
+
+
+def test_sync_weight_scale_dtype_keeps_w8a8_fp32_when_graph_also_has_w4a8():
+    tensors = {
+        "layer.weight_scale": {"dtype": 7},
+        "layer.weight_channel_scale_0": {"dtype": 7},
+    }
+    int4 = _qbmv4_op("q4", "layer.weight_scale:0")
+    int8 = _qbmv4_op("q8", "layer.weight_channel_scale_0:0")
+
+    _sync_weight_scale_dtype(_quant_ep([int4, int8], tensors))
+
+    assert tensors["layer.weight_scale"]["dtype"] == 100
+    assert tensors["layer.weight_channel_scale_0"]["dtype"] == 7
+    assert int4["inputDesc"][4]["dtype"] == "DT_UINT64"
+    assert int8["inputDesc"][4]["dtype"] == "DT_FLOAT"
+
+
+def test_sync_input_desc_layout_ignores_w8a8_weight_q8():
+    weight = {"sizes": [{"as_int": 1536}, {"as_int": 2048}]}
+    op = _qbmv4_op("layer.weight_q8_0:0", "layer.weight_channel_scale_0:0")
+    ep = _quant_ep([op], {"layer.weight_q8_0": weight})
+    index = {"weights_0.bin": [{"name": "layer.weight_q8_0", "format": "Z"}]}
+
+    _sync_input_desc_layout(ep, index)
+
+    assert op["inputDesc"][1].get("layout", "ND") == "ND"
+    assert len(weight["sizes"]) == 2
+
+
 # ── pack_weights (遗留: 写 cwd, 不返回 index) ──
 
 
@@ -652,3 +712,23 @@ def test__pack_weights_v2_max_file_size_split(tmp_path):
     assert len(idx["blobs"]) == 2  # 不同 bytes → 2 blob
     assert (tmp_path / "weights_0.bin").exists()  # big1 16KB > 5KB
     assert (tmp_path / "weights_1.bin").exists()  # big2 触发切分 → 第 2 文件
+
+
+def test_consolidated_weights_save_pd_legacy_writes_prefill_filename(tmp_path):
+    from cann_local_lm.converter.export.epair_utils import consolidated_weights_save_pd
+
+    sd = {"layer.weight": torch.zeros(1, dtype=torch.float32)}
+    ep_json = {"graph_module": {"graph": {"nodes": [], "tensor_values": {}}}}
+    contents = _FakeContents(sd, ep_json=ep_json)
+
+    consolidated_weights_save_pd(
+        contents,
+        _FakeContents(sd, ep_json=dict(ep_json)),
+        tmp_path,
+        save_weights=True,
+        max_file_size=100_000,
+    )
+
+    assert (tmp_path / "prefill_ep_json_with_ascend_ir.json").exists()
+    index = json.loads((tmp_path / "weight_info.json").read_text())
+    assert set(index["graphs"]) == {"prefill", "decode"}

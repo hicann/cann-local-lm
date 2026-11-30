@@ -69,9 +69,12 @@ def convert_quant_matmul(
     if output_dtype is None:
         output_dtype = 1
     dtype = torch_dtype_value_to_ge_type(output_dtype)
-    # a8w4: x1=FP8 + x2=FP4/FP32; s8s4: x1=int8 + x2=int4 (nibble-packed int8). 两者 per-group 只在 K 维 -> group_size=group_k
-    # (绕过 torch_npu.float4_e2m1fn_x2, 用 x1/x2.dtype 判断; Bitcast 前判断, x2 此时仍是 packed int8=DT_INT8)
-    is_s8s4 = x1.dtype == DataType.DT_INT8 and x2.dtype == DataType.DT_INT8
+    # Both weight formats arrive as int8. Only W4A8 uses K-axis groups.
+    is_s8s4 = (
+        x1.dtype == DataType.DT_INT8
+        and x2.dtype == DataType.DT_INT8
+        and group_sizes is not None
+    )
 
     if x1_dtype is not None and x1 is not None:
         x1 = ge.Bitcast(x1, type=torch_dtype_value_to_ge_type(x1_dtype))
@@ -139,15 +142,18 @@ def convert_quant_matmul(
     # Use ge.QuantBatchMatmulV4 (full IR with all inputs incl None placeholders) so the
     # V4→V3 TBE fusion correctly maps x2_scale to V3's required scale input.
     if bias is None:
-        # CANN QuantBatchMatmulV4 InferShape (InferNDimWithBias) does NOT handle
-        # bias=nullptr — it tries to infer bias shape from x1's M dim and compares
-        # to N, failing with "dimensions a(M) and b(N) must be same".
-        # Workaround: create a dummy bias (zeros [N], float32) so InferShape passes.
-        # The bias value (0) does not affect the matmul result (out = x1@x2*scale + 0).
-        # N 是权重的行数; is_s8s4 时 n_val 已从 Bitcast 前的 x2 shape 提取,
-        # 否则从 x2 最后一维取 (旧路径兼容).
-        bias_n = n_val if is_s8s4 else (x2.shape[-1] if hasattr(x2, "shape") else None)
-        bias = ge.Const([0.0] * int(bias_n), dtype=1) if bias_n else None
+        # V4 shape inference needs an explicit [N] bias even for bias-free layers.
+        bias_n = n_val if is_s8s4 else None
+        if bias_n is None:
+            sizes = getattr(x2, "symsize", None)
+            if sizes:
+                bias_n = int(sizes[-1])
+        _bias_dtype = {
+            5: DataType.DT_FLOAT16,
+            15: DataType.DT_BF16,
+            6: DataType.DT_FLOAT,
+        }.get(output_dtype, DataType.DT_FLOAT16)
+        bias = ge.Const([0.0] * int(bias_n), dtype=_bias_dtype) if bias_n else None
 
     out = ge.QuantBatchMatmulV4(
         x1,

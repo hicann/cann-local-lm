@@ -21,8 +21,20 @@ from cann_local_lm.models.export_wrapper import ExportWrapper
 class Gemma4ExportWrapper(ExportWrapper):
     """gemma4 子类：绕过 forward 直接驱动层 + host 预构 per-layer mask + PLE project。"""
 
-    def __init__(self, model, *, kv_cache_max_len: int = 2048, batch: int = 1):
-        super().__init__(model, kv_cache_max_len=kv_cache_max_len, batch=batch)
+    def __init__(
+        self,
+        model,
+        *,
+        kv_cache_max_len: int = 2048,
+        batch: int = 1,
+        static_attention: bool = True,
+    ):
+        super().__init__(
+            model,
+            kv_cache_max_len=kv_cache_max_len,
+            batch=batch,
+            static_attention=static_attention,
+        )
         cfg = self.config
         self._sliding_window = getattr(cfg, "sliding_window", None)
         self._layer_types = list(getattr(cfg, "layer_types", []) or [])
@@ -86,6 +98,11 @@ class Gemma4ExportWrapper(ExportWrapper):
                 * per_layer_token_identity_scale.to(dt).unsqueeze(-1).unsqueeze(-1)
                 * self._ple_embed_scale
             )
+        actual_seq_kvlen = (
+            None
+            if self.static_attention
+            else self._logical_seq_kvlen(position_ids, output_pos)
+        )
         logits, past_kv_flat = self._drive_layers(
             input_ids,
             mask_full,
@@ -96,12 +113,42 @@ class Gemma4ExportWrapper(ExportWrapper):
             embeddings,
             per_layer_token_identity,
             sliding_kv_pos,
+            actual_seq_kvlen,
         )
         if output_pos is not None:
             # index_select 替代 advanced indexing (logits[:, output_pos, :] -> ge.IndexByTensor,
             # 未在 support_ops.md 列出); index_select(1, idx) -> ge.GatherV2 (support_ops.md).
             logits = logits.index_select(1, output_pos)
         return logits, *past_kv_flat
+
+    @staticmethod
+    def _logical_seq_kvlen(
+        position_ids: torch.Tensor | None,
+        output_pos: torch.Tensor | None,
+    ) -> torch.Tensor | None:
+        """Use the absolute position of the last real token, excluding padding."""
+        if position_ids is None:
+            return None
+        if output_pos is not None:
+            index = output_pos.reshape(-1).to(
+                device=position_ids.device, dtype=torch.int64
+            )
+            positions = position_ids.reshape(-1).index_select(0, index)
+        else:
+            positions = position_ids[:, -1]
+        return positions.max().to(torch.int64).reshape(1) + 1
+
+    @staticmethod
+    def _cap_seq_kvlen(
+        logical_kvlen: torch.Tensor | None, capacity: int
+    ) -> torch.Tensor | None:
+        """Clamp a logical KV length to the physical buffer of one layer family."""
+        if logical_kvlen is None:
+            return None
+        return torch.minimum(
+            logical_kvlen,
+            torch.tensor([capacity], dtype=torch.int64, device=logical_kvlen.device),
+        )
 
     def _drive_layers(
         self,
@@ -114,6 +161,7 @@ class Gemma4ExportWrapper(ExportWrapper):
         embeddings: torch.Tensor | None = None,
         per_layer_token_identity: torch.Tensor | None = None,
         sliding_kv_pos: torch.Tensor | None = None,
+        actual_seq_kvlen: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, list[torch.Tensor]]:
         """绕过 Gemma4TextModel.forward, 直接驱动 decoder layers。
 
@@ -157,22 +205,19 @@ class Gemma4ExportWrapper(ExportWrapper):
         # 2. PLE project (复刻 _project_per_layer_inputs; token_identity 由 host 给或图内查表)
         per_layer_inputs = None
         if self._ple_enabled:
+            # Truncated PLE tables can contain fewer layers than the HF config.
+            ple_h = tm.hidden_size_per_layer_input
             if per_layer_token_identity is None:
                 # 非纯 embeddings: 图内查表 embed_tokens_per_layer (大 embedding gather)
-                per_layer_token_identity = tm.embed_tokens_per_layer(input_ids).reshape(
-                    *input_ids.shape,
-                    cfg.num_hidden_layers,
-                    tm.hidden_size_per_layer_input,
+                gathered = tm.embed_tokens_per_layer(input_ids)
+                per_layer_token_identity = gathered.reshape(
+                    *input_ids.shape, gathered.shape[-1] // ple_h, ple_h
                 )
             ctx = (
                 tm.per_layer_model_projection(inputs_embeds)
                 * tm.per_layer_model_projection_scale
             )
-            ctx = ctx.reshape(
-                *inputs_embeds.shape[:-1],
-                cfg.num_hidden_layers,
-                tm.hidden_size_per_layer_input,
-            )
+            ctx = ctx.reshape(*inputs_embeds.shape[:-1], ctx.shape[-1] // ple_h, ple_h)
             ctx = tm.per_layer_projection_norm(ctx)
             per_layer_inputs = (
                 ctx + per_layer_token_identity
@@ -192,6 +237,8 @@ class Gemma4ExportWrapper(ExportWrapper):
                 self._layer_types[i] if i < len(self._layer_types) else "full_attention"
             )
             mask_i = mask_sliding if layer_type == "sliding_attention" else mask_full
+            # Sliding layers can have a smaller KV buffer than full-attention layers.
+            kvlen_i = self._cap_seq_kvlen(actual_seq_kvlen, mask_i.shape[-1])
             per_layer_input = (
                 per_layer_inputs[:, :, i, :] if per_layer_inputs is not None else None
             )
@@ -204,6 +251,8 @@ class Gemma4ExportWrapper(ExportWrapper):
                 past_key_values=kv_list,
                 new_kv_cache_pos=new_kv_cache_pos,
                 sliding_kv_pos=sliding_kv_pos,
+                actual_seq_kvlen=kvlen_i,
+                static_attention=self.static_attention,
             )
 
         # 6. norm + lm_head
@@ -300,8 +349,9 @@ class Gemma4ExportWrapper(ExportWrapper):
         kv_max = self.kv_cache_max_len
         dtype = self._model_dtype
         w = self._sliding_window
-        # sliding 层 KV cache 是 ring buffer: R = sliding_window + prefill_seq (固定, 不跟 chunk seq_len
-        # 走; prefill+decode 共用同一 R, KV 才能跨 prefill→decode 传). decode(seq=1) 也用 w+prefill_seq.
+        # sliding 层 KV cache 是 ring buffer: R = sliding_window + prefill width
+        # (固定, 不跟当前 chunk seq_len 走; prefill 和 decode 共用同一 R,
+        # KV 才能跨 prefill→decode 传). 单图导出未传上界时仍退回 seq_len.
         # full 层仍用 kv_cache_max_len。slot = pos % R (跨 chunk 稳定, ring 不越界)。
         _rseq = prefill_seq if prefill_seq else seq_len
         R_sliding = (w + _rseq) if (w and w > 0) else kv_max
@@ -346,10 +396,13 @@ class Gemma4ExportWrapper(ExportWrapper):
                 if self._ple_enabled and ple_key in self._quant_embeddings:
                     m = self.model.model
                     pq_w, pq_s = self._quant_embeddings[ple_key]
+                    # Layer count comes from the gathered width rather than cfg: a
+                    # quantized product built with --num-layers keeps only that many
+                    # layers in embed_tokens_per_layer, so using the config value
+                    # would reshape into the wrong shape.
+                    n_ple = pq_w.shape[-1] // m.hidden_size_per_layer_input
                     ple_q = pq_w[input_ids].reshape(
-                        *input_ids.shape,
-                        cfg.num_hidden_layers,
-                        m.hidden_size_per_layer_input,
+                        *input_ids.shape, n_ple, m.hidden_size_per_layer_input
                     )
                     ple_scale = pq_s[
                         input_ids
@@ -368,17 +421,15 @@ class Gemma4ExportWrapper(ExportWrapper):
                     ple_scale,
                     sliding_kv_pos,
                 )
-            # 非 quant: raw lookup (bypass Gemma4TextScaledWordEmbedding, 不乘 embed_scale),
-            # embed_scale 折进 embeddings_scale 在图内乘 (与量化路径统一)。
+            # 非 quant: raw lookup (bypass Gemma4TextScaledWordEmbedding, 不乘 embed_scale)。
+            # scale 工位只承载量化 dequant, 浮点导出填 1; embed_scale 由图内常量乘一次。
             tm = self.model.model
             embeddings = tm.embed_tokens.weight[input_ids].detach()
-            embeddings_scale = torch.full(
-                (self.batch, seq_len), self._embed_scale, dtype=dtype
-            )
+            embeddings_scale = torch.ones((self.batch, seq_len), dtype=dtype)
             extras = self._build_external_extras(input_ids)
             ple = extras[0] if extras else None
             ple_scale = (
-                torch.full((self.batch, seq_len), self._ple_embed_scale, dtype=dtype)
+                torch.ones((self.batch, seq_len), dtype=dtype)
                 if ple is not None
                 else None
             )
@@ -421,19 +472,17 @@ class Gemma4ExportWrapper(ExportWrapper):
         self, input_ids: torch.Tensor
     ) -> tuple[torch.Tensor, ...]:
         """gemma4 PLE: host 筹好 per_layer_token_identity (raw lookup, 不含 embed_scale)。
-        embed_scale 由 get_sample_inputs 折进 ple_scale, forward 图内乘。
+        scale 输入只承载量化 dequant; 浮点查表时 host 传 1, embed_scale 由 forward 图内乘。
         shape [batch, seq, num_hidden_layers, hidden_size_per_layer_input]。
         num_hidden_layers 取 config 全量值 (per_layer_model_projection 按 full 维度建), 与
         _compute_per_layer_inputs 一致; --num-layers 截断时多余切片在层循环里被忽略。
         """
         m = self.model.model
+        weight = m.embed_tokens_per_layer.weight
+        n_ple = weight.shape[-1] // m.hidden_size_per_layer_input
         token_identity = (
-            m.embed_tokens_per_layer.weight[input_ids]
-            .reshape(
-                *input_ids.shape,
-                m.config.num_hidden_layers,
-                m.hidden_size_per_layer_input,
-            )
+            weight[input_ids]
+            .reshape(*input_ids.shape, n_ple, m.hidden_size_per_layer_input)
             .detach()
         )
         return (token_identity,)

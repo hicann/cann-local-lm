@@ -12,37 +12,25 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Export-path QuantLinear: forward emits cann_local_lm::quant_matmul nodes.
-
-Replaces nn.Linear so torch.export traces ``torch.ops.cann_local_lm.quant_matmul``
-(instead of aten.mm/MatMul), mapped by ``_quant_matmul_converter.py`` to
-ge.QuantBatchMatmulV4. Stores materialized int4 weight (nibble-packed int8
-``[k//2, n]``) + per-group fp32 scale ``[k//g, n]`` as buffers (graph
-constants -> weights_*.bin). W4A8 s8s4 symmetric (offset=0); see the class
-docstring for the pre-transpose / bias conventions.
-"""
+"""Quantized linear layers for torch.export."""
 
 import torch
 from torch import nn
 
 from cann_local_lm.models.fused_ops import ops as _fused_ops  # noqa: F401  (registers npu_quant_matmul + npu_dynamic_quant)
 
-_OUT_DTYPE_CODE = {torch.float16: 5, torch.bfloat16: 7, torch.float32: 6}
+_OUT_DTYPE_CODE = {torch.float16: 5, torch.bfloat16: 15, torch.float32: 6}
+
+# Split wide vocabulary projections at an int4 packing boundary (8 channels).
+_MAX_OUTPUT_CHANNELS = 65535
+_OUTPUT_CHUNK_SIZE = 32768
 
 
 class QuantLinear(nn.Module):
-    """nn.Linear replacement whose forward calls cann_local_lm::quant_matmul.
+    """Export W4A8, W4A16 or W8A8 linear layers.
 
-    Args:
-        weight_q: int8 ``[k//2, n]`` — int4 nibble-packed (low nibble = even k
-            index, two's-complement 4-bit signed), **pre-transposed** by swap.py
-            from materialize's ``[n, k//2]`` natural orientation
-            (npu_quant_matmul meta takes ``n = x2.size(-1)``).
-        weight_scale: fp32 ``[k//group, n]`` (per K-group x per output-channel,
-            pre-transposed from GPTQ's ``[n, k//group]``).
-        group_size: K-axis group size g (``k % g == 0``).
-        bias: optional bias ``[n]`` (fp16/bf16/fp32); None if the source Linear had bias=None.
-        act_quant: must be True (W4A8 s8s4). False (W4A16) is not supported by this op.
+    W4A8 uses packed int8 [N, K/2]. A3 W4A16 uses packed int32 [K, N/8]
+    and grouped scales. W8A8 uses int8 [K, N] and one fp32 scale per channel.
     """
 
     def __init__(
@@ -52,27 +40,118 @@ class QuantLinear(nn.Module):
         group_size: int,
         bias: torch.Tensor | None = None,
         act_quant: bool = True,
+        scheme: str = "w4a8",
     ):
         super().__init__()
-        if not act_quant:
+        if scheme not in ("w4a8", "w4a16", "w8a8"):
+            raise ValueError(
+                f"unknown scheme {scheme!r}; expected 'w4a8', 'w4a16' or 'w8a8'"
+            )
+        if not act_quant and scheme == "w4a8":
             raise NotImplementedError(
-                "QuantLinear (cann_local_lm::quant_matmul) supports W4A8 s8s4 only; "
-                "act_quant=False (W4A16) not supported. Use the legacy path or add a W4A16 op."
+                "W4A8 requires activation quantization; pass scheme='w4a16' for a "
+                "weight-only layer."
             )
         self.group_size = group_size
         self.act_quant = act_quant
-        self.register_buffer(
-            "weight_q", weight_q
-        )  # int8 nibble [k//2,n] (Ascend910) 或 int32 int4pack [k,n//8] (KirinX90, packed-N)
-        self.register_buffer(
-            "weight_scale", weight_scale.to(torch.float32)
-        )  # [k//g, n]; serialized as int64 bit-pattern, see quant_design.md
+        self.scheme = scheme
+        n_total = weight_q.shape[-1]
+        chunk_n = n_total
+        self.n_chunks = 1
+        if scheme in ("w4a16", "w8a8"):
+            packed = scheme == "w4a16"
+            if packed:
+                if weight_q.shape[-1] * 8 != weight_scale.shape[-1]:
+                    raise ValueError(
+                        "W4A16 weight_q must be [k, n//8] and weight_scale [k//g, n]: "
+                        f"got {tuple(weight_q.shape)} and {tuple(weight_scale.shape)}"
+                    )
+                n_total = weight_q.shape[-1] * 8
+            self.n_chunks = (
+                1
+                if n_total <= _MAX_OUTPUT_CHANNELS
+                else -(-n_total // _OUTPUT_CHUNK_SIZE)
+            )
+            align = 8 if packed else 1
+            chunk_n = -(-n_total // (align * self.n_chunks)) * align
+            q_prefix, s_prefix = (
+                ("weight_q4", "weight_antiquant_scale")
+                if packed
+                else ("weight_q8", "weight_channel_scale")
+            )
+            for index in range(self.n_chunks):
+                lo, hi = index * chunk_n, min((index + 1) * chunk_n, n_total)
+                self.register_buffer(
+                    f"{q_prefix}_{index}",
+                    weight_q[:, lo // align : hi // align].contiguous(),
+                )
+                self.register_buffer(
+                    f"{s_prefix}_{index}", weight_scale[..., lo:hi].contiguous()
+                )
+            if self.n_chunks > 1:
+                print(
+                    f"  [QuantLinear] n={n_total} exceeds {_MAX_OUTPUT_CHANNELS}; split into "
+                    f"{self.n_chunks} chunks of {chunk_n}"
+                )
+        else:
+            self.register_buffer(
+                "weight_q", weight_q
+            )  # int8 nibble [n,k//2] for Ascend910 and KirinX90 W4A8
+            self.register_buffer(
+                "weight_scale", weight_scale.to(torch.float32)
+            )  # [k//g, n] serialized as int64 bit-pattern, see quant_design.md
         if bias is not None:
             self.register_buffer("bias", bias.to(weight_scale.dtype))
         else:
             self.bias = None
+        self._chunk_edges = [
+            (index * chunk_n, min((index + 1) * chunk_n, n_total))
+            for index in range(self.n_chunks)
+        ]
+
+    def _chunk_bias(self, index: int) -> torch.Tensor | None:
+        """Slice the bias for a column chunk; a full-width bias would fail shape inference."""
+        if self.bias is None:
+            return None
+        lo, hi = self._chunk_edges[index]
+        return self.bias[lo:hi]
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if self.scheme in ("w4a16", "w8a8"):
+            lead = x.shape[:-1]
+            x2d = x.reshape(-1, x.shape[-1])
+            w8a8 = self.scheme == "w8a8"
+            if w8a8:
+                x2d, x_scale = torch.ops.cann_local_lm.dynamic_quant(x2d)
+            chunks = []
+            for index in range(self.n_chunks):
+                if w8a8:
+                    chunks.append(
+                        torch.ops.cann_local_lm.quant_matmul(
+                            x2d,
+                            getattr(self, f"weight_q8_{index}"),
+                            getattr(self, f"weight_channel_scale_{index}"),
+                            pertoken_scale=x_scale,
+                            bias=self._chunk_bias(index),
+                            output_dtype=_OUT_DTYPE_CODE.get(x.dtype, 5),
+                            transpose_x1=False,
+                            transpose_x2=False,
+                        )
+                    )
+                else:
+                    chunks.append(
+                        torch.ops.cann_local_lm.weight_quant_matmul(
+                            x2d,
+                            getattr(self, f"weight_q4_{index}"),
+                            getattr(self, f"weight_antiquant_scale_{index}"),
+                            bias=self._chunk_bias(index),
+                            antiquant_group_size=self.group_size,
+                            output_dtype=_OUT_DTYPE_CODE.get(x.dtype, 15),
+                            transpose_weight=False,
+                        )
+                    )
+            out = chunks[0] if len(chunks) == 1 else torch.cat(chunks, dim=-1)
+            return out.reshape(*lead, out.shape[-1])
         x_q, x_scale = torch.ops.cann_local_lm.dynamic_quant(
             x
         )  # int8 [..., m, k] + per-token fp32 [..., m]
@@ -89,6 +168,6 @@ class QuantLinear(nn.Module):
             ],  # V4 3-element [m,n,k]; K-group at index [2]
             output_dtype=_OUT_DTYPE_CODE.get(x.dtype, 5),
             transpose_x1=False,
-            transpose_x2=False,  # x2 pre-transposed to [k//2, n] in swap; meta takes N=x2.size(-1)
+            transpose_x2=False,  # x2 is [n, k//2]; meta takes N=x2.size(-2)
         )
         return out

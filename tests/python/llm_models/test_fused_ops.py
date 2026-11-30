@@ -266,6 +266,34 @@ def test_npu_quant_matmul_pertoken_scale_dequant():
     torch.testing.assert_close(out, expected, rtol=1e-4, atol=1e-4)
 
 
+def test_quant_matmul_meta_w4a8_n_is_leading_dim():
+    """W4A8 x2 is [N, K//2]; meta shape must keep N, not use the packed K/2."""
+    M, K, N = 3, 16, 5
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    with FakeTensorMode():
+        fx1 = torch.empty(M, K, dtype=torch.int8)
+        fx2 = torch.empty(N, K // 2, dtype=torch.int8)
+        fsc = torch.empty(1, N, dtype=torch.float32)
+        y = torch.ops.cann_local_lm.quant_matmul(
+            fx1, fx2, fsc, group_sizes=[1, 1, 8], output_dtype=5
+        )
+    assert tuple(y.shape) == (M, N)
+
+
+def test_quant_matmul_meta_w8a8_n_is_last_dim():
+    """W8A8 keeps the plain [K, N] int8 layout and no group_sizes."""
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    M, K, N = 3, 16, 5
+    with FakeTensorMode():
+        fx1 = torch.empty(M, K, dtype=torch.int8)
+        fx2 = torch.empty(K, N, dtype=torch.int8)
+        fsc = torch.empty(N, dtype=torch.float32)
+        y = torch.ops.cann_local_lm.quant_matmul(fx1, fx2, fsc, output_dtype=5)
+    assert tuple(y.shape) == (M, N)
+
+
 # ---------------------------------------------------------------------------
 # 7. npu::npu_chunk_gated_delta_rule  (chunk_gated_delta_rule.py)
 #    Note: 仓内实际注册在 npu 命名空间带 npu_ 前缀 (非 cann_local_lm::), 故调用
@@ -637,3 +665,15 @@ def test_fa_v2_unknown_sparse_mode_returns_no_mask():
     attn = (q @ k.transpose(-1, -2)) * scale
     expected = torch.softmax(attn.float(), dim=-1).to(q.dtype) @ v
     torch.testing.assert_close(out, expected, rtol=1e-4, atol=1e-4)
+
+
+def test_weight_quant_matmul_applies_group_offset_before_scale():
+    x = torch.ones(1, 4, dtype=torch.float16)
+    # Each of the eight packed int4 lanes holds 1.
+    weight = torch.full((4, 1), 0x11111111, dtype=torch.int32)
+    scale = torch.tensor([[2.0] * 8, [3.0] * 8], dtype=x.dtype)
+    offset = torch.tensor([[1.0] * 8, [-1.0] * 8], dtype=x.dtype)
+    result = torch.ops.cann_local_lm.weight_quant_matmul(
+        x, weight, scale, antiquant_offset=offset, antiquant_group_size=2
+    )
+    torch.testing.assert_close(result, torch.full((1, 8), 8.0, dtype=x.dtype))

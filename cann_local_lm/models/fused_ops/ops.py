@@ -23,6 +23,7 @@ from . import (  # noqa: F401  (side-effect: define + register_fake/impl)
     rms_norm,
     rotary_mul,
     scatter_nd_update,
+    weight_quant_matmul,
 )
 
 __all__: list[str] = []

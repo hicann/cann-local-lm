@@ -36,7 +36,9 @@ docs/cann_lm_converter/quant/quant_design.md.
 
 from .materialize import (
     materialize_int4_per_group_symmetric,
+    materialize_int4_w4a16,
     materialize_int8_per_channel_symmetric,
+    materialize_int8_w8a8,
     transdata_scale,
     restore_scale,
     pack_int4,
@@ -45,7 +47,9 @@ from .quant_linear import QuantLinear
 
 __all__ = [
     "materialize_int4_per_group_symmetric",
+    "materialize_int4_w4a16",
     "materialize_int8_per_channel_symmetric",
+    "materialize_int8_w8a8",
     "transdata_scale",
     "restore_scale",
     "pack_int4",

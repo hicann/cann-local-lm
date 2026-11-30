@@ -254,11 +254,10 @@ def eager_attention_forward(
 
 
 def _pad_mask_to_kv_square(mask: torch.Tensor, kv_len: int) -> torch.Tensor:
-    """atten_mask bool 矩阵 [*, q_len, kv_len] 直通 (不 pad 到方阵)。
+    """atten_mask bool ``[*, q_len, kv_len]`` 直通 (False=attend, True=mask out)。
 
-    旋钮 D (fia_static_kvmax_investigation.md §5): 矩形 mask [b,1,q_len,kv_len]
-    去掉方阵 padding 行; arch31 tiling 要求 mask 第三维=S1=q_len, 不接受 kv_len。
-    sparse_mode=0 + kvlen=None 下 kernel 纯靠 bool mask, q 维=q_len 即可。
+    sparse_mode=0 接受矩形 mask, 不需要 pad 成 kv_len 方阵。有效 KV 区段由这张
+    绝对位置 mask 决定, 配合 pre_tokens/next_tokens=INT_MAX 使用。
     """
     return mask.bool()
 
@@ -270,44 +269,36 @@ def fused_attention_forward(
     value: torch.Tensor,
     attention_mask: torch.Tensor | None,
     new_kv_cache_pos: torch.Tensor | None = None,
+    actual_seq_kvlen: torch.Tensor | None = None,
+    static_attention: bool = True,
 ) -> torch.Tensor:
-    """融合 attention via npu_fused_infer_attention_score_v2 (替代 eager_attention_forward).
-
-    与图灵参考实现一致: 融合 QK^T+softmax+AV+GQA, 消除 repeat_kv; sparse_mode+pre_tokens
-    表达 causal/sliding, 消除 _prepare_causal_mask 的 4D mask 构造. q/k/v 为 BNSD [b,n,s,d]
-    (RoPE 后已 transpose). GQA 由 num_query_heads vs num_key_value_heads 表达 (融合算子原生).
-
-    actual_seq_kvlen 用 new_kv_cache_pos.max()+1 算实际有效 kv (past+new), 不能用 key.shape[2]
-    (scatter-write 后的全 buffer, 含未初始化部分, 会让融合算子 attend 到垃圾).
-    """
+    """Run fused attention with the host mask in [batch, 1, query_len, kv_len] format."""
     q_len = query.shape[2]
-    # actual_kv_len: 实际有效 kv 长度 (past + new).
-    # - scatter-write 模式 (OM export): new_kv_cache_pos 不为 None, 用 max+1 (写入位置+1, 不含 buffer 未用部分)
-    # - torch.cat 模式 (model.generate eager): new_kv_cache_pos=None, key.shape[2]=past+q_len (实际有效)
-    if new_kv_cache_pos is not None:
-        actual_kv_len = torch.tensor(q_len, dtype=torch.int64, device=query.device)
-    else:
-        actual_kv_len = torch.tensor(
-            key.shape[2], dtype=torch.int64, device=query.device
-        )
     actual_seq_qlen = torch.tensor([q_len], dtype=torch.int64, device=query.device)
-    actual_seq_kvlen = None  # sparse_mode=0 + kvlen=None: 纯靠 bool mask 控制有效区段
-    # atten_mask: sparse_mode=3/4 要求 atten_mask 非空 (bool [*, kv_len, kv_len] 方阵).
-    # cann_local_lm float mask [*, q_len, kv_len] (0.0=attend k<=q, min=mask out k>q) -> bool 转换 +
-    # pad q 维到 kv_len (融合算子用 actual_seq_qlen 切片前 q_len 行). 试不取反 (False=attend).
+    if static_attention:
+        actual_seq_kvlen = None
+    elif actual_seq_kvlen is None:
+        actual_seq_kvlen = torch.tensor(
+            [key.shape[2]], dtype=torch.int64, device=query.device
+        )
+    else:
+        actual_seq_kvlen = actual_seq_kvlen.to(
+            device=query.device, dtype=torch.int64
+        ).reshape(1)
     atten_mask_bool = (
         _pad_mask_to_kv_square(attention_mask, key.shape[2])
         if attention_mask is not None
         else None
     )
-    if module.is_sliding:
-        sparse_mode, pre_tokens = (
-            0,
-            module.sliding_window,
-        )  # 0=NO_MASK: 无强制 band, 纯靠 bool mask (移除 band 冲突)
+    if static_attention:
+        pre_tokens = (
+            module.sliding_window if module.is_sliding else torch.iinfo(torch.int32).max
+        )
+        next_tokens = 0
     else:
-        sparse_mode = 0
+        # A3 uses the absolute-position mask for both causal and sliding attention.
         pre_tokens = torch.iinfo(torch.int32).max
+        next_tokens = torch.iinfo(torch.int32).max
     attn_output, _ = torch.ops.cann_local_lm.fused_infer_attention_score_v2(
         query,
         key,
@@ -316,9 +307,9 @@ def fused_attention_forward(
         num_key_value_heads=module.config.num_key_value_heads,
         softmax_scale=module.scaling,
         input_layout="BNSD",
-        sparse_mode=sparse_mode,
+        sparse_mode=0,
         pre_tokens=pre_tokens,
-        next_tokens=0,
+        next_tokens=next_tokens,
         atten_mask=atten_mask_bool,
         actual_seq_qlen=actual_seq_qlen,
         actual_seq_kvlen=actual_seq_kvlen,
@@ -618,6 +609,8 @@ class Gemma4TextAttention(nn.Module):
         shared_kv_states: dict | None = None,
         new_kv_cache_pos: torch.Tensor | None = None,
         sliding_kv_pos: torch.Tensor | None = None,
+        actual_seq_kvlen: torch.Tensor | None = None,
+        static_attention: bool = True,
         **_kwargs,
     ) -> torch.Tensor:
         input_shape = hidden_states.shape[:-1]
@@ -709,6 +702,8 @@ class Gemma4TextAttention(nn.Module):
             value_states,
             attention_mask,
             new_kv_cache_pos,
+            actual_seq_kvlen,
+            static_attention,
         )
 
         attn_output = attn_output.reshape(*input_shape, -1).contiguous()
@@ -782,6 +777,8 @@ class Gemma4TextDecoderLayer(nn.Module):
         past_key_values: list | None = None,
         new_kv_cache_pos: torch.Tensor | None = None,
         sliding_kv_pos: torch.Tensor | None = None,
+        actual_seq_kvlen: torch.Tensor | None = None,
+        static_attention: bool = True,
         **kwargs,
     ) -> torch.Tensor:
         residual = hidden_states
@@ -794,6 +791,8 @@ class Gemma4TextDecoderLayer(nn.Module):
             shared_kv_states=shared_kv_states,
             new_kv_cache_pos=new_kv_cache_pos,
             sliding_kv_pos=sliding_kv_pos,
+            actual_seq_kvlen=actual_seq_kvlen,
+            static_attention=static_attention,
         )
         hidden_states = self.post_attention_layernorm(hidden_states)
         hidden_states, residual = self.pre_feedforward_layernorm.forward_add(

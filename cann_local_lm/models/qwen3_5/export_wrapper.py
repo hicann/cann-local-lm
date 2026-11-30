@@ -24,8 +24,20 @@ from cann_local_lm.models.qwen3_5.modeling_qwen3_5 import SimpleKVCache
 class Qwen3_5ExportWrapper(ExportWrapper):
     """qwen3_5 子类：list ↔ SimpleKVCache 互转 + 调原生 forward"""
 
-    def __init__(self, model, *, kv_cache_max_len: int = 2048, batch: int = 1):
-        super().__init__(model, kv_cache_max_len=kv_cache_max_len, batch=batch)
+    def __init__(
+        self,
+        model,
+        *,
+        kv_cache_max_len: int = 2048,
+        batch: int = 1,
+        static_attention: bool = True,
+    ):
+        super().__init__(
+            model,
+            kv_cache_max_len=kv_cache_max_len,
+            batch=batch,
+            static_attention=static_attention,
+        )
         # delta_cache 用 list 容器持久 (避 nn.Module tensor 属性赋值检测, torch.export 不报;
         # linear attention 的 recurrent state 必须跨 prefill/decode 调用持久).
         self._delta_cache_box = [None]
@@ -81,13 +93,16 @@ class Qwen3_5ExportWrapper(ExportWrapper):
         seq_len: int = 128,
         use_embeddings: bool = False,
         quant_embeddings: bool = False,
+        prefill_seq: int | None = None,
     ) -> tuple:
         """qwen3_5 override: prefill 也传 delta_states (零, 图输入), 统一 prefill+decode delta 流.
 
         past KV 只构造 full_attention 层 (6 对), linear 层用 delta_states 不用 KV —
         与 decode 一致, 避免基类 24 对全层 KV 的冗余零 buffer.
         """
-        base = super().get_sample_inputs(seq_len, use_embeddings, quant_embeddings)
+        base = super().get_sample_inputs(
+            seq_len, use_embeddings, quant_embeddings, prefill_seq
+        )
         base_list = list(base)
         # past KV: 基类构造 num_layers 对(全层), 减到 full_attn 层(与 decode 一致)
         full_idx = self._get_full_attn_layer_indices()

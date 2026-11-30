@@ -24,13 +24,19 @@ class ExportWrapper(nn.Module):
     """
 
     def __init__(
-        self, model: nn.Module, *, kv_cache_max_len: int = 2048, batch: int = 1
+        self,
+        model: nn.Module,
+        *,
+        kv_cache_max_len: int = 2048,
+        batch: int = 1,
+        static_attention: bool = True,
     ):
         super().__init__()
         self.model = model
         self.config = model.config
         self.kv_cache_max_len = kv_cache_max_len
         self.batch = batch
+        self.static_attention = static_attention
         self._model_dtype = next(model.parameters()).dtype
         # quant-embeddings mode: {fqn: (int8_weight, per_channel_scale)} set by set_quant_embeddings
         self._quant_embeddings: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
@@ -99,11 +105,14 @@ class ExportWrapper(nn.Module):
         seq_len: int = 128,
         use_embeddings: bool = False,
         quant_embeddings: bool = False,
+        prefill_seq: int | None = None,
     ) -> tuple:
         """Build sample inputs for export (scatter-write: pre-allocated zero KV buffer + causal-over-buffer mask).
 
         Requires attention to use index_copy scatter-write (K dim = kv_cache_max_len); non-scatter
         (torch.cat) models fail export — see converter_design.md TODO 5.
+
+        Sliding layers share the same prefill_seq capacity across prefill and decode.
         """
         config = self.config
         num_layers = self._num_layers()

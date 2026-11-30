@@ -43,7 +43,8 @@ _SCALAR_TYPE_TO_TORCH_DTYPE = {
     4: torch.int64,
     5: torch.float16,
     6: torch.float32,
-    7: torch.bfloat16,
+    7: torch.float64,
+    15: torch.bfloat16,
 }
 
 
@@ -76,7 +77,6 @@ if not _HAS_TORCH_NPU:
             x2_dtype,
             pertoken_scale_dtype,
             scale_dtype,
-            group_sizes,
             y_scale,
             transpose_x1,
             transpose_x2,
@@ -84,12 +84,14 @@ if not _HAS_TORCH_NPU:
         )
         out_dtype = _SCALAR_TYPE_TO_TORCH_DTYPE.get(output_dtype, torch.int8)
         m = x1.size(-2)
-        n = x2.size(-2)
-        # KirinX90 int4pack: x2 is int32 [K, N//8] — 8 int4 per int32 along N.
-        # GE converter (_quant_matmul_converter) applies n = n * 8 for DT_INT32 x2;
-        # meta must match so torch.export tracing produces correct output shape.
-        # if x2.dtype == torch.int32:
-        #     k = k * 8
+        # Packed W4A8 weights are [N, K/2], plain W8A8 weights are [K, N].
+        packed_low_bit = group_sizes is not None and x2.dtype == torch.int8
+        if group_sizes is not None and x2.dtype == torch.int32:
+            raise NotImplementedError(
+                "int32 int4pack weights are not wired; expected int8 nibble "
+                "[N, K//2] for W4A8"
+            )
+        n = x2.size(-2) if packed_low_bit else x2.size(-1)
         batch = list(torch.broadcast_shapes(x1.shape[:-2], x2.shape[:-2]))
         return x1.new_empty(batch + [m, n], dtype=out_dtype)
 
@@ -137,6 +139,9 @@ if not _HAS_TORCH_NPU:
             w_fp = w_fp + offset.float()
         if pertoken_scale is not None:
             ps = pertoken_scale.float()
+            # Broadcast the activation scale over the output channels.
+            if ps.dim() == x1.dim() - 1:
+                ps = ps.unsqueeze(-1)
             if x1.dtype == torch.int8:
                 # x1 already quantized to int8 (e.g. by npu_dynamic_quant) -> dequant
                 x1_fp = x1.float() * ps

@@ -19,7 +19,7 @@ def _dopt_python() -> str:
     return os.environ.get("DOPT_PYTHON") or shutil.which("python3") or "python3"
 
 
-def _run_dopt_subprocess(hf_path: str, device: str) -> str:
+def _run_dopt_subprocess(hf_path: str, device: str, weight_bits: int = 4) -> str:
     quant_dir = Path(__file__).resolve().parent
     wrapper_path = quant_dir / "dopt_wrapper.py"
     dopt_python = _dopt_python()
@@ -33,6 +33,8 @@ def _run_dopt_subprocess(hf_path: str, device: str) -> str:
         str(quant_dir / "config.yaml"),
         "--output-dir",
         tmp_out,
+        "--weight-bits",
+        str(weight_bits),
         "--hf-type-save",
     ]
     env = os.environ.copy()
@@ -91,13 +93,8 @@ def _detect_device_type() -> str:
         return "cpu"
 
 
-def run_auto_quant(hf_path: str) -> str:
-    """One-shot GPTQ: detect NPU/GPU/CPU -> plan C (subprocess). Return the dopt_out_dir path.
-
-    CPU fallback does not raise (dopt_lm supports CPU, dispatch_dtype=float32);
-    but 7B+ Hessian is very slow, only suitable for small models / debugging.
-    Production should use NPU/GPU or --quant-path to consume offline output.
-    """
+def run_auto_quant(hf_path: str, weight_bits: int = 4) -> str:
+    """Run dopt in a separate process and return its quantized weight directory."""
     dev = _detect_device_type()
     if dev == "cpu":
         print(
@@ -105,4 +102,4 @@ def run_auto_quant(hf_path: str) -> str:
             "prefer NPU/GPU or --quant-path to consume offline output"
         )
     print(f"   spawn dopt subprocess (device={dev})")
-    return _run_dopt_subprocess(hf_path, dev)
+    return _run_dopt_subprocess(hf_path, dev, weight_bits=weight_bits)

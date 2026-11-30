@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <dlfcn.h>
+#include <unistd.h>
 
 // ── CustomPass: fix QuantBatchMatmulV4 x1/x2 format after SecondInferformat ──
 // 注册逻辑在独立 .so (libcustom_pass_plugin.so, 旧 ABI 编译) 中, 由 dlopen 加载。
@@ -81,6 +82,29 @@ std::map<ge::AscendString, ge::AscendString> GlobalOptionsWithSoc(const std::str
         opts.emplace(ge::AscendString("ge.jit_compile"), ge::AscendString(v));
     }
     return opts;
+}
+
+// GE may append the host OS and CPU to an OM containing host kernels. Publish
+// the requested name for both graph types, even if an older OM already exists.
+ge::graphStatus SaveA3Model(const std::string& output_name, const ge::ModelBufferData& model)
+{
+    namespace fs = std::filesystem;
+    const fs::path output = fs::absolute(output_name);
+    const std::string prefix = output.filename().string() + ".building-" + std::to_string(getpid());
+    const auto status = ge::aclgrphSaveModel((output.parent_path() / prefix).c_str(), model);
+    if (status != ge::GRAPH_SUCCESS) {
+        return status;
+    }
+    for (const auto& entry : fs::directory_iterator(output.parent_path())) {
+        const auto& path = entry.path();
+        const auto stem = path.stem().string();
+        if (path.extension() == ".om" && (stem == prefix || stem.rfind(prefix + "_", 0) == 0)) {
+            fs::rename(path, output.string() + ".om");
+            return ge::GRAPH_SUCCESS;
+        }
+    }
+    std::cerr << "[ERROR] GE saved no OM for " << output << std::endl;
+    return ge::GRAPH_FAILED;
 }
 
 std::string DeriveOutputName(const std::string& model_json_path)
@@ -167,8 +191,16 @@ int main(int argc, char* argv[])
     const std::string soc_version = (soc_env != nullptr) ? std::string(soc_env) : std::string("KirinX90");
     std::map<ge::AscendString, ge::AscendString> init_options = GlobalOptionsWithSoc(soc_version);
 
+    // On A3 GE packages its temporary external weights under <om>/weight and
+    // stores a relative FileConstant location, so the OM directory can be moved.
+    const bool is_a3 = soc_version.rfind("Ascend910_93", 0) == 0;
+    if (is_a3) {
+        // A3 ChunkGatedDeltaRule requires a BF16 recurrent state. GE can
+        // promote it to FP32 and select a kernel unavailable on this device.
+        init_options.emplace(ge::AscendString("ge.exec.precision_mode"), ge::AscendString("must_keep_origin_dtype"));
+    }
     std::string weight_dir_path;
-    if (const char* w = std::getenv("GE_EXTERNAL_WEIGHT"); w != nullptr && w[0] != '0') {
+    if (const char* w = std::getenv("GE_EXTERNAL_WEIGHT"); w != nullptr && w[0] != '0' && !is_a3) {
         std::filesystem::path weight_dir = std::filesystem::path(output_name).parent_path() / "weight";
         std::filesystem::create_directories(weight_dir);
         weight_dir_path = weight_dir.string();
@@ -263,7 +295,7 @@ int main(int argc, char* argv[])
 
     // kirinx90里面调用aclgrphSaveModel流程里面自己调用的SaveToOmModel流程
     const std::string mobile_tmp = "onlinec";
-    if (std::filesystem::exists(mobile_tmp)) {
+    if (!is_a3 && std::filesystem::exists(mobile_tmp)) {
         const std::string out_ext = (soc_version.rfind("Kirin", 0) == 0) ? ".omc" : ".om";
         const std::string dst = output_name + out_ext;
         std::filesystem::rename(mobile_tmp, dst);
@@ -271,7 +303,8 @@ int main(int argc, char* argv[])
                   << " (size: " << std::filesystem::file_size(dst) << " bytes)" << std::endl;
     } else {
         std::cout << "[INFO] model size: " << model.length << " bytes" << std::endl;
-        ge::graphStatus save_status = ge::aclgrphSaveModel(output_name.c_str(), model);
+        ge::graphStatus save_status = is_a3 ? SaveA3Model(output_name, model) :
+                                              ge::aclgrphSaveModel(output_name.c_str(), model);
         if (save_status != ge::GRAPH_SUCCESS) {
             std::cerr << "[ERROR] aclgrphSaveModel failed, status: " << save_status << std::endl;
             ge::aclgrphBuildFinalize();

@@ -56,6 +56,24 @@ def pack_int4(q: torch.Tensor) -> torch.Tensor:
     return ((nib_odd << 4) | nib_even).to(torch.int8)
 
 
+def pack_int4_int32(q: torch.Tensor) -> torch.Tensor:
+    """Pack eight signed int4 values per int32, lowest nibble first."""
+    if q.shape[-1] % 8 != 0:
+        raise ValueError(f"last dim {q.shape[-1]} must be multiple of 8 for int4pack")
+    q = (q.to(torch.int8) & 0x0F).to(torch.int32)
+    packed = (
+        q[..., 0::8]
+        | (q[..., 1::8] << 4)
+        | (q[..., 2::8] << 8)
+        | (q[..., 3::8] << 12)
+        | (q[..., 4::8] << 16)
+        | (q[..., 5::8] << 20)
+        | (q[..., 6::8] << 24)
+        | (q[..., 7::8] << 28)
+    )
+    return packed.to(torch.int32)
+
+
 def materialize_int4_per_group_symmetric(
     weight: torch.Tensor,
     scale: torch.Tensor,
@@ -108,13 +126,38 @@ def materialize_int4_per_group_symmetric(
         q = q.clamp(0, 2 * qmax + 1)
     q = q.to(torch.int8)
     if packed == "int4pack":
-        # CANN int4pack: weight [out,in]=[N,K] -> 转置 [in,out]=[K,N] (CANN [k,n]) -> int32 [K, N//8]
-        payload = pack_int4_int32(q.contiguous())  # noqa: F821  # [in, out//8] = [K, N//8] int32
+        # CANN int4pack: weight [out,in]=[N,K] -> int32 [N, K//8]
+        payload = pack_int4_int32(q.contiguous())
     elif packed:
         payload = pack_int4(q)  # [out, in//2] int8 nibble (npu_quant_matmul x2)
     else:
         payload = q  # [out, in] int8 unpacked
     return payload, scale.float()
+
+
+def materialize_int4_w4a16(
+    weight: torch.Tensor,
+    scale: torch.Tensor,
+    group_size: int,
+    scale_dtype: torch.dtype = torch.bfloat16,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Pack an [N, K] weight into int32 [K, N/8] with scales [K/group_size, N]."""
+    q, scale_out = materialize_int4_per_group_symmetric(
+        weight, scale, group_size, signed=True, nbits=4, packed=False
+    )
+    weight_q = pack_int4_int32(q.t().contiguous())
+    antiquant_scale = scale_out.t().contiguous().to(scale_dtype)
+    return weight_q, antiquant_scale
+
+
+def materialize_int8_w8a8(
+    weight: torch.Tensor,
+    scale: torch.Tensor,
+    signed: bool = True,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return int8 [K, N] weights and one fp32 scale per output channel."""
+    q, scale_out = materialize_int8_per_channel_symmetric(weight, scale, signed=signed)
+    return q.t().contiguous(), scale_out.contiguous()
 
 
 def materialize_int8_per_channel_symmetric(

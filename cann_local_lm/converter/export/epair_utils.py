@@ -157,6 +157,7 @@ def consolidated_weights_save(
     max_file_size: int = 5 * 1024,
     ep_json_filename: str = "ep_json_with_ascend_ir.json",
     host_side_weights: list[tuple[str, torch.Tensor]] | None = None,
+    preserve_optional_slots: bool = False,
 ) -> None:
     """Write epair contents to disk in consolidated weights format.
 
@@ -225,7 +226,8 @@ def consolidated_weights_save(
         print(f"Saved: {host_idx_path}")
 
     ep_json_path = output_dir / ep_json_filename
-    _strip_none_input_descs(contents.ep_json)
+    if not preserve_optional_slots:
+        _strip_none_input_descs(contents.ep_json)
     if save_weights:
         _sync_input_desc_layout(contents.ep_json, weights_index)
         _sync_weight_scale_dtype(contents.ep_json)
@@ -300,7 +302,6 @@ def _transform_weight_tensor(raw, name, *, is_quantized, rules):
             if raw.shape[0] % block == 0 and raw.shape[1] % block == 0:
                 raw = nd2nz(raw, block=block, pad=rule.get("pad", True))
                 entry_format = "NZ"
-
     data = raw.numpy().tobytes()
     del raw
     return data, entry_format
@@ -465,6 +466,7 @@ def consolidated_weights_save_pd(
     save_weights: bool = True,
     max_file_size: int = 5 * 1024,
     host_side_weights: list[tuple[str, torch.Tensor]] | None = None,
+    preserve_optional_slots: bool = False,
 ) -> None:
     """PD split export with content-hash dedup (CLI-014 解法 B).
 
@@ -481,7 +483,10 @@ def consolidated_weights_save_pd(
 
     if save_weights:
         index = _pack_weights_pd_dedup(
-            prefill_epair, decode_epair, output_dir, max_file_size
+            prefill_epair,
+            decode_epair,
+            output_dir,
+            max_file_size,
         )
         idx_path = output_dir / "weight_info.json"
         with open(idx_path, "w") as f:
@@ -504,7 +509,8 @@ def consolidated_weights_save_pd(
         (decode_epair, "decode_ep_json_with_ascend_ir.json"),
     ):
         ep_json_path = output_dir / ep_json_filename
-        _strip_none_input_descs(epair.ep_json)
+        if not preserve_optional_slots:
+            _strip_none_input_descs(epair.ep_json)
         if save_weights:
             _sync_input_desc_layout(epair.ep_json, index)
             _sync_weight_scale_dtype(epair.ep_json)
@@ -549,7 +555,6 @@ def _sync_input_desc_layout(ep_json: dict, weights_index: dict) -> None:
     _SUFFIX_TO_INPUT = {"weight_q": "x2", "weight_scale": "x2_scale"}
 
     fixed_layout = 0
-    fixed_shape = 0
     graph = ep_json.get("graph_module", {}).get("graph", {})
     for node in graph.get("nodes", []):
         ai = node.get("ascend_ir")
@@ -577,20 +582,12 @@ def _sync_input_desc_layout(ep_json: dict, weights_index: dict) -> None:
                     if inp_name == desc_name and inp.get("layout") != fmt:
                         inp["layout"] = fmt
                         fixed_layout += 1
-
     if fixed_layout:
         print(f"Synced {fixed_layout} inputDesc layout(s) from weight_info format")
 
 
 def _sync_weight_scale_dtype(ep_json: dict) -> None:
-    """Sync weight_scale dtype after transdata_scale (fp32→uint64 bit-pattern).
-
-    transdata_scale converts weight_scale data from fp32 to uint64 bit-pattern,
-    but ep_json dtype annotations remain float32. Fix two places:
-    1. tensor_values: dtype 7 (float32) → 100 (synthesized uint64) — else C++ WEIGHT_SIZE_MISMATCH
-    2. inputDesc: dtype DT_FLOAT → DT_UINT64 — else arch31 tiling rejects x2_scale
-       (arch31 s8s4 requires x2_scale to be uint64 ND)
-    """
+    """Mark packed W4A8 scales as uint64. W8A8 channel scales stay fp32."""
     fixed_tv = 0
     fixed_id = 0
 
@@ -603,13 +600,22 @@ def _sync_weight_scale_dtype(ep_json: dict) -> None:
             meta["dtype"] = 100
             fixed_tv += 1
 
-    # 2. inputDesc dtype: DT_FLOAT → DT_UINT64 for x2_scale
+    # Use the input reference to distinguish scales in a mixed graph.
     def _fix_input_desc(obj):
         nonlocal fixed_id
         if isinstance(obj, dict):
-            if "inputDesc" in obj:
-                for inp in obj.get("inputDesc", []) or []:
-                    if inp.get("name") == "x2_scale" and inp.get("dtype") == "DT_FLOAT":
+            desc = obj.get("inputDesc")
+            if isinstance(desc, list):
+                refs = obj.get("input")
+                for idx, inp in enumerate(desc):
+                    if not isinstance(inp, dict):
+                        continue
+                    if inp.get("name") != "x2_scale" or inp.get("dtype") != "DT_FLOAT":
+                        continue
+                    ref = (
+                        refs[idx] if isinstance(refs, list) and idx < len(refs) else ""
+                    )
+                    if "weight_scale" in str(ref):
                         inp["dtype"] = "DT_UINT64"
                         fixed_id += 1
             for v in obj.values():

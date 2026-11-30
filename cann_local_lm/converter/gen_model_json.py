@@ -9,6 +9,7 @@
 
 import json
 import sys
+from pathlib import Path
 
 # ── 写死的部署参数（gemma4-E4B 已验证配置）──────────────────────────
 _FIXED_MAX_IO_TOKENS = 8192  # 输入输出最大长度（部署上限）
@@ -31,7 +32,8 @@ _FIXED_ADD_BOS = True
 
 def _extract_from_hf_config(hf_config: dict) -> dict:
     """从 HF config.json 提取能提取的字段。"""
-    text_cfg = hf_config.get("text_config", {})
+    text_cfg = hf_config.get("text_config", hf_config)
+    is_qwen = hf_config.get("model_type") in ("qwen3_5", "qwen3_5_text")
 
     hidden_size = text_cfg.get("hidden_size")
     model_type = hf_config.get("model_type")
@@ -39,17 +41,22 @@ def _extract_from_hf_config(hf_config: dict) -> dict:
     pad_token_id = text_cfg.get("pad_token_id", 0)
     vocab_size = text_cfg.get("vocab_size")
     num_kv_heads = text_cfg.get("num_key_value_heads")
-    num_head_dims = text_cfg.get("global_head_dim")
+    num_head_dims = text_cfg.get("head_dim" if is_qwen else "global_head_dim")
     layer_types = text_cfg.get("layer_types", [])
     sliding_window = text_cfg.get("sliding_window")
-    sliding_window_head_dim = text_cfg.get("head_dim")
+    sliding_window_head_dim = 0 if is_qwen else text_cfg.get("head_dim")
 
     bos_token_id = text_cfg.get("bos_token_id")
+    if bos_token_id is None and is_qwen:
+        bos_token_id = -1
     eos_token_id = text_cfg.get("eos_token_id")
     top_eos = hf_config.get("eos_token_id")
     eos_multi_turn = None
     if isinstance(top_eos, list) and len(top_eos) > 1:
         eos_multi_turn = top_eos[1]
+
+    if isinstance(eos_token_id, list):
+        eos_token_id = eos_token_id[0] if eos_token_id else None
 
     # 校验必填字段
     missing = []
@@ -102,6 +109,7 @@ def gen_model_json(
     hf_config_path: str,
     *,
     seq_len: int = 64,
+    num_layers: int | None = None,
     decode_len: int = 1,
     kv_cache_max_len: int = 2048,
     batch_num: int = 1,
@@ -137,7 +145,9 @@ def gen_model_json(
         "hidden_size": cfg["hidden_size"],
         "max_io_tokens": max_io_tokens or _FIXED_MAX_IO_TOKENS,
         "model_type": cfg["model_type"],
-        "num_hidden_layers": cfg["num_hidden_layers"],
+        "num_hidden_layers": num_layers
+        if num_layers is not None
+        else cfg["num_hidden_layers"],
         "prefill_len": [seq_len],
         "decode_len": [decode_len],
         "pad_token_id": cfg["pad_token_id"],
@@ -151,7 +161,7 @@ def gen_model_json(
         "kv_cache_type": kv_cache_type or _FIXED_KV_CACHE_TYPE,
         "sliding_window": sliding_window or cfg["sliding_window"],
         "sliding_window_head_dim": cfg["sliding_window_head_dim"],
-        "layer_types": cfg["layer_types"],
+        "layer_types": cfg["layer_types"][:num_layers],
     }
 
     embedding_config = {
@@ -175,6 +185,19 @@ def gen_model_json(
             _FIXED_EOS_MULTI_TURN_TOKEN: cfg["eos_multi_turn"],
         },
     }
+
+    if cfg["model_type"] in ("qwen3_5", "qwen3_5_text"):
+        tokenizer_path = Path(hf_config_path).with_name("tokenizer_config.json")
+        tokenizer = (
+            json.loads(tokenizer_path.read_text()) if tokenizer_path.is_file() else {}
+        )
+        tokens = tokenizer.get("added_tokens_decoder", {})
+        tokenizer_config.update(
+            bos_token=tokens.get(str(cfg["bos_token_id"]), {}).get("content", ""),
+            eos_token=tokens.get(str(cfg["eos_token_id"]), {}).get("content", ""),
+            add_bos=bool(tokenizer.get("add_bos_token")) and cfg["bos_token_id"] >= 0,
+            special_tokens={},
+        )
 
     return {
         "model_config": model_config,

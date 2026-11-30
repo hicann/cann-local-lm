@@ -5,6 +5,8 @@ pytest 风格: 顶层 test_* 函数, check() 失败即 raise (pytest 捕获).
 用 converter venv (无 torch_npu) 跑: pytest tests/llm_models/test_gemma4.py
 """
 
+import types
+
 import torch
 import pytest
 
@@ -25,6 +27,7 @@ from cann_local_lm.models.gemma4.modeling_gemma4 import (
     repeat_kv,
     rotate_half,
     eager_attention_forward,
+    fused_attention_forward,
 )
 from cann_local_lm.models.gemma4.export_wrapper import Gemma4ExportWrapper
 
@@ -794,6 +797,124 @@ def test_prepare_causal_mask_2d_padding():
     assert out.shape == (b, 1, s, s)
     # padded key positions get -inf
     assert (out[0, 0, :, -2] == min_val).all()
+
+
+@pytest.mark.parametrize(
+    "static, sliding, kvlen, expected_len, pre_tokens, next_tokens",
+    [
+        (False, True, None, 16, 2**31 - 1, 2**31 - 1),
+        (False, False, 8, 8, 2**31 - 1, 2**31 - 1),
+        (True, True, None, None, 512, 0),
+        (True, False, None, None, 2**31 - 1, 0),
+    ],
+)
+def test_fused_attention_kv_and_mask(
+    monkeypatch, static, sliding, kvlen, expected_len, pre_tokens, next_tokens
+):
+    captured = {}
+
+    def capture(query, key, value, **kwargs):
+        captured.update(kwargs)
+        return torch.zeros_like(query), None
+
+    monkeypatch.setattr(
+        torch.ops.cann_local_lm, "fused_infer_attention_score_v2", capture
+    )
+    layer = types.SimpleNamespace(
+        config=types.SimpleNamespace(num_attention_heads=2, num_key_value_heads=2),
+        is_sliding=sliding,
+        sliding_window=512,
+        scaling=0.25,
+    )
+    query = torch.zeros(1, 2, 4, 8)
+    key = torch.zeros(1, 2, 16, 8)
+    mask = torch.zeros(1, 1, 4, 16, dtype=torch.bool)
+    mask[..., 8:] = True
+    fused_attention_forward(
+        layer,
+        query,
+        key,
+        key,
+        mask,
+        actual_seq_kvlen=torch.tensor([kvlen]) if kvlen is not None else None,
+        static_attention=static,
+    )
+    assert torch.equal(captured["atten_mask"], mask)
+    assert (
+        captured["sparse_mode"],
+        captured["pre_tokens"],
+        captured["next_tokens"],
+    ) == (0, pre_tokens, next_tokens)
+    if expected_len is None:
+        assert captured["actual_seq_kvlen"] is None
+    else:
+        torch.testing.assert_close(
+            captured["actual_seq_kvlen"], torch.tensor([expected_len])
+        )
+
+
+@pytest.mark.parametrize(
+    "positions,output_pos,expected",
+    [
+        ([12, 13, 14, 15], 2, 15),
+        ([1023], 0, 1024),
+        ([12, 13, 14, 15], None, 16),
+    ],
+)
+def test_wrapper_counts_only_real_positions(positions, output_pos, expected):
+    selected = (
+        torch.tensor([output_pos], dtype=torch.int32)
+        if output_pos is not None
+        else None
+    )
+    kvlen = Gemma4ExportWrapper._logical_seq_kvlen(torch.tensor([positions]), selected)
+    assert kvlen.item() == expected
+
+
+def test_wrapper_uses_per_layer_kv_capacity():
+    """A sliding ring smaller than kv_max must not receive an over-long kvlen."""
+    config = make_wrapper_config()  # sliding_window=4
+    config.num_hidden_layers = 2
+    config.layer_types = ["sliding_attention", "full_attention"]
+    model = Gemma4ForCausalLM(config).eval()
+    wrapper = Gemma4ExportWrapper(model, kv_cache_max_len=64, batch=1).eval()
+
+    inputs = wrapper.get_sample_inputs(seq_len=4, use_embeddings=False, prefill_seq=8)
+    full_mask, sliding_mask = inputs[1], inputs[2]
+    R_sliding = config.sliding_window + 8
+    assert sliding_mask.shape[-1] == R_sliding
+    assert full_mask.shape[-1] == 64
+
+    logical = torch.tensor([4096], dtype=torch.int64)
+    assert Gemma4ExportWrapper._cap_seq_kvlen(logical, full_mask.shape[-1]).item() == 64
+    assert (
+        Gemma4ExportWrapper._cap_seq_kvlen(logical, sliding_mask.shape[-1]).item()
+        == R_sliding
+    )
+
+
+def test_wrapper_static_attention_skips_dynamic_kvlen():
+    """Kirin export must not build the position-derived kvlen subgraph."""
+    config = make_wrapper_config()
+    config.num_hidden_layers = 2
+    config.layer_types = ["sliding_attention", "full_attention"]
+    model = Gemma4ForCausalLM(config).eval()
+    wrapper = Gemma4ExportWrapper(
+        model, kv_cache_max_len=16, batch=1, static_attention=True
+    ).eval()
+
+    captured = {}
+
+    def fake_kvlen(position_ids, output_pos):
+        captured["called"] = True
+        return torch.tensor([8], dtype=torch.int64)
+
+    wrapper._logical_seq_kvlen = fake_kvlen
+    inputs = wrapper.get_sample_inputs(seq_len=4, use_embeddings=False)
+    with torch.no_grad():
+        wrapper(*inputs)
+
+    assert "called" not in captured
 
 
 def test_config_to_dict_and_gemma4_config():

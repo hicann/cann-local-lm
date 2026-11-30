@@ -14,6 +14,20 @@
 | ② OM 编译 | `cann_lm_compile` 加载 epair → GE Graph → `aclgrphBuildModel` | `prefill/prefill.om` + `decode/decode.om` |
 | ③ NPU 出字 | `run_<model>_gen.py` 用 acl 接口跑 OM（prefill+decode 逐 token） | 生成的文本 |
 
+## 在昇腾 A3 上验证量化模型
+
+以 Gemma 4 E2B 为例，已有 dopt 量化权重时，从本目录运行以下命令。将 `SOC_VERSION` 设为目标设备的 SoC 型号。
+
+```bash
+SOC_VERSION=Ascend910_9362 GE_EXTERNAL_WEIGHT=2 bash run_e2e_pipeline.sh \
+  --model-type gemma4 --hf-path /path/to/gemma-4-E2B-it \
+  --quant-path /path/to/dopt-output --output-dir /path/to/output
+```
+
+转换器读取权重位宽。A3 的 4 位权重使用 W4A16，8 位对称逐输出通道权重使用 W8A8。要从原模型运行 GPTQ，可把 `--quant-path` 换成 `--weight-bits 4` 或 `--weight-bits 8`。
+
+示例导出一张宽度为 64 的 prefill 图和一张宽度为 1 的 decode 图。复制 OM 到另一台 A3 时，请连同各自的 `weight/` 目录一起复制。验证脚本还需要导出目录中的 `host_weights_info.json` 和它引用的嵌入权重文件。
+
 ## 前置检查（不跑全流程）
 
 ```bash

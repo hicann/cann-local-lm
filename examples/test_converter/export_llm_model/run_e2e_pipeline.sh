@@ -12,6 +12,7 @@
 #   bash run_e2e_pipeline.sh --skip-npu                        # 只跑 ①② (无 NPU)
 #   bash run_e2e_pipeline.sh --skip-export --hf-path /x        # 复用已有 epair, 只跑 ②③
 #   bash run_e2e_pipeline.sh --check-env --model-type gemma4   # 只验 env (不跑全流程)
+#   bash run_e2e_pipeline.sh --hf-path X --model-type gemma4 --quant-path /path/to/dopt
 #
 # seq_len 固定 64 (converter 代码层默认, CLI 不再暴露 --seq-len); gemma4 run_gemma4_gen.py PREFILL_SEQ 自定。
 # --num-layers N: 只导出前 N 层 (slice/debug); 不传 = 全层。
@@ -30,6 +31,7 @@ PROMPT="Hello, my name is"
 SEQ_LEN=64
 OUTPUT_DIR=""
 NUM_LAYERS=""
+QUANT_DIR=""; WEIGHT_BITS=""
 SKIP_EXPORT=0; SKIP_OM=0; SKIP_NPU=0; CHECK_ENV=0
 
 while [[ $# -gt 0 ]]; do
@@ -40,6 +42,8 @@ while [[ $# -gt 0 ]]; do
     --model-type) MODEL_TYPE="$2"; shift 2;;
     --output-dir) OUTPUT_DIR="$2"; shift 2;;
     --num-layers) NUM_LAYERS="$2"; shift 2;;
+    --quant-path) QUANT_DIR="$2"; shift 2;;
+    --weight-bits) WEIGHT_BITS="$2"; shift 2;;
     --skip-export) SKIP_EXPORT=1; shift;;
     --skip-om)    SKIP_OM=1; shift;;
     --skip-npu)   SKIP_NPU=1; shift;;
@@ -48,9 +52,21 @@ while [[ $# -gt 0 ]]; do
     *) echo "unknown: $1" >&2; exit 1;;
   esac
 done
+[[ "$SEQ_LEN" == 64 ]] || { echo "This example exports a fixed 64-token prefill graph." >&2; exit 2; }
+quant_args=()
+if [[ -n "$QUANT_DIR" && -n "$WEIGHT_BITS" ]]; then
+  echo "Choose --quant-path for existing weights or --weight-bits for GPTQ." >&2
+  exit 2
+elif [[ -n "$QUANT_DIR" ]]; then
+  quant_args=(--quant-path "$QUANT_DIR")
+elif [[ -n "$WEIGHT_BITS" ]]; then
+  quant_args=(--quant-method gptq --weight-bits "$WEIGHT_BITS")
+fi
 [[ -z "$OUTPUT_DIR" ]] && OUTPUT_DIR="$SCRIPT_DIR/output/e2e_${MODEL_TYPE}"
+OUTPUT_DIR="$(realpath -m "$OUTPUT_DIR")"
 if [[ $CHECK_ENV -eq 0 ]]; then
   [[ -n "$HF_PATH" ]] || { echo "需要 --hf-path 或 export HF_PATH=<model dir> (--check-env 不需要)" >&2; exit 1; }
+  HF_PATH="$(realpath "$HF_PATH")"
 fi
 
 CONVERTER="$PROJECT_ROOT/cann_local_lm/converter/cann_lm_converter.py"
@@ -100,19 +116,13 @@ fi
 phase ① "导出 epair (lite_export_context, 无 stubs)"
 if [[ $SKIP_EXPORT -eq 1 ]]; then ok "skip ① (--skip-export), 复用 $OUTPUT_DIR"; else
   (
-    rm -rf "$OUTPUT_DIR"; mkdir -p "$OUTPUT_DIR"
-    echo "  converter: --mode prefill-decode${NUM_LAYERS:+ --num-layers $NUM_LAYERS}"
-    "$CONVERTER_PYTHON" "$CONVERTER" --hf-path "$HF_PATH" --output-dir "$OUTPUT_DIR" \
-        --mode prefill-decode \
-        ${NUM_LAYERS:+--num-layers "$NUM_LAYERS"} >"$OUTPUT_DIR.export.log" 2>&1 &
-    PID=$!
-    for _ in $(seq 1 120); do
-      sleep 5
-      if grep -q "Done. Output:" "$OUTPUT_DIR.export.log" 2>/dev/null; then break; fi
-      if ! kill -0 "$PID" 2>/dev/null; then echo "  converter exited $(date +%T)"; break; fi
-    done
-    if kill -0 "$PID" 2>/dev/null; then echo "  output ready, kill hung tail $(date +%T)"; kill -9 "$PID"; fi
-    pkill -9 -f "cann_lm_converter.*$(basename "$OUTPUT_DIR")" 2>/dev/null || true
+    mkdir -p "$OUTPUT_DIR"
+    echo "  converter: --mode prefill-decode --target-soc $SOC_VERSION${NUM_LAYERS:+ --num-layers $NUM_LAYERS}"
+    # 导出和编译使用同一 SoC，保证 OM 的输入类型一致。
+    "$CONVERTER_PYTHON" -u "$CONVERTER" --hf-path "$HF_PATH" --output-dir "$OUTPUT_DIR" \
+        --mode prefill-decode --target-soc "$SOC_VERSION" \
+        ${NUM_LAYERS:+--num-layers "$NUM_LAYERS"} \
+        "${quant_args[@]}" >"$OUTPUT_DIR.export.log" 2>&1 || die "① 导出失败 (见 $OUTPUT_DIR.export.log)"
   )
   [[ -f "$OUTPUT_DIR/prefill_ep_json_with_ascend_ir.json" ]] || die "① prefill ep_json 未产出 (见 $OUTPUT_DIR.export.log)"
   [[ -f "$OUTPUT_DIR/decode_ep_json_with_ascend_ir.json" ]] || die "① decode ep_json 未产出"
@@ -130,7 +140,7 @@ if [[ $SKIP_OM -eq 1 ]]; then ok "skip ② (--skip-om)"; else
       mkdir -p "$st"
       echo "  compile $st → $st/$st.om"
       "$COMPILE_BIN" "${st}_ep_json_with_ascend_ir.json" weight_info.json "${st}/${st}" \
-          >"$st/compile.log" 2>&1 || true
+          >"$st/compile.log" 2>&1 || { ng "编译失败 (见 $st/compile.log)"; exit 1; }
       [[ -f "$st/$st.om" ]] || { ng "$st/$st.om 未产出 (见 $st/compile.log)"; exit 1; }
       ok "$st.om ($(ls -lh "$st/$st.om" | awk '{print $5}'))"
     done
@@ -150,6 +160,14 @@ if [[ $SKIP_NPU -eq 1 ]]; then ok "skip ③ (--skip-npu)"; else
       source "$PROJECT_ROOT/scripts/cann_lm_compile/set_env_cann.sh" --npu >/dev/null 2>&1
       export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}:${ASCEND_HOME_PATH}/aarch64-linux/lib64:${ASCEND_HOME_PATH}/aarch64-linux/devlib"
       export PREFILL_OM DECODE_OM HF="$HF_PATH"
+      export PREFILL_SEQ=64
+      # 使用随模型导出的 embedding 权重和 scale。
+      if [[ -f "$OUTPUT_DIR/host_weights_info.json" ]]; then
+        export HOST_WEIGHTS_INFO="$OUTPUT_DIR/host_weights_info.json"
+      fi
+      if [[ -n "$NUM_LAYERS" ]]; then
+        export NUM_LAYERS
+      fi
       export PYTHONPATH="${ASCEND_HOME_PATH}/python/site-packages:${PYTHONPATH:-}"
       cd "$NPY_RUNNER_DIR"
       echo "  runner: $(basename "$RUNNER") \"$PROMPT\""

@@ -20,18 +20,18 @@ import sys
 import json
 import dataclasses
 import torch
-import torch.nn.functional as F
 
 PREFILL_OM = os.environ.get("PREFILL_OM", "/tmp/opencode/gemma4_pd/prefill.om")
 DECODE_OM = os.environ.get("DECODE_OM", "/tmp/opencode/gemma4_pd/decode.om")
 E2B = os.environ["HF"]
-KV_MAX = 2048
-DEV = 0
+KV_MAX = int(os.environ.get("KV_MAX", "2048"))
 MAX_NEW = int(os.environ.get("MAX_NEW", 30))
 PREFILL_SEQ = int(os.environ.get("PREFILL_SEQ", 64))
+DEV = int(os.environ.get("DEVICE_ID", "0"))
+NUM_LAYERS = int(os.environ.get("NUM_LAYERS", "0"))
 
 import torch_npu  # noqa: F401  # for wrapper eager if needed; mainly for mask helpers
-from safetensors import safe_open
+from host_embeddings import load_quant_embeddings
 
 # cann_local_lm fused_ops 为无 torch_npu 环境构建 (register_fake npu:: 假算子); ③ 有真 torch_npu 时
 # 这些 op 已由 torch_npu 注册 Meta → cann_local_lm 再 register_fake 冲突. 包一层跳过已注册的 op,
@@ -70,23 +70,45 @@ print("[0] Load E2B model + wrapper (CPU)")
 with open(f"{E2B}/config.json") as f:
     hf_cfg = json.load(f)
 valid = {f.name for f in dataclasses.fields(Gemma4TextConfig)}
-cfg = Gemma4TextConfig(**{k: v for k, v in hf_cfg["text_config"].items() if k in valid})
+cfg = Gemma4TextConfig(
+    **{k: v for k, v in hf_cfg.get("text_config", hf_cfg).items() if k in valid}
+)
 cfg.__post_init__()
 model = Gemma4ForCausalLM(cfg).to(dtype=DT).eval()
 model = load_gemma4_weights(model, E2B, device="cpu", dtype=DT)
+if NUM_LAYERS:
+    # 切到与 OM 相同的层数: KV/PLE 形状要跟导出的图一致。
+    model.model.layers = model.model.layers[:NUM_LAYERS]
+    print(f"  [truncate] layers -> {len(model.model.layers)} (NUM_LAYERS={NUM_LAYERS})")
 wrapper = Gemma4ExportWrapper(model, kv_cache_max_len=KV_MAX, batch=1).eval()
 HID = cfg.hidden_size
-N_LAY = cfg.num_hidden_layers
+N_LAY = NUM_LAYERS or cfg.num_hidden_layers
 PLE_H = cfg.hidden_size_per_layer_input
-EMB_SCALE = HID**0.5
-PLE_SCALE = PLE_H**0.5
 print(f"  layers={N_LAY}, hidden={HID}")
 
-# --- embed weights (for override) ---
-with safe_open(f"{E2B}/model.safetensors", "pt") as sf:
-    emb_w = sf.get_tensor("model.language_model.embed_tokens.weight")
-    ple_w = sf.get_tensor("model.language_model.embed_tokens_per_layer.weight")
+EMBED = "model.model.embed_tokens"
+PLE = "model.model.embed_tokens_per_layer"
+quant_tables = load_quant_embeddings(os.environ.get("HOST_WEIGHTS_INFO"), (EMBED, PLE))
+
+
+def load_eos_ids(tokenizer_eos):
+    ids = {1}  # Gemma <eos>
+    sources = [tokenizer_eos]
+    cfg_path = os.path.join(E2B, "generation_config.json")
+    if os.path.isfile(cfg_path):
+        with open(cfg_path) as f:
+            sources.append(json.load(f).get("eos_token_id"))
+    for value in sources:
+        if isinstance(value, (list, tuple)):
+            ids.update(value)
+        elif value is not None:
+            ids.add(value)
+    return ids
+
+
 tok = AutoTokenizer.from_pretrained(E2B)
+EOS_IDS = load_eos_ids(tok.eos_token_id)
+print(f"[eos] stop ids: {sorted(EOS_IDS)}")
 
 # --- ACL helpers ---
 import acl
@@ -108,8 +130,17 @@ def tb(t):
     return t.numpy().tobytes()
 
 
-def b2t(b, shape):
-    return torch.frombuffer(b, dtype=torch.int16).view(torch.bfloat16).reshape(shape)
+# ACL reports FP16 and BF16 as distinct types with the same byte width.
+_ACL_DT_TO_TORCH = {
+    0: torch.float32,
+    1: torch.float16,
+    2: torch.int8,
+    3: torch.int32,
+    6: torch.int16,
+    9: torch.int64,
+    12: torch.bool,
+    27: torch.bfloat16,
+}
 
 
 class OMRunner:
@@ -124,33 +155,70 @@ class OMRunner:
             acl.mdl.get_input_name_by_index(self.desc, i) for i in range(self.ni)
         ]
         self.in_shapes = []
+        self.in_dtypes = []
         for i in range(self.ni):
             d, _ = acl.mdl.get_input_dims(self.desc, i)
             self.in_shapes.append(tuple(d["dims"][: d["dimCount"]]))
+            self.in_dtypes.append(
+                _ACL_DT_TO_TORCH.get(acl.mdl.get_input_data_type(self.desc, i))
+            )
         self.out_shapes = []
+        self.out_dtypes = []
         for i in range(self.no):
             d, _ = acl.mdl.get_output_dims(self.desc, i)
             self.out_shapes.append(tuple(d["dims"][: d["dimCount"]]))
+            self.out_dtypes.append(
+                _ACL_DT_TO_TORCH.get(acl.mdl.get_output_data_type(self.desc, i))
+            )
         self.in_ds = acl.mdl.create_dataset()
         self.in_bufs = []
+        self.in_refs = []
         for i in range(self.ni):
             sz = acl.mdl.get_input_size_by_index(self.desc, i)
             buf, r = acl.rt.malloc(sz, 2)
             ck("malloc in", r)
-            acl.mdl.add_dataset_buffer(self.in_ds, acl.create_data_buffer(buf, sz))
+            ref = acl.create_data_buffer(buf, sz)
+            acl.mdl.add_dataset_buffer(self.in_ds, ref)
+            self.in_refs.append(ref)
             self.in_bufs.append((buf, sz))
         self.out_ds = acl.mdl.create_dataset()
         self.out_bufs = []
+        self.out_refs = []
         for i in range(self.no):
             sz = acl.mdl.get_output_size_by_index(self.desc, i)
             buf, r = acl.rt.malloc(sz, 2)
             ck("malloc out", r)
-            acl.mdl.add_dataset_buffer(self.out_ds, acl.create_data_buffer(buf, sz))
+            ref = acl.create_data_buffer(buf, sz)
+            acl.mdl.add_dataset_buffer(self.out_ds, ref)
+            self.out_refs.append(ref)
             self.out_bufs.append((buf, sz))
+
+    def destroy(self):
+        """Release datasets before device memory, then unload the model."""
+        for ds in (self.in_ds, self.out_ds):
+            acl.mdl.destroy_dataset(ds)
+        for ref in self.in_refs + self.out_refs:
+            acl.destroy_data_buffer(ref)
+        for buf, _ in self.in_bufs + self.out_bufs:
+            acl.rt.free(buf)
+        acl.mdl.destroy_desc(self.desc)
+        acl.mdl.unload(self.mid)
 
     def run(self, inputs):
         for i, t in enumerate(inputs):
+            want = self.in_dtypes[i]
+            if t.is_floating_point() and want in (
+                torch.float16,
+                torch.bfloat16,
+                torch.float32,
+            ):
+                t = t.to(want)
             b = tb(t)
+            if len(b) != self.in_bufs[i][1]:
+                raise RuntimeError(
+                    f"input {i} ({self.in_names[i]}): fed {len(b)} B ({t.dtype}), "
+                    f"OM expects {self.in_bufs[i][1]} B (dtype={want})"
+                )
             ck(
                 "memcpy",
                 acl.rt.memcpy(
@@ -168,147 +236,75 @@ class OMRunner:
             ck("memcpy out", acl.rt.memcpy(hb, sz, buf, sz, D2H))
             ob = acl.util.ptr_to_bytes(hb, sz)
             acl.rt.free_host(hb)
-            outs.append(b2t(ob, self.out_shapes[i]))
+            dtype = self.out_dtypes[i] or torch.bfloat16
+            outs.append(torch.frombuffer(ob, dtype=dtype).reshape(self.out_shapes[i]))
         return outs
 
 
-def real_emb(input_ids):
-    # raw lookup (不含 embed_scale); scale 由 embeddings_scale 输入在图内乘 (wrapper 契约 A)
-    return F.embedding(input_ids, emb_w).to(DT)
+def host_lookup(input_ids, name):
+    if name in quant_tables:
+        weight, scales = quant_tables[name]
+        values, scale = weight[input_ids], scales[input_ids]
+    else:
+        table = (
+            model.model.embed_tokens
+            if name == EMBED
+            else model.model.embed_tokens_per_layer
+        )
+        values = table.weight[input_ids].detach()
+        scale = torch.ones(input_ids.shape, dtype=DT)
+    if name == PLE:
+        values = values.reshape(*input_ids.shape, -1, PLE_H)
+    return values, scale
 
 
-def real_ple(input_ids):
-    return F.embedding(input_ids, ple_w).reshape(*input_ids.shape, N_LAY, PLE_H).to(DT)
-
-
-def build_mask_full(seq_len, kv_max, start_pos, batch=1):
-    """bool 矩阵 [batch,1,seq_len,kv_max], 绝对位 causal。False=attend, True=mask out。
-    query@绝对位 (start_pos+q) attend kv[0:start_pos+q+1]; 未写位 [actual:kv_max] 被
-    mask(True) 屏蔽。矩形 q_dim=seq_len (对齐 580bff6 wrapper: arch31 tiling 要求 mask
-    第三维=seq_len, 去方阵 padding 行)。本地构造 (取代 wrapper._build_mask_full)。
-    """
-    q_abs = (start_pos + torch.arange(seq_len)).unsqueeze(1)  # [seq, 1] 绝对位
-    k = torch.arange(kv_max).unsqueeze(0)  # [1, kv_max]
-    attend = k <= q_abs  # [seq, kv_max] True=attend
-    return (
-        (~attend)
-        .unsqueeze(0)
-        .unsqueeze(0)
-        .expand(batch, 1, seq_len, kv_max)
-        .contiguous()
+def build_inputs(runner, token_ids, start_pos, real_len, kv):
+    seq_len = token_ids.shape[1]
+    positions = torch.arange(start_pos, start_pos + seq_len, dtype=torch.int32)
+    # Prefill and decode share the same sliding KV buffer.
+    ring_size = (
+        wrapper._sliding_window + PREFILL_SEQ if wrapper._sliding_window else KV_MAX
     )
+    if kv is None:
+        sample = wrapper.get_sample_inputs(
+            seq_len=PREFILL_SEQ, use_embeddings=True, prefill_seq=PREFILL_SEQ
+        )
+        kv = [tensor for pair in sample[4] for tensor in pair]
 
-
-def build_mask_sliding(seq_len, kv_max, start_pos, sliding_window, batch=1):
-    """ring buffer sliding window mask [batch,1,seq_len,R], R=sliding_window+PREFILL_SEQ (固定)。
-
-    委托 wrapper._build_mask_sliding (ring wrap 版: slot=pos%R, 含 wrap 两段)。
-    R 固定用 w+PREFILL_SEQ (不跟 chunk seq 走), 匹配 OM 的 ring R (prefill+decode 共用, KV 可跨传)。
-    """
-    w = sliding_window
-    R = (w + PREFILL_SEQ) if (w and w > 0) else kv_max
-    new_pos = torch.arange(start_pos, start_pos + seq_len, dtype=torch.int32)
-    return wrapper._build_mask_sliding(seq_len, R, DT, new_pos)
+    emb, emb_scale = host_lookup(token_ids, EMBED)
+    ple, ple_scale = host_lookup(token_ids, PLE)
+    by_name = {
+        "mask_full": wrapper._build_mask_full(seq_len, KV_MAX, DT, positions),
+        "mask_sliding": wrapper._build_mask_sliding(seq_len, ring_size, DT, positions),
+        "position_ids": positions.unsqueeze(0),
+        "new_kv_cache_pos": positions,
+        "sliding_kv_pos": positions % ring_size,
+        "output_pos": torch.tensor([real_len - 1], dtype=torch.int32),
+        "embeddings": emb,
+        "embeddings_scale": emb_scale,
+        "per_layer_token_identity": ple,
+        "per_layer_token_identity_scale": ple_scale,
+    }
+    inputs = []
+    for name in runner.in_names:
+        if name.startswith("past_key_values_"):
+            _, layer, slot = name.rsplit("_", 2)
+            inputs.append(kv[2 * int(layer) + int(slot)])
+        else:
+            inputs.append(by_name[name])
+    return inputs
 
 
 def build_prefill(chunk_ids, chunk_real_len, start_pos, kv_prev):
-    """用 wrapper mask + 覆盖。支持 chunked prefill (超长 prompt 分块)。
-
-    Args:
-        chunk_ids: [1, PREFILL_SEQ] padded chunk。
-        chunk_real_len: 本块真实 token 数 (<= PREFILL_SEQ)。
-        start_pos: 本块在 buffer 中的起始位置 (new_kv_cache_pos + position_ids 偏移)。
-        kv_prev: 上一块的 70 kv 输出 (None → 用 wrapper 的零 buffer)。
-    """
-    s = list(wrapper.get_sample_inputs(seq_len=PREFILL_SEQ, use_embeddings=True))
-    new_pos = torch.arange(
-        start_pos, start_pos + PREFILL_SEQ, dtype=torch.int32
-    )  # 对齐 58b5d1f INT32 pos
-    R_sliding = wrapper._sliding_window + PREFILL_SEQ  # ring R=w+prefill_seq (固定)
-    skp = (new_pos % R_sliding).to(
-        torch.int32
-    )  # ring 槽位 (sliding 层 scatter 用, host 预算)
-    s[1] = build_mask_full(PREFILL_SEQ, KV_MAX, start_pos)
-    s[2] = build_mask_sliding(PREFILL_SEQ, KV_MAX, start_pos, wrapper._sliding_window)
-    s[3] = new_pos.unsqueeze(0)  # position_ids [1,128]
-    s[5] = new_pos  # new_kv_cache_pos [128]
-    s[6] = real_emb(chunk_ids)  # embeddings
-    s[8] = real_ple(chunk_ids)  # PLE
-    s[7] = torch.tensor(
-        [chunk_real_len - 1], dtype=torch.int32
-    )  # output_pos (块内最后真实位)
-    _, mf, ms, pos, _, npos, emb, opos, ple, emb_scale, ple_scale, _skp_sample = s
-    if kv_prev is not None:
-        kv = kv_prev
-    else:
-        _, _, _, _, pkv, _, _, _, _, _, _, _ = wrapper.get_sample_inputs(
-            seq_len=PREFILL_SEQ, use_embeddings=True
-        )
-        kv = [t for pair in pkv for t in pair]
-    by_name = {
-        "mask_full": mf,
-        "mask_sliding": ms,
-        "position_ids": pos,
-        "new_kv_cache_pos": npos,
-        "embeddings": emb,
-        "output_pos": opos,
-        "per_layer_token_identity": ple,
-        "embeddings_scale": emb_scale,
-        "per_layer_token_identity_scale": ple_scale,
-        "sliding_kv_pos": skp,
-    }
     if runner_pf is None:
-        raise RuntimeError("runner_pf 尚未初始化，请先加载 prefill OM runner")
-    inputs = []
-    for i, name in enumerate(runner_pf.in_names):
-        if name in by_name:
-            inputs.append(by_name[name])
-        elif name.startswith("past_key_values"):
-            parts = name.split("_")
-            L = int(parts[-2])
-            K = int(parts[-1])
-            inputs.append(kv[L * 2 + K])
-    return inputs
+        raise RuntimeError("prefill OM has not been loaded")
+    return build_inputs(runner_pf, chunk_ids, start_pos, chunk_real_len, kv_prev)
 
 
 def build_decode(next_token, cached_len, kv_prev):
-    """用 wrapper mask helpers (seq=1, new_kv_cache_pos=[cached_len]) + 覆盖。"""
     if runner_dc is None:
-        raise RuntimeError("runner_dc 尚未初始化，请先加载 decode OM runner")
-    new_pos = torch.tensor([cached_len], dtype=torch.int32)
-    mf = build_mask_full(1, KV_MAX, cached_len)
-    ms = build_mask_sliding(1, KV_MAX, cached_len, wrapper._sliding_window)
-    R_sliding = (
-        wrapper._sliding_window + PREFILL_SEQ
-    )  # decode 也用 w+prefill_seq (固定 R)
-    skp = (new_pos % R_sliding).to(torch.int32)  # ring 槽位
-    pos = torch.tensor([[cached_len]], dtype=torch.int32)
-    opos = torch.tensor([0], dtype=torch.int32)
-    emb = real_emb(next_token)  # [1,1,HID]
-    ple = real_ple(next_token)  # [1,1,N_LAY,PLE_H]
-    emb_scale = torch.full((1, 1), EMB_SCALE, dtype=DT)
-    ple_scale = torch.full((1, 1), PLE_SCALE, dtype=DT)
-    by_name = {
-        "mask_full": mf,
-        "mask_sliding": ms,
-        "position_ids": pos,
-        "new_kv_cache_pos": new_pos,
-        "embeddings": emb,
-        "output_pos": opos,
-        "per_layer_token_identity": ple,
-        "embeddings_scale": emb_scale,
-        "per_layer_token_identity_scale": ple_scale,
-        "sliding_kv_pos": skp,
-    }
-    inputs = []
-    kv_idx = 0
-    for name in runner_dc.in_names:
-        if name in by_name:
-            inputs.append(by_name[name])
-        elif name.startswith("past_key_values"):
-            inputs.append(kv_prev[kv_idx])
-            kv_idx += 1
-    return inputs
+        raise RuntimeError("decode OM has not been loaded")
+    return build_inputs(runner_dc, next_token, cached_len, 1, kv_prev)
 
 
 def main():
@@ -366,7 +362,9 @@ def main():
 
     print(f"\n[3/3] decode loop ({MAX_NEW} steps)")
     cached_len = real_len
-    for step in range(MAX_NEW):
+    for step in range(1, MAX_NEW):
+        if next_tok in EOS_IDS:
+            break
         nt = torch.tensor([[next_tok]], dtype=torch.int64)
         dc_inputs = build_decode(nt, cached_len, kv_prev)
         dc_outs = runner_dc.run(dc_inputs)
@@ -377,14 +375,23 @@ def main():
         tokens.append(next_tok)
         text = tok.decode(tokens, skip_special_tokens=True)
         print(
-            f"  step {step + 1}: tok={next_tok} ({tok.decode([next_tok])!r})  | text: {text!r}"
+            f"  step {step}: tok={next_tok} ({tok.decode([next_tok])!r})  | text: {text!r}"
         )
-        if next_tok in (tok.eos_token_id, 1):
-            print("  (EOS)")
+        if next_tok in EOS_IDS:
+            print(f"  (EOS: tok {next_tok})")
             break
 
     full = tok.decode(tokens, skip_special_tokens=True)
-    print(f"\n{'=' * 60}\nPrompt: {prompt!r}\nGenerated: {full!r}\n{'=' * 60}")
+    stopped = tokens[-1] in EOS_IDS
+    print(
+        f"\n{'=' * 60}\nPrompt: {prompt!r}\nGenerated: {full!r}\n"
+        f"tokens={len(tokens)} stopped_on_eos={stopped} "
+        f"(eos set={sorted(EOS_IDS)})\n{'=' * 60}"
+    )
+    runner_pf.destroy()
+    runner_dc.destroy()
+    acl.rt.reset_device(DEV)
+    acl.finalize()
 
 
 if __name__ == "__main__":

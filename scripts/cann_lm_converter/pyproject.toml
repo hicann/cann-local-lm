@@ -54,5 +54,5 @@ packages = [
 "dopt_lm" = "../../cann_local_lm/quant/dopt_lm"
 
 [tool.setuptools.package-data]
-"cann_local_lm.quant" = ["*.yaml", "*.json"]
+"cann_local_lm.quant" = ["*.yaml", "*.json", "calibrate_sets/*.jsonl"]
 "cann_local_lm.converter.export" = ["*.json"]

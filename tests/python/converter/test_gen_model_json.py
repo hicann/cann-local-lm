@@ -420,3 +420,32 @@ def test_gen_model_json_sliding_window_override(tmp_path):
 def test_gen_model_json_missing_config_file_raises(tmp_path):
     with pytest.raises(FileNotFoundError):
         gen_model_json(str(tmp_path / "nonexistent.json"))
+
+
+def test_flat_gemma_config_and_exported_layers(tmp_path):
+    flat = _make_hf_config()["text_config"] | {"model_type": "gemma4_text"}
+    cfg = gen_model_json(_write_config(tmp_path, flat), num_layers=2)["model_config"]
+    assert cfg["num_hidden_layers"] == 2
+    assert cfg["layer_types"] == flat["layer_types"][:2]
+    assert cfg["prefill_len"] == [64]
+
+
+def test_qwen_without_bos_uses_text_head_dim_and_matching_eos(tmp_path):
+    hf = _make_hf_config(model_type="qwen3_5")
+    text = hf["text_config"]
+    del text["bos_token_id"], text["global_head_dim"]
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps(
+            {
+                "added_tokens_decoder": {
+                    str(text["eos_token_id"]): {"content": "<|endoftext|>"}
+                },
+            }
+        )
+    )
+    cfg = gen_model_json(_write_config(tmp_path, hf))
+    assert cfg["model_config"]["num_attention_head_dims"] == text["head_dim"]
+    assert cfg["tokenizer_config"]["bos_token_id"] == -1
+    assert cfg["tokenizer_config"]["add_bos"] is False
+    assert cfg["tokenizer_config"]["eos_token"] == "<|endoftext|>"
+    assert cfg["tokenizer_config"]["special_tokens"] == {}

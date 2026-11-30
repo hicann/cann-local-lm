@@ -48,6 +48,9 @@ _ALIASES: dict[str, str] = {
     "gemma-4": "gemma4",
     "qwen3.5": "qwen3_5",
     "qwen3_5": "qwen3_5",
+    # dopt can save the inner text configuration as a standalone checkpoint.
+    "gemma4_text": "gemma4",
+    "qwen3_5_text": "qwen3_5",
 }
 
 

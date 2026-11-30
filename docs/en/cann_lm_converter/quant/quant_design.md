@@ -100,7 +100,7 @@ cann_local_lm/quant/                  # Lightweight tool GPTQ toolchain + calibr
 cann_local_lm/converter/swap.py                 # Orchestration module (converter root, peer of loader/saver; load→swap→save middle step)
                                            # Absolute import from quant_swap/: lightweight tool artifact loading + Linear→QuantLinear swap + layer strategy parsing
 
-cann_local_lm/quant_entry.py          # Quantization entry facade (converter root): re-export run_auto_quant + swap_from_dopt
+cann_local_lm/converter/quant_entry.py          # Quantization entry facade (converter root): re-export run_auto_quant + swap_from_dopt
                                            # cann_lm_converter single quantization import point (lazy, no-quant doesn't trigger swap side effects)
 
 cann_local_lm/converter/export/quant_swap/      # Quantization materialization internal (materialize + QuantLinear, called by swap.py)
@@ -128,16 +128,16 @@ cann_local_lm/converter/export/quant_swap/__init__.py (materialization internal,
 
 cann_local_lm/quant/auto_quant.py   ← scenario 2 impl (run_auto_quant), subprocess calls dopt_wrapper.py (independent process, doesn't import swap)
 cann_local_lm/converter/swap.py               ← scenario 1/2 impl (swap_from_dopt), absolute import quant_swap/
-cann_local_lm/quant_entry.py        ← facade, re-export run_auto_quant + swap_from_dopt
+cann_local_lm/converter/quant_entry.py        ← facade, re-export run_auto_quant + swap_from_dopt
                                       ↑
                                       │ external consumer (sole quantization entry)
                   cann_lm_converter.py:
-                      from cann_local_lm.quant_entry import run_auto_quant, swap_from_dopt
+                      from cann_local_lm.converter.quant_entry import run_auto_quant, swap_from_dopt
                       (lazy import inside convert() quantization conditional block; no-quant doesn't import facade → doesn't trigger swap's npu op registration side effects)
 ```
 
 - **No circular deps**: `materialize ← swap → quant_linear` DAG; `materialize` and `quant_linear` don't depend on each other; `auto_quant.py` and `swap.py` are decoupled (subprocess doesn't import swap).
-- **cann_lm_converter accesses the quantization entry via the single `cann_local_lm.quant_entry` facade** (`run_auto_quant` impl in `quant/auto_quant.py` + `swap_from_dopt` impl in `swap.py`, facade re-exports both). `quant_swap/__init__.py` re-exports 6 materialization symbols (`materialize_*` / `transdata_scale` / `restore_scale` / `pack_int4` / `QuantLinear`). `swap_from_dopt` (main path, shared by scenario 1/2, one load sd does both Linear swap + Embedding extraction) + `run_auto_quant` (scenario 2 spawns subprocess). The rest are exposed for testing/offline/future direct calls:
+- **cann_lm_converter accesses the quantization entry via the single `cann_local_lm.converter.quant_entry` facade** (`run_auto_quant` impl in `quant/auto_quant.py` + `swap_from_dopt` impl in `swap.py`, facade re-exports both). `quant_swap/__init__.py` re-exports 6 materialization symbols (`materialize_*` / `transdata_scale` / `restore_scale` / `pack_int4` / `QuantLinear`). `swap_from_dopt` (main path, shared by scenario 1/2, one load sd does both Linear swap + Embedding extraction) + `run_auto_quant` (scenario 2 spawns subprocess). The rest are exposed for testing/offline/future direct calls:
   - `swap_embeddings_from_dopt` (embedding int8+scale extraction, called internally by `swap_from_dopt`; located in `cann_local_lm.converter.swap`)
   - `load_dopt_state_dict` (lightweight tool artifact loading, called internally by `swap_from_dopt`; located in `cann_local_lm.converter.swap`)
   - `materialize_int4_per_group_symmetric` / `materialize_int8_per_channel_symmetric` / `QuantLinear` (located in `cann_local_lm.converter.export.quant_swap`, used via `swap.py` absolute import)

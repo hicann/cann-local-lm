@@ -15,7 +15,6 @@ CANN-LM 推理引擎的 Python 绑定 —— 基于 ctypes 的 **C ABI 透传层
 
 ```
 cann_local_lm/engine/python/
-├── pyproject.toml          # 包定义 (cann-local-lm 0.1.0, 零依赖, 3 个 console-script)
 └── cann_local_lm/
     ├── __init__.py          # 公共 API 导出
     ├── engine.py            # Engine/Context/Request/Result 包装类 + marshaling helpers
@@ -29,17 +28,20 @@ cann_local_lm/engine/python/
     └── _token_count.py      # 轻量 token 计数器 (chat 预算守卫, 纯 stdlib)
 ```
 
+打包定义位于仓库根目录的 `scripts/cann_lm_engine/pyproject.toml`，Python 源码目录仍为上述 `cann_local_lm/`。
+
 ## 安装
 
 ### 1. 安装 Python 包
 
 ```bash
-cd cann_local_lm/engine/python
-pip install .            # 普通安装
-pip install -e .[dev]    # 开发模式（含 pytest>=7）
+# 在仓库根目录执行，打包工程位于 scripts/cann_lm_engine
+python -m pip install ./scripts/cann_lm_engine
+python -m pip install -e ./scripts/cann_lm_engine
 ```
 
-> 零运行时依赖，无需 torch / numpy / transformers 等任何三方库。
+> 该打包工程未声明 `dev` extras，开发调试需单独安装测试依赖：`python -m pip install "pytest>=7"`。
+> 运行时零依赖，无需 torch / numpy / transformers 等任何三方库。
 
 ### 2. 准备引擎动态库 `libcann_lm_engine.so`
 
@@ -316,8 +318,9 @@ except CannLmStatusError as e:
 ## 开发
 
 ```bash
-# 安装开发依赖
-pip install -e .[dev]
+# 安装开发依赖（在仓库根目录执行）
+python -m pip install -e ./scripts/cann_lm_engine
+python -m pip install "pytest>=7"
 
 # 运行测试
 pytest

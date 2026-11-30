@@ -143,7 +143,9 @@ def gen_model_json(
 
     model_config = {
         "hidden_size": cfg["hidden_size"],
-        "max_io_tokens": max_io_tokens or _FIXED_MAX_IO_TOKENS,
+        "max_io_tokens": max_io_tokens
+        if max_io_tokens is not None
+        else _FIXED_MAX_IO_TOKENS,
         "model_type": cfg["model_type"],
         "num_hidden_layers": num_layers
         if num_layers is not None
@@ -159,7 +161,9 @@ def gen_model_json(
         "num_attention_head_dims": cfg["num_attention_head_dims"],
         "batch_num": batch_num,
         "kv_cache_type": kv_cache_type or _FIXED_KV_CACHE_TYPE,
-        "sliding_window": sliding_window or cfg["sliding_window"],
+        "sliding_window": sliding_window
+        if sliding_window is not None
+        else cfg["sliding_window"],
         "sliding_window_head_dim": cfg["sliding_window_head_dim"],
         "layer_types": cfg["layer_types"][:num_layers],
     }

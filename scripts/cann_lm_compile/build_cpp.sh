@@ -69,7 +69,14 @@ while [[ $# -gt 0 ]]; do
         --no-backend)      BUILD_BACKEND_VAL="OFF"; shift;;
         --mirror-third-party=*) MIRROR_THIRD_PARTY_VAL="ON"; CANN_3RD_LIB_PATH="${1#*=}"; shift;;
         --mirror-third-party)   MIRROR_THIRD_PARTY_VAL="ON"; shift;;
-        --target)     TARGET="$2"; shift 2;;
+        --target)
+            if [[ $# -lt 2 || -z "$2" || "$2" == -* ]]; then
+                echo "Error: --target requires a non-empty target name" >&2
+                exit 1
+            fi
+            TARGET="$2"
+            shift 2
+            ;;
         -h|--help)    grep -E '^# ' "$0" | sed 's/^# //'; exit 0;;
         *) echo "unknown arg: $1 (see --help)" >&2; exit 1;;
     esac

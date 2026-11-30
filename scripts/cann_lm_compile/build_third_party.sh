@@ -41,12 +41,91 @@ usage() {
     echo "  - makeself      ${MAKESELF_VERSION}"
 }
 
+# Validate positive integer option value (1..2147483647)
+validate_positive_int() {
+  local opt="$1"
+  local val="$2"
+  case "${val}" in
+    '' | *[!0-9]*)
+      echo "Error: Invalid value '${val}' for option ${opt} (expected a positive integer)" >&2
+      usage
+      exit 1
+      ;;
+  esac
+  local stripped="${val}"
+  while [ "${#stripped}" -gt 1 ] && [ "${stripped#0}" != "${stripped}" ]; do
+    stripped="${stripped#0}"
+  done
+  local overflow=0
+  if [ "${#stripped}" -gt 10 ]; then
+    overflow=1
+  elif [ "${#stripped}" -eq 10 ]; then
+    local head="${stripped%?}"
+    local tail="${stripped#${head}}"
+    if [ "${head}" -gt 214748364 ] || { [ "${head}" -eq 214748364 ] && [ "${tail}" -gt 7 ]; }; then
+      overflow=1
+    fi
+  fi
+  if [ "${stripped}" = "0" ] || [ "${overflow}" -ne 0 ]; then
+    echo "Error: Invalid value '${val}' for option ${opt} (expected integer in 1..2147483647)" >&2
+    usage
+    exit 1
+  fi
+  PARSED_POSITIVE_INT="${stripped}"
+}
+
+# Validate non-empty path option and resolve cleanly
+resolve_option_path() {
+  local opt="$1"
+  local raw="$2"
+  local allow_missing="${3:-true}"
+  local reject_spaces="${4:-false}"
+  if [ -z "${raw}" ]; then
+    echo "Error: Option ${opt} requires a non-empty path" >&2
+    usage
+    exit 1
+  fi
+  local resolved=""
+  if [ "${allow_missing}" = "true" ]; then
+    if realpath -m -- / >/dev/null 2>&1; then
+      resolved="$(realpath -m -- "${raw}")" || { echo "Error: Failed to resolve path '${raw}' for ${opt}" >&2; exit 1; }
+    else
+      resolved="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${raw}")" || { echo "Error: Failed to resolve path '${raw}' for ${opt}" >&2; exit 1; }
+    fi
+  else
+    resolved="$(realpath -- "${raw}" 2>/dev/null)" || { echo "Error: Path '${raw}' for ${opt} cannot be resolved" >&2; exit 1; }
+  fi
+  if [ "${reject_spaces}" = "true" ]; then
+    case "${resolved}" in
+      *[[:space:]]*)
+        echo "Error: Invalid ${opt} '${resolved}': spaces are not supported." >&2
+        exit 1
+        ;;
+    esac
+  fi
+  printf '%s\n' "${resolved}"
+}
+
 parse_args() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            --third_party_path=*) THIRD_PARTY_PATH="$(realpath "${1#*=}")"; shift;;
-            --build_type=*)        BUILD_TYPE="${1#*=}"; shift;;
-            --jobs=*)             PARALLEL_JOBS="${1#*=}"; shift;;
+            --third_party_path=*)
+                THIRD_PARTY_PATH="$(resolve_option_path "--third_party_path" "${1#*=}" "true" "false")"
+                shift
+                ;;
+            --build_type=*)
+                case "${1#*=}" in
+                    Release|Debug) ;;
+                    *) echo "Error: Invalid --build_type '${1#*=}' (expected Release or Debug)" >&2; usage; exit 1;;
+                esac
+                BUILD_TYPE="${1#*=}"
+                shift
+                ;;
+            --jobs=*)
+                validate_positive_int "--jobs" "${1#*=}"
+                PARALLEL_JOBS="${PARSED_POSITIVE_INT}"
+                shift
+                ;;
             --help)               usage; exit 0;;
             *) echo "Unknown option: $1" >&2; usage; exit 1;;
         esac

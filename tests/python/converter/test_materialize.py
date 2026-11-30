@@ -169,6 +169,14 @@ def test_materialize_int4_errors(bad_in, bad_scale, g, msg):
 # ── materialize_int8_per_channel_symmetric ──
 
 
+def test_int8_unsigned_mode_is_rejected():
+    weight = torch.tensor([[128.0, 255.0]])
+    scale = torch.ones(1)
+
+    with pytest.raises(ValueError, match="signed"):
+        materialize_int8_per_channel_symmetric(weight, scale, signed=False)
+
+
 def test_materialize_int8_shape_and_range():
     vocab, hidden = 6, 4
     w = torch.randn(vocab, hidden, dtype=torch.float32) * 0.1

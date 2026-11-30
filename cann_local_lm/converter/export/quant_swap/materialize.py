@@ -191,19 +191,21 @@ def materialize_int8_per_channel_symmetric(
         weight: ``[vocab, hidden]`` (fp, dopt fakequant = q*scale stored as float).
         scale: ``[vocab]`` (fp32, per-vocab-row scale from dopt
             ``quant_op.weight_quantizer.s``). dopt offset=0 (sym).
-        signed: True -> signed ``[-128, 127]`` (dequant = q*scale, no zero-point).
+        signed: Must be True; unsigned int8 storage is not supported.
 
     Returns:
         (weight_q: int8 ``[vocab, hidden]``, scale: fp32 ``[vocab]``).
         dopt weight is fakequant = q*scale, so round(w/scale[:,None]) = q exactly
         (maxdiff=0 reconstruction); clamp guards against fp drift.
     """
+    if not signed:
+        raise ValueError("signed=False is not supported for int8 embedding weights")
     w = weight.detach().float()
     vocab, hidden = w.shape
     if scale.shape != (vocab,):
         raise ValueError(f"scale shape {tuple(scale.shape)} != ({vocab},)")
     # signed int8 range [-128, 127]; dopt embed uses offset=0 sym, q can hit -128
-    qmin, qmax = (-128, 127) if signed else (0, 255)
+    qmin, qmax = -128, 127
     s = scale.float().unsqueeze(1)  # [vocab, 1] broadcast over hidden
     q = torch.round(w / s)
     q = q.clamp(qmin, qmax)

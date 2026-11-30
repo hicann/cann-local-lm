@@ -102,46 +102,48 @@ def pack_weights(
     # Open first file for writing
     bin_path = None
 
-    for name in names:
-        tensor = state_dict[name]
-        raw = tensor.detach().cpu().contiguous()
-        if raw.dtype == torch.bfloat16:
-            raw = raw.view(torch.int16)
-        data = raw.numpy().tobytes()
-        del raw  # Free tensor reference
+    try:
+        for name in names:
+            tensor = state_dict[name]
+            raw = tensor.detach().cpu().contiguous()
+            if raw.dtype == torch.bfloat16:
+                raw = raw.view(torch.int16)
+            data = raw.numpy().tobytes()
+            del raw  # Free tensor reference
 
-        # If adding this tensor would exceed the limit, start a new file
-        if current_offset > 0 and current_offset + len(data) > max_file_size:
-            if bin_path is not None:
-                bin_path.close()
-            current_file_idx += 1
-            current_file_name = f"weights_{current_file_idx}.bin"
-            current_offset = 0
+            # If adding this tensor would exceed the limit, start a new file
+            if current_offset > 0 and current_offset + len(data) > max_file_size:
+                if bin_path is not None:
+                    bin_path.close()
+                    bin_path = None
+                current_file_idx += 1
+                current_file_name = f"weights_{current_file_idx}.bin"
+                current_offset = 0
 
-        # Open file if not yet open
-        if current_offset == 0:
-            import os
+            # Open file if not yet open
+            if current_offset == 0:
+                import os
 
-            bin_path = open(os.path.join(".", current_file_name), "wb")
-            index[current_file_name] = []
+                bin_path = open(os.path.join(".", current_file_name), "wb")
+                index[current_file_name] = []
 
-        index[current_file_name].append(
-            {
-                "name": name,
-                "offset": current_offset,
-                "size": len(data),
-                "_is_weight": is_weight_of[name],
-            }
-        )
+            index[current_file_name].append(
+                {
+                    "name": name,
+                    "offset": current_offset,
+                    "size": len(data),
+                    "_is_weight": is_weight_of[name],
+                }
+            )
 
-        bin_path.write(data)
-        current_offset += len(data)
-        total_written += len(data)
-        del data  # Free bytes immediately
+            bin_path.write(data)
+            current_offset += len(data)
+            total_written += len(data)
+            del data  # Free bytes immediately
 
-    # Close last file
-    if bin_path is not None:
-        bin_path.close()
+    finally:
+        if bin_path is not None:
+            bin_path.close()
 
     num_files = current_file_idx + 1
     print(
@@ -345,46 +347,52 @@ def _pack_weights_pd_dedup(
         all_names.extend(n for n in sd)
     is_quantized, rules = _load_weight_trans_rules(all_names)
 
-    for graph_name, contents in (
-        ("prefill", prefill_contents),
-        ("decode", decode_contents),
-    ):
-        state_dict, is_weight_of = _extract_state_dict(contents)
-        names = [n for n in state_dict if n in is_weight_of]
-        for name in names:
-            tensor = state_dict[name]
-            raw = tensor.detach().cpu().contiguous()
-            data, entry_format = _transform_weight_tensor(
-                raw, name, is_quantized=is_quantized, rules=rules
-            )
-            del raw
-            h = _blob_hash(data)
-            graphs[graph_name][name] = h
-            if h not in seen:
-                if current_offset > 0 and current_offset + len(data) > max_file_size:
-                    if bin_path is not None:
-                        bin_path.close()
-                    current_file_idx += 1
-                    current_file_name = f"weights_{current_file_idx}.bin"
-                    current_offset = 0
-                if current_offset == 0:
-                    bin_path = open(
-                        os.path.join(str(output_dir), current_file_name), "wb"
-                    )
-                bin_path.write(data)
-                blobs[h] = {
-                    "bin": current_file_name,
-                    "offset": current_offset,
-                    "size": len(data),
-                    "format": entry_format,
-                    "_is_weight": is_weight_of[name],
-                }
-                current_offset += len(data)
-                seen.add(h)
-            del data
+    try:
+        for graph_name, contents in (
+            ("prefill", prefill_contents),
+            ("decode", decode_contents),
+        ):
+            state_dict, is_weight_of = _extract_state_dict(contents)
+            names = [n for n in state_dict if n in is_weight_of]
+            for name in names:
+                tensor = state_dict[name]
+                raw = tensor.detach().cpu().contiguous()
+                data, entry_format = _transform_weight_tensor(
+                    raw, name, is_quantized=is_quantized, rules=rules
+                )
+                del raw
+                h = _blob_hash(data)
+                graphs[graph_name][name] = h
+                if h not in seen:
+                    if (
+                        current_offset > 0
+                        and current_offset + len(data) > max_file_size
+                    ):
+                        if bin_path is not None:
+                            bin_path.close()
+                            bin_path = None
+                        current_file_idx += 1
+                        current_file_name = f"weights_{current_file_idx}.bin"
+                        current_offset = 0
+                    if current_offset == 0:
+                        bin_path = open(
+                            os.path.join(str(output_dir), current_file_name), "wb"
+                        )
+                    bin_path.write(data)
+                    blobs[h] = {
+                        "bin": current_file_name,
+                        "offset": current_offset,
+                        "size": len(data),
+                        "format": entry_format,
+                        "_is_weight": is_weight_of[name],
+                    }
+                    current_offset += len(data)
+                    seen.add(h)
+                del data
 
-    if bin_path is not None:
-        bin_path.close()
+    finally:
+        if bin_path is not None:
+            bin_path.close()
 
     n_prefill = len(graphs["prefill"])
     n_decode = len(graphs["decode"])
@@ -419,38 +427,43 @@ def _pack_weights_v2(
     state_dict, is_weight_of = _extract_state_dict(contents)
     names = [n for n in state_dict if n in is_weight_of]
     is_quantized, rules = _load_weight_trans_rules(names)
-    for name in names:
-        tensor = state_dict[name]
-        raw = tensor.detach().cpu().contiguous()
-        data, entry_format = _transform_weight_tensor(
-            raw, name, is_quantized=is_quantized, rules=rules
-        )
-        del raw
-        h = _blob_hash(data)
-        graphs[graph_name][name] = h
-        if h not in seen:
-            if current_offset > 0 and current_offset + len(data) > max_file_size:
-                if bin_path is not None:
-                    bin_path.close()
-                current_file_idx += 1
-                current_file_name = f"weights_{current_file_idx}.bin"
-                current_offset = 0
-            if current_offset == 0:
-                bin_path = open(os.path.join(str(output_dir), current_file_name), "wb")
-            bin_path.write(data)
-            blobs[h] = {
-                "bin": current_file_name,
-                "offset": current_offset,
-                "size": len(data),
-                "format": entry_format,
-                "_is_weight": is_weight_of[name],
-            }
-            current_offset += len(data)
-            seen.add(h)
-        del data
+    try:
+        for name in names:
+            tensor = state_dict[name]
+            raw = tensor.detach().cpu().contiguous()
+            data, entry_format = _transform_weight_tensor(
+                raw, name, is_quantized=is_quantized, rules=rules
+            )
+            del raw
+            h = _blob_hash(data)
+            graphs[graph_name][name] = h
+            if h not in seen:
+                if current_offset > 0 and current_offset + len(data) > max_file_size:
+                    if bin_path is not None:
+                        bin_path.close()
+                        bin_path = None
+                    current_file_idx += 1
+                    current_file_name = f"weights_{current_file_idx}.bin"
+                    current_offset = 0
+                if current_offset == 0:
+                    bin_path = open(
+                        os.path.join(str(output_dir), current_file_name), "wb"
+                    )
+                bin_path.write(data)
+                blobs[h] = {
+                    "bin": current_file_name,
+                    "offset": current_offset,
+                    "size": len(data),
+                    "format": entry_format,
+                    "_is_weight": is_weight_of[name],
+                }
+                current_offset += len(data)
+                seen.add(h)
+            del data
 
-    if bin_path is not None:
-        bin_path.close()
+    finally:
+        if bin_path is not None:
+            bin_path.close()
 
     print(
         f"v2 packed: {len(blobs)} unique blobs, {len(graphs[graph_name])} tensors (graph={graph_name})"
@@ -720,42 +733,45 @@ def _pack_weights_to_dir(
     total_written = 0
     bin_fp = None
 
-    for name in names:
-        tensor = state_dict[name]
-        raw = tensor.detach().cpu().contiguous()
-        data, entry_format = _transform_weight_tensor(
-            raw, name, is_quantized=is_quantized, rules=rules
-        )
-        del raw
+    try:
+        for name in names:
+            tensor = state_dict[name]
+            raw = tensor.detach().cpu().contiguous()
+            data, entry_format = _transform_weight_tensor(
+                raw, name, is_quantized=is_quantized, rules=rules
+            )
+            del raw
 
-        if current_offset > 0 and current_offset + len(data) > max_file_size:
-            if bin_fp is not None:
-                bin_fp.close()
-            current_file_idx += 1
-            current_file_name = f"weights_{current_file_idx}.bin"
-            current_offset = 0
+            if current_offset > 0 and current_offset + len(data) > max_file_size:
+                if bin_fp is not None:
+                    bin_fp.close()
+                    bin_fp = None
+                current_file_idx += 1
+                current_file_name = f"weights_{current_file_idx}.bin"
+                current_offset = 0
 
-        if current_offset == 0:
-            bin_fp = open(output_dir / current_file_name, "wb")
-            index[current_file_name] = []
+            if current_offset == 0:
+                bin_fp = open(output_dir / current_file_name, "wb")
+                index[current_file_name] = []
 
-        index[current_file_name].append(
-            {
-                "name": name,
-                "offset": current_offset,
-                "size": len(data),
-                "format": entry_format,
-                "_is_weight": is_weight_of[name],
-            }
-        )
+            index[current_file_name].append(
+                {
+                    "name": name,
+                    "offset": current_offset,
+                    "size": len(data),
+                    "format": entry_format,
+                    "_is_weight": is_weight_of[name],
+                }
+            )
 
-        bin_fp.write(data)
-        current_offset += len(data)
-        total_written += len(data)
-        del data
+            bin_fp.write(data)
+            current_offset += len(data)
+            total_written += len(data)
+            del data
 
-    if bin_fp is not None:
-        bin_fp.close()
+    finally:
+        if bin_fp is not None:
+            bin_fp.close()
 
     print(
         f"Packed {len(index)} tensors into {current_file_idx + 1} file(s) "
@@ -787,43 +803,46 @@ def _pack_host_side_weights_to_dir(
     total_written = 0
     bin_fp = None
 
-    for name, tensor in host_side_weights:
-        shape = list(tensor.shape)
-        dtype = tensor.dtype
-        raw = tensor.detach().cpu().contiguous()
-        if raw.dtype == torch.bfloat16:
-            raw = raw.view(torch.int16)
-        data = raw.numpy().tobytes()
-        del raw
+    try:
+        for name, tensor in host_side_weights:
+            shape = list(tensor.shape)
+            dtype = tensor.dtype
+            raw = tensor.detach().cpu().contiguous()
+            if raw.dtype == torch.bfloat16:
+                raw = raw.view(torch.int16)
+            data = raw.numpy().tobytes()
+            del raw
 
-        if current_offset > 0 and current_offset + len(data) > max_file_size:
-            if bin_fp is not None:
-                bin_fp.close()
-            current_file_idx += 1
-            current_file_name = f"host_weights_{current_file_idx}.bin"
-            current_offset = 0
+            if current_offset > 0 and current_offset + len(data) > max_file_size:
+                if bin_fp is not None:
+                    bin_fp.close()
+                    bin_fp = None
+                current_file_idx += 1
+                current_file_name = f"host_weights_{current_file_idx}.bin"
+                current_offset = 0
 
-        if current_offset == 0:
-            bin_fp = open(output_dir / current_file_name, "wb")
-            index[current_file_name] = []
+            if current_offset == 0:
+                bin_fp = open(output_dir / current_file_name, "wb")
+                index[current_file_name] = []
 
-        index[current_file_name].append(
-            {
-                "name": name,
-                "offset": current_offset,
-                "size": len(data),
-                "dtype": str(dtype).split(".")[-1],
-                "shape": shape,
-            }
-        )
+            index[current_file_name].append(
+                {
+                    "name": name,
+                    "offset": current_offset,
+                    "size": len(data),
+                    "dtype": str(dtype).split(".")[-1],
+                    "shape": shape,
+                }
+            )
 
-        bin_fp.write(data)
-        current_offset += len(data)
-        total_written += len(data)
-        del data
+            bin_fp.write(data)
+            current_offset += len(data)
+            total_written += len(data)
+            del data
 
-    if bin_fp is not None:
-        bin_fp.close()
+    finally:
+        if bin_fp is not None:
+            bin_fp.close()
 
     print(
         f"Packed {len(host_side_weights)} host-side weight(s) into "

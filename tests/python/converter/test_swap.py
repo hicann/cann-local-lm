@@ -243,6 +243,24 @@ def test_load_dopt_state_dict_dir_resolves_model_safetensors(tmp_path):
     assert loaded["a.weight"].shape == (2, 2)
 
 
+def test_load_dopt_state_dict_dir_falls_back_to_unique_pth(tmp_path):
+    state = {"selected.weight": torch.tensor([1.0])}
+    torch.save(state, tmp_path / "weights.pth")
+
+    loaded = load_dopt_state_dict(tmp_path)
+
+    assert set(loaded) == set(state)
+    assert torch.equal(loaded["selected.weight"], state["selected.weight"])
+
+
+def test_load_dopt_state_dict_dir_rejects_multiple_pth_files(tmp_path):
+    torch.save({"a.weight": torch.tensor([1.0])}, tmp_path / "a.pth")
+    torch.save({"b.weight": torch.tensor([2.0])}, tmp_path / "b.pth")
+
+    with pytest.raises(ValueError, match=r"Multiple \.pth files.*a\.pth, b\.pth"):
+        load_dopt_state_dict(tmp_path)
+
+
 def test_load_dopt_state_dict_dir_missing_safetensors_raises(tmp_path):
     with pytest.raises(FileNotFoundError, match="No model.safetensors"):
         load_dopt_state_dict(tmp_path)

@@ -84,9 +84,15 @@ def load_dopt_state_dict(dopt_path: str | Path) -> dict:
         if not st.exists():
             st = p / "trained_quant_weight.pth"
         if not st.exists():
-            # try any .pth file in the directory
-            pth_files = list(p.glob("*.pth"))
-            st = pth_files[0] if pth_files else st
+            pth_files = sorted(p.glob("*.pth"))
+            if len(pth_files) > 1:
+                names = ", ".join(path.name for path in pth_files)
+                raise ValueError(
+                    f"Multiple .pth files found under {p}: {names}. "
+                    "Pass the desired checkpoint file explicitly."
+                )
+            if pth_files:
+                st = pth_files[0]
         if not st.exists():
             raise FileNotFoundError(f"No model.safetensors or .pth under {p}")
         p = st

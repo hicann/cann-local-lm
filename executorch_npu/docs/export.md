@@ -38,7 +38,7 @@ ExportedProgram 或 model.pt2
 
 | 依赖 | 要求 |
 |---|---|
-| PyTorch | 官方CPU wheel 2.11.0–2.13.0 |
+| PyTorch | 官方CPU wheel `>=2.9.0,<2.14.0`；2.11.0为默认开发profile |
 
 ExecuTorch-NPU不自动安装Torch。所有支持版本都必须先从PyTorch官方CPU index
 安装带 `+cpu` 标识的wheel。版本组合见 [支持版本](supported_versions.md)。
@@ -122,9 +122,12 @@ python -m pip install /path/to/torch_delegate-<version>-py3-none-linux_<arch>.wh
 
 ### 无NPU设备导出（Lite导出）
 
-阶段A和阶段B都**不需要NPU设备在位**。目标芯片只通过 `ACL_SOC_NAME` 传入，
+阶段A和阶段B都**不需要NPU设备在位**。目标芯片由库API的 `acl_soc_name` 参数传入，
 设备仅在运行阶段必需。这也是设计约束第11条的要求，见
-[设计文档](design/executorch_npu_design.md)。
+[设计文档](design/executorch_npu_design.md)。仓库示例脚本额外支持
+`ACL_SOC_NAME` / `--acl-soc-name` 作为该参数的便捷默认值，下面的命令即属此情形；
+直接调用库API时必须显式传 `acl_soc_name`，见
+[阶段B：从PT2生成PTE/PTD](#阶段b从pt2生成pteptd)。
 
 ```bash
 # 阶段 A：DEVICE=cpu
@@ -314,6 +317,54 @@ torch.export.save(exported, Path("model.pt2"))
 
 - `examples/qwen3_5/export/pt2.py`
 - `examples/gemma4/export/pt2.py`
+
+## 动态shape导出
+
+ExecuTorch-NPU支持**编译期有界动态shape**：普通输入可以带动态维度，但每个动态
+维度的上下界必须在阶段A声明，并由阶段B写入manifest的 `shape_range`。运行时只能
+执行已编译范围内的shape，不会重新编译或扩展容量，见设计约束第7条
+（[设计文档](design/executorch_npu_design.md)）。
+
+阶段A用 `torch.export.Dim` 声明范围，再用 `dynamic_shapes` 绑定到具体参数：
+
+```python
+import torch
+
+seq_len = torch.export.Dim("sequence_length", min=2, max=5120)
+exported = torch.export.export(
+    model.eval(),
+    (input_ids, cache_position),
+    dynamic_shapes={
+        "input_ids": {1: seq_len},
+        "cache_position": {0: seq_len},
+    },
+)
+```
+
+阶段B不需要额外参数：`AscendPartitioner` 直接从 `ExportedProgram` 的range
+constraint读取上下界。
+
+使用约束：
+
+| 约束 | 说明 |
+|---|---|
+| 必须声明有限上下界 | `Dim("n")` 或只给 `min` 会以无穷上界通过 `torch.export`，但CANN需要有限区间来规划内存并构造 `input_shape`，阶段B报 `has no finite upper bound` |
+| 序列长度下界取2 | 序列长度维度声明 `min=1` 时阶段A和阶段B都可能成功，失败被推迟到运行期；有效下界是2。Qwen3.5 prefill的下界是4，由Linear Attention卷积核的最小有效序列长度决定 |
+| state不能动态 | `semantic_role` 为 `state_current` / `state_next` 的张量必须固定shape，否则报 `dynamic state tensors are not supported` |
+| 上界决定内存和耗时 | KV cache等状态容量随上界线性增长；动态shape编译比静态shape慢，整网首次导出可能需要30–60分钟 |
+
+仓库示例用 `--max-seq-len`（动态上界，同时决定状态容量）和 `--trace-seq-len`
+（捕获图用的样例长度）控制该范围，`--dynamic-prefill` / `--no-dynamic-prefill`
+切换prefill是否动态：
+
+```bash
+python -m examples.gemma4.export.pt2 --model-path "$MODEL_PATH" \
+  --output-dir "$RUN_DIR/pt2" --max-seq-len 5120 --trace-seq-len 8 --device cpu
+```
+
+样例长度只用于捕获图和状态容量，不是运行时固定长度。完整命令见
+[`examples/gemma4/README.md`](../examples/gemma4/README.md) 和
+[`examples/qwen3_5/README.md`](../examples/qwen3_5/README.md)。
 
 ## 阶段B：从PT2生成PTE/PTD
 

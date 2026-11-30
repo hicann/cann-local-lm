@@ -28,8 +28,9 @@ source examples/scripts/env.sh
 ## 导出
 
 ```bash
-MODEL_PATH=/mnt/workspace/models/gemma-4-E2B-it
-RUN_DIR=/mnt/workspace/gemma4_run
+# 替换为你本地的模型目录和运行目录。
+MODEL_PATH=/path/to/models/gemma-4-E2B-it
+RUN_DIR=/path/to/gemma4_run
 python -m examples.gemma4.export.pt2 --model-path "$MODEL_PATH" \
   --output-dir "$RUN_DIR/pt2" --max-seq-len 5120 --trace-seq-len 8 --device cpu
 python -m examples.gemma4.export.pte --pt2-dir "$RUN_DIR/pt2" \
@@ -98,7 +99,7 @@ MMMLU使用 `openai/MMMLU` 的语言CSV和lm-eval `openai-mmmlu` 任务描述。
 先将 `mmlu_ZH-CN.csv`、`mmlu_ES-LA.csv` 等文件放到独立的数据目录。
 
 ```bash
-MMMLU_DATA_DIR=/mnt/workspace/mmmlu_data/test
+MMMLU_DATA_DIR=/path/to/mmmlu_data/test
 MMMLU_RUN_DIR="$RUN_DIR/mmmlu"
 python -m examples.gemma4.mmlu.prepare --benchmark mmmlu \
   --model-path "$MODEL_PATH" --data-dir "$MMMLU_DATA_DIR" \

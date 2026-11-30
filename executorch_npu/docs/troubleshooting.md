@@ -280,8 +280,7 @@ ldd build/my_runner
 `CMakeCache.txt` 中的 `ASCEND_HOME_PATH`、导出脚本选择的
 `CANN_ENV_SCRIPT`，再检查新进程实际加载的GE/AscendCL路径。
 
-本开发环境验证通过的安装是 `/mnt/workspace/Ascend/cann-9.1.0`。
-另一个 `/home/developer/Ascend/cann-9.1.0` 安装中的 `libgraph_base.so`
+同一版本号的两个安装并不必然等价：曾出现一个安装的 `libgraph_base.so`
 缺少其 `librts_engine.so` 要求的 `ge::ATTR_NAME_RTS_OP_IMPL_TYPE`，
 会导致RTS引擎加载失败，并表现为 `NetOutput` 找不到支持的引擎。
 应选择完整、匹配的安装启动新进程，避免混合不同安装的Python包和动态库。

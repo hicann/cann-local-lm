@@ -9,10 +9,11 @@ TPOT=(总延迟−TTFT)/31；吞吐=32/总延迟秒。原始wall_with_capture_ms
 余弦比较完整词表最终logits；step=0为prefill。逐层检查和MMLU不属于本快速集。
 初始eager使用与PTE相同的模型代码、静态容量和有状态decode；PTE标准export。
 每次命令默认顺序执行两个模型；请保持NPU独占。数值WARN用于人工检查，不自动覆盖基线。
+路径中的 `<EVAL_ROOT>`、`<REPO_ROOT>`、`<TORCH_DELEGATE_ROOT>` 和 `<COMMIT>` 是占位符，分别代表本轮评测的本地结果根目录、仓库根目录、torch-delegate安装目录和源码快照提交。
 
 ## 2026-09-30T03:25:31.834669+00:00 — baseline — gemma4
 
-结果目录：`/mnt/workspace/executorch-npu-eval/light_baseline_20260930_v2/gemma4`；配置/提交/产物指纹见 `metadata.json`。
+结果目录：`<EVAL_ROOT>/light_baseline_20260930_v2/gemma4`；配置/提交/产物指纹见 `metadata.json`。
 
 | 用例 | 后端 | 对eager最低余弦 | 对初始PTE最低余弦 | 对PTE top-1一致率 | TTFT ms | TPOT ms | 总延迟ms | tokens/s | 状态 |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
@@ -25,7 +26,7 @@ TPOT=(总延迟−TTFT)/31；吞吐=32/总延迟秒。原始wall_with_capture_ms
 
 ## 2026-09-30T03:41:14.565549+00:00 — baseline — qwen3_5
 
-结果目录：`/mnt/workspace/executorch-npu-eval/light_baseline_20260930_v2/qwen3_5`；配置/提交/产物指纹见 `metadata.json`。
+结果目录：`<EVAL_ROOT>/light_baseline_20260930_v2/qwen3_5`；配置/提交/产物指纹见 `metadata.json`。
 
 | 用例 | 后端 | 对eager最低余弦 | 对初始PTE最低余弦 | 对PTE top-1一致率 | TTFT ms | TPOT ms | 总延迟ms | tokens/s | 状态 |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
@@ -38,7 +39,7 @@ TPOT=(总延迟−TTFT)/31；吞吐=32/总延迟秒。原始wall_with_capture_ms
 
 ## 2026-09-30T03:44:00.448941+00:00 — 基线复跑（无优化） — gemma4
 
-结果目录：`/mnt/workspace/executorch-npu-eval/light_replay_20260930/gemma4`；配置/提交/产物指纹见 `metadata.json`。
+结果目录：`<EVAL_ROOT>/light_replay_20260930/gemma4`；配置/提交/产物指纹见 `metadata.json`。
 
 | 用例 | 后端 | 对eager最低余弦 | 对初始PTE最低余弦 | 对PTE top-1一致率 | TTFT ms | TPOT ms | 总延迟ms | tokens/s | 状态 |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
@@ -66,7 +67,7 @@ Gemma4无优化复跑的模型/PTE/PTD/runner指纹与评测源码指纹均未�
 Qwen3.5历史单次PTE加载约13.5分钟，本次同样观察到较长加载等待。评测已采用每模型一次加载运行三个用例；加载时间不混入TTFT/TPOT/总延迟/输出吞吐。
 ## 2026-09-30T07:51:11.824141+00:00 — GDN阶段一：融合prefill与BF16 state — qwen3_5
 
-结果目录：`/mnt/workspace/executorch-npu-eval/qwen_gdn_stage01_20260930/regression/qwen3_5`；配置/提交/产物指纹见 `metadata.json`。
+结果目录：`<EVAL_ROOT>/qwen_gdn_stage01_20260930/regression/qwen3_5`；配置/提交/产物指纹见 `metadata.json`。
 
 | 用例 | 后端 | 对eager最低余弦 | 对初始PTE最低余弦 | 对PTE top-1一致率 | TTFT ms | TPOT ms | 总延迟ms | tokens/s | 状态 |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
@@ -77,7 +78,7 @@ Qwen3.5历史单次PTE加载约13.5分钟，本次同样观察到较长加载等
 
 ## GDN阶段一：导出成本与误差分解
 
-环境：executorch_npu；加载CANN 9.1.0与 `/mnt/workspace/libtorch_delegate/set_env.sh`。融合开关默认关闭，原始基线不覆盖。
+环境：executorch_npu；加载CANN 9.1.0与 `<TORCH_DELEGATE_ROOT>/set_env.sh`。融合开关默认关闭，原始基线不覆盖。
 
 下列导出耗时对照历史记录，未重新执行旧版完整导出，不是同一次受控A/B：
 
@@ -100,10 +101,10 @@ Prefill新图统计：`{"aten.matmul.default": 13, "npu.npu_chunk_gated_delta_ru
 
 现有回归判定：**WARN**。保持原阈值；WARN表示存在数值漂移，不能据此声明精度无变化。单个动态GDN PTE的8个长度与原生算子逐元素一致，证明转换路径本身已通过该定向检查。
 
-完整产物、原始logits和诊断记录：`/mnt/workspace/executorch-npu-eval/qwen_gdn_stage01_20260930`。
+完整产物、原始logits和诊断记录：`<EVAL_ROOT>/qwen_gdn_stage01_20260930`。
 ## 2026-09-30T09:08:24.783011+00:00 — Recipes阶段2/3/4组合 — qwen3_5
 
-结果目录：`/mnt/workspace/executorch-npu-eval/qwen_recipe234_20260930/regression/qwen3_5`；配置/提交/产物指纹见 `metadata.json`。
+结果目录：`<EVAL_ROOT>/qwen_recipe234_20260930/regression/qwen3_5`；配置/提交/产物指纹见 `metadata.json`。
 
 | 用例 | 后端 | 对eager最低余弦 | 对初始PTE最低余弦 | 对PTE top-1一致率 | TTFT ms | TPOT ms | 总延迟ms | tokens/s | 状态 |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
@@ -128,10 +129,10 @@ PTE vs优化后eager的对比：
 - medium：最低余弦0.99971009，top-1一致率100.00%。
 - long：最低余弦0.99973002，top-1一致率100.00%。
 
-对初始基线的判定为 **WARN**；不放宽原阈值。产物和原始结果：`/mnt/workspace/executorch-npu-eval/qwen_recipe234_20260930`。
+对初始基线的判定为 **WARN**；不放宽原阈值。产物和原始结果：`<EVAL_ROOT>/qwen_recipe234_20260930`。
 ## 2026-09-30T14:44:35.957546+00:00 — Gemma4 recipes融合适配 — gemma4
 
-结果目录：`/mnt/workspace/executorch-npu-eval/gemma_recipe_20260930/regression/gemma4`；配置/提交/产物指纹见 `metadata.json`。
+结果目录：`<EVAL_ROOT>/gemma_recipe_20260930/regression/gemma4`；配置/提交/产物指纹见 `metadata.json`。
 
 | 用例 | 后端 | 对eager最低余弦 | 对初始PTE最低余弦 | 对PTE top-1一致率 | TTFT ms | TPOT ms | 总延迟ms | tokens/s | 状态 |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
@@ -148,7 +149,7 @@ PTE vs优化后eager的对比：
 - medium PTE vs优化后eager：最低余弦0.99996993，top-1一致率100.00%。
 - long PTE vs优化后eager：最低余弦0.99997646，top-1一致率100.00%。
 
-初始基线判定 **WARN**，不放宽阈值。结果 `/mnt/workspace/executorch-npu-eval/gemma_recipe_20260930`；大体积PTE/PTD存于 `/tmp/gemma_recipe_20260930/pte`，artifacts/pte为软链接，尚未备份到持久卷。
+初始基线判定 **WARN**，不放宽阈值。结果 `<EVAL_ROOT>/gemma_recipe_20260930`；大体积PTE/PTD存于 `/tmp/gemma_recipe_20260930/pte`，artifacts/pte为软链接，尚未备份到持久卷。
 
 ## 2026-10-10 — vLLM Ascend单卡对比
 
@@ -169,7 +170,7 @@ PTE vs优化后eager的对比：
 
 Gemma4需两项兼容性修复：BF16视觉初始化quant_method属性保护、共享KV首次prefill分页缓存路径。单请求与并发共10项attention定向对照输出逐元素一致；保留模型权重与共享KV结构。Gemma4 long末token及并发输出存在差异，未做完整数值回归/MMLU，不声明精度无变化。Qwen eager/graph三用例及并发输出一致。
 
-历史PTE为固定轨迹，本次vLLM自由贪心生成；输入token IDs与历史基线完全相同，但不是严格同轨迹A/B。历史recipes判定仍为WARN；数据保留，不覆盖。完整eager/graph对照、配置、补丁、逐次原始数据与复现脚本：`/mnt/workspace/executorch-npu-eval/vllm_compare_20261010/REPORT.md`。
+历史PTE为固定轨迹，本次vLLM自由贪心生成；输入token IDs与历史基线完全相同，但不是严格同轨迹A/B。历史recipes判定仍为WARN；数据保留，不覆盖。完整eager/graph对照、配置、补丁、逐次原始数据与复现脚本：`<EVAL_ROOT>/vllm_compare_20261010/REPORT.md`。
 
 
 ## 2026-10-12 — msprof采集
@@ -178,7 +179,7 @@ Gemma4需两项兼容性修复：BF16视觉初始化quant_method属性保护、�
 
 两模型三组结果与timeline/算子CSV均已导出；采集包含加载和预热，不将带profiling的耗时写回性能基线。Qwen正常退出。Gemma三组结果完成后出现堆内存退出错误，msprof返回码仍为0；独立长用例补采状态：FAILED，异常原因尚未定位。
 
-命令、指纹、数值对照和中文说明：`/mnt/workspace/executorch-npu-eval/msprof_20261012`；完整原始PROF及导出文件已压缩保存：`/mnt/workspace/executorch-npu-eval/msprof_20261012/profiles.tar.gz`。
+命令、指纹、数值对照和中文说明：`<EVAL_ROOT>/msprof_20261012`；完整原始PROF及导出文件已压缩保存：`<EVAL_ROOT>/msprof_20261012/profiles.tar.gz`。
 
 补充对照：同一Gemma独立长用例不带msprof时正常退出（exit=0），带msprof的原始采集及独立补采均在完整结果写入后出现退出错误。两模型六组logits与保留的优化PTE结果逐元素一致；异常根因尚未定位。
 
@@ -187,11 +188,12 @@ Gemma4需两项兼容性修复：BF16视觉初始化quant_method属性保护、�
 
 已核对原始完整PT2、实际TorchDelegate GE转换、当前torch_npu原生定向profiling和已有PTE trace。原生scatter_update_只有Scatter；PTE函数式Scatter引入12个KV TensorMove。Linear显式copy_在图中消除，但decode仍有36个recurrent-state Transpose；functional GDN的18个IR TensorMove未单独下发，不能按IR计数替代任务计数。尾部60 MiB D2D的地址级归因仍待确认。
 
-证据与重新分析报告：/mnt/workspace/executorch-npu-eval/msprof_20261012/cache_reanalysis/evidence。模型/PTE未修改。
+证据与重新分析报告：`<EVAL_ROOT>/msprof_20261012/cache_reanalysis/evidence`。模型/PTE未修改。
 
 
 ### 2026-10-12：自定义GE Scatter cache原位更新pass（子图原型）
-- skill：ge-fusion-pass-skill，GitCode master e7a4876f72724382aab1d659413d054205f42dd2；case：/mnt/workspace/executorch-npu-eval/ge_scatter_reinplace_20261012。
+
+- skill：ge-fusion-pass-skill，GitCode master `<COMMIT>`；case：`<EVAL_ROOT>/ge_scatter_reinplace_20261012`。
 - C++ graph pass在BeforeInferShape将显式许可的Data→TensorMove→Scatter短路为Data→Scatter。私有OPP加载，默认无许可不替换；旧cache仍被其他路径读取时跳过。
 - 实际PT2→PTE→NPU：BF16 [1,2,5120,256] cache，baseline/custom共16轮，完整cache与读取结果逐位一致；skill三组图检查、八组输出对照通过。
 - 最后PreRunAfterBuild图：prefill/decode的TensorMove均由1降至0，旧cache观察负例保持1；没有测设备任务数或整网提速。
@@ -206,19 +208,19 @@ Gemma4需两项兼容性修复：BF16视觉初始化quant_method属性保护、�
 - Cast：prefill269个/2.19472ms，decode208个/0.32176ms。decode97个FLOAT→BF16标量Cast均来自lifted常量，应查常量折叠；不能直接删除卷积、归一化、门控等数值敏感转换。
 - Transpose：prefill79个/1.26728ms，decode36个/0.34558ms。decode全部为18层GDN state前后交换最后两轴，建议研究统一state存储布局。
 累计任务时间不是可直接节省的端到端延迟。后续重点是causal-conv完整链融合、GDN state布局、常量Cast、prefill尾切片及LMhead相关转换。
-证据目录：/mnt/workspace/executorch-npu-eval/msprof_20261012/analysis_iterations_3_63，完整GE溯源在cache_reanalysis。
+证据目录：`<EVAL_ROOT>/msprof_20261012/analysis_iterations_3_63`，完整GE溯源在cache_reanalysis。
 
 
 ## 2026-10-13 — Qwen3.5 GDN state布局验证启动
 
 以nohup串行运行布局测试→完整PT2导出→从已保存PT2编译PTE→旧/新PTE精度性能对比→当前eager验证→旧/新msprof采集→报告。仅验证BF16 state [B,H,V,K] 布局，PTE导出进程禁用标量Cast折叠；保留并复测recipes234完整基线。batch=1、cache=5120、输入128/512/2048、输出32、预热1次、正式测量3次，固定输入及token轨迹；profiling单独采集。重点统计实际设备GDN state Transpose、按shape分组的TensorMove和异步D2D拷贝。
 
-任务与日志：/mnt/workspace/executorch-npu-eval/gdn_state_layout_20261013；大产物：/tmp/gdn_state_layout_20261013。源码快照和SHA256已冻结，任一步失败自动停止。结果待完成后追加。
+任务与日志：`<EVAL_ROOT>/gdn_state_layout_20261013`；大产物：/tmp/gdn_state_layout_20261013。源码快照和SHA256已冻结，任一步失败自动停止。结果待完成后追加。
 
 
 ## 2026-10-13 — Qwen3.5 GDN state布局验证中断
 
-错误：`RuntimeError('layout_tests exit=1; see logs/layout_tests.log')`。证据目录：`/mnt/workspace/executorch-npu-eval/gdn_state_layout_20261013`。此前基线与历史WARN保留。
+错误：`RuntimeError('layout_tests exit=1; see logs/layout_tests.log')`。证据目录：`<EVAL_ROOT>/gdn_state_layout_20261013`。此前基线与历史WARN保留。
 
 
 ## 2026-10-13 — Qwen3.5 GDN布局与标量Cast折叠联合验证启动
@@ -227,22 +229,22 @@ Gemma4需两项兼容性修复：BF16视觉初始化quant_method属性保护、�
 
 nohup串行：GDN与Cast单测→PT2保存→PTE编译→旧/新精度性能验证→当前eager验证→旧/新msprof→报告。保留recipes234完整基线并重新测量；cache5120、batch1、输入128/512/2048、输出32、预热1、正式3次。重点记录Transpose、TensorMove、D2D及Cast变化和实际标量折叠数量。性能为两项修改的联合收益，不能单独归因。
 
-任务目录：/mnt/workspace/executorch-npu-eval/gdn_state_cast_20261013；大产物：/tmp/gdn_state_cast_20261013；结果待追加。
+任务目录：`<EVAL_ROOT>/gdn_state_cast_20261013`；大产物：/tmp/gdn_state_cast_20261013；结果待追加。
 
 
 ## 2026-10-13 — Qwen3.5 GDN state布局验证中断
 
-错误：`RuntimeError('pte_export exit=1; see logs/pte_export.log')`。证据目录：`/mnt/workspace/executorch-npu-eval/gdn_state_cast_20261013`。此前基线与历史WARN保留。
+错误：`RuntimeError('pte_export exit=1; see logs/pte_export.log')`。证据目录：`<EVAL_ROOT>/gdn_state_cast_20261013`。此前基线与历史WARN保留。
 
 
 ### Qwen3.5联合验证：PTE阶段续跑
 
-36项GDN/Cast测试通过；完整PT2导出65.03秒，prefill.pt2与decode.pt2均已保存。首次PTE在TorchDelegate导入前停止；prefill分区已记录实际折叠97个标量Cast。后台脚本现保留set_env.sh设置的PYTHONPATH并前置源码快照，TorchDelegate及冻结源码导入均已验证。复用既有PT2，以nohup从PTE阶段续跑及执行后续精度、性能和profiling。失败现场保留于/mnt/workspace/executorch-npu-eval/gdn_state_cast_20261013/attempt_01_environment_failure。
+36项GDN/Cast测试通过；完整PT2导出65.03秒，prefill.pt2与decode.pt2均已保存。首次PTE在TorchDelegate导入前停止；prefill分区已记录实际折叠97个标量Cast。后台脚本现保留set_env.sh设置的PYTHONPATH并前置源码快照，TorchDelegate及冻结源码导入均已验证。复用既有PT2，以nohup从PTE阶段续跑及执行后续精度、性能和profiling。失败现场保留于`<EVAL_ROOT>/gdn_state_cast_20261013/attempt_01_environment_failure`。
 
 
 ## 2026-10-13 — Qwen3.5 profiling统计更正
 
-初版报告按外层Model ID过滤，漏掉decode静态GE嵌套Model ID=1的主体任务。初版“没有新增TensorMove”结论已撤回；初版数据与脚本保留在/mnt/workspace/executorch-npu-eval/gdn_state_cast_20261013/reports_before_nested_model_fix。不改变原始采集和数值/性能结果，按互不重叠的实际迭代时间窗重新统计全部设备任务，完整校验每窗18个GDN与6个full-attention算子。下方更正报告为准。
+初版报告按外层Model ID过滤，漏掉decode静态GE嵌套Model ID=1的主体任务。初版“没有新增TensorMove”结论已撤回；初版数据与脚本保留在`<EVAL_ROOT>/gdn_state_cast_20261013/reports_before_nested_model_fix`。不改变原始采集和数值/性能结果，按互不重叠的实际迭代时间窗重新统计全部设备任务，完整校验每窗18个GDN与6个full-attention算子。下方更正报告为准。
 
 
 ## 2026-10-13 — Qwen3.5 GDN state布局与标量Cast折叠验证
@@ -273,8 +275,8 @@ GDN state Transpose全部消失：True；新增TensorMove：True；新增D2D拷�
 
 同时记录初始eager对照、当前eager对照、旧PTE复测稳定性、逐次精度与性能范围。历史recipes234对初始eager的WARN不被覆盖。profiling按实际设备任务、shape、拷贝方向和大小统计；不能仅凭IR的TensorMove节点数认定实际发生了搬运。decode的静态GE任务使用嵌套Model ID=1，与step_trace外层ID不同，已纳入同一迭代时间窗；每个时间窗校验18个GDN和6个full-attention算子且没有迭代重叠。
 
-完整证据：`/mnt/workspace/executorch-npu-eval/gdn_state_cast_20261013`；报告：`/mnt/workspace/executorch-npu-eval/gdn_state_cast_20261013/reports/comparison.json`。
-旧trace：`/mnt/workspace/executorch-npu-eval/gdn_state_cast_20261013/profiles/current_baseline/raw/PROF_000001_20261013152541501_03519402OCPKNDCB/mindstudio_profiler_output/msprof_20261013152630.json`；新trace：`/mnt/workspace/executorch-npu-eval/gdn_state_cast_20261013/profiles/native_gdn_layout/raw/PROF_000001_20261013152708619_03519829RFLHBMNJ/mindstudio_profiler_output/msprof_20261013152755.json`。
+完整证据：`<EVAL_ROOT>/gdn_state_cast_20261013`；报告：`<EVAL_ROOT>/gdn_state_cast_20261013/reports/comparison.json`。
+旧trace：`<EVAL_ROOT>/gdn_state_cast_20261013/profiles/current_baseline/raw/PROF_000001_20261013152541501_03519402OCPKNDCB/mindstudio_profiler_output/msprof_20261013152630.json`；新trace：`<EVAL_ROOT>/gdn_state_cast_20261013/profiles/native_gdn_layout/raw/PROF_000001_20261013152708619_03519829RFLHBMNJ/mindstudio_profiler_output/msprof_20261013152755.json`。
 
 ### decode新增18个state TensorMove的来源分析
 
@@ -297,14 +299,14 @@ CANN9.1/910B3隔离构建通过。GDN baseline/custom共16组完整输出及stat
 
 单层session正式decode迭代9：state TensorMove baseline 1个/7.58us，custom 0个；两侧全部捕获范围的512KiB D2D均为0，复制未转移到输出DMA。未修改运行时current/next实现。
 
-这是单层原型验证，不代表完整Qwen已消除18个state拷贝或已有整网加速收益；尚未接入产品编译路径或重编译完整Qwen/Gemma。外部地址别名、失败回滚及独立控制边/子图故障注入未覆盖，G3 DEGRADED/NOT_RUN。源码、验证与逐步骤矩阵：/mnt/workspace/executorch-npu-eval/ge_cache_reinplace_20261013。
+这是单层原型验证，不代表完整Qwen已消除18个state拷贝或已有整网加速收益；尚未接入产品编译路径或重编译完整Qwen/Gemma。外部地址别名、失败回滚及独立控制边/子图故障注入未覆盖，G3 DEGRADED/NOT_RUN。源码、验证与逐步骤矩阵：`<EVAL_ROOT>/ge_cache_reinplace_20261013`。
 
 
 ## 2026-10-13 — Qwen GDN GE pass整网编译验证启动
 
 按用户授权以nohup串行运行decode GE输入审计→完整PTE编译→无pass/有pass精度性能复测→两侧msprof→报告。复用/tmp/gdn_state_cast_20261013/pt2完整prefill/decode PT2与冻结源码；对照当前布局统一+Cast折叠PTE，仅decode的18个owned recurrent state输入允许原位化，prefill/Scatter不变。cache5120、输入128/512/2048、输出32、batch1、预热1次、正式测量3次；固定输入和轨迹；同源eager参考复用上轮结果。重点核对18个state TensorMove及全部采集范围的512KiB D2D。
 
-任务目录：/mnt/workspace/executorch-npu-eval/qwen_ge_cache_reinplace_20261013；大产物：/tmp/qwen_ge_cache_reinplace_20261013。原基线和PT2保留，结果待追加。
+任务目录：`<EVAL_ROOT>/qwen_ge_cache_reinplace_20261013`；大产物：/tmp/qwen_ge_cache_reinplace_20261013。原基线和PT2保留，结果待追加。
 
 
 ## 2026-10-13 — Qwen3.5完整模型GDN GE pass验证
@@ -339,8 +341,8 @@ GDN state Transpose全部消失：True；新增TensorMove：False；新增D2D拷
 
 同时记录初始eager对照、当前eager对照、旧PTE复测稳定性、逐次精度与性能范围。历史recipes234对初始eager的WARN不被覆盖。profiling按实际设备任务、shape、拷贝方向和大小统计；不能仅凭IR的TensorMove节点数认定实际发生了搬运。decode的静态GE任务使用嵌套Model ID=1，与step_trace外层ID不同，已纳入同一迭代时间窗；每个时间窗校验18个GDN和6个full-attention算子且没有迭代重叠。
 
-完整证据：`/mnt/workspace/executorch-npu-eval/qwen_ge_cache_reinplace_20261013`；报告：`/mnt/workspace/executorch-npu-eval/qwen_ge_cache_reinplace_20261013/reports/comparison.json`。
-旧trace：`/mnt/workspace/executorch-npu-eval/qwen_ge_cache_reinplace_20261013/profiles/without_pass/raw/PROF_000001_20261013192758665_03559383PCRQKRFN/mindstudio_profiler_output/msprof_20261013192844.json`；新trace：`/mnt/workspace/executorch-npu-eval/qwen_ge_cache_reinplace_20261013/profiles/with_pass/raw/PROF_000001_20261013192919780_03559803MHHIPBKP/mindstudio_profiler_output/msprof_20261013193006.json`。
+完整证据：`<EVAL_ROOT>/qwen_ge_cache_reinplace_20261013`；报告：`<EVAL_ROOT>/qwen_ge_cache_reinplace_20261013/reports/comparison.json`。
+旧trace：`<EVAL_ROOT>/qwen_ge_cache_reinplace_20261013/profiles/without_pass/raw/PROF_000001_20261013192758665_03559383PCRQKRFN/mindstudio_profiler_output/msprof_20261013192844.json`；新trace：`<EVAL_ROOT>/qwen_ge_cache_reinplace_20261013/profiles/with_pass/raw/PROF_000001_20261013192919780_03559803MHHIPBKP/mindstudio_profiler_output/msprof_20261013193006.json`。
 
 
 ## 2026-10-13 — Qwen prefill/decode单buffer state验证
@@ -355,7 +357,7 @@ GDN state Transpose全部消失：True；新增TensorMove：False；新增D2D拷
 | long | 112.051→109.705 | 10.290→9.750 | 432.258→410.988 | 74.030→77.861 | PASS |
 
 全部采集中的512 KiB state D2D：3348 → 0。
-验收通过：True。完整证据：`/mnt/workspace/executorch-npu-eval/state_single_buffer_20261013/full`。
+验收通过：True。完整证据：`<EVAL_ROOT>/state_single_buffer_20261013/full`。
 
 按shape和大小归属state搬运；逐窗口核对18个GDN与6个Full Attention算子。
 
@@ -377,7 +379,7 @@ GDN state Transpose全部消失：True；新增TensorMove：False；新增D2D拷
 
 已有profiling的所选short decode迭代：算子累计耗时5195.66→5193.04 μs，异步拷贝累计耗时170.64→20.78 μs。这支持搬运确实减少，但这些数值来自单独profiling，不能直接替代无profiling的请求延迟。
 
-本轮第一次复测因 /mnt/workspace写满而中断，已整体保留到 /tmp/qwen_perf_recheck_20261013/attempt1_disk_full，不纳入上述统计。有效复测退出码为0，共168次测量，全部logits与保留基线逐位一致。
+本轮第一次复测因评测工作盘写满而中断，已整体保留到 /tmp/qwen_perf_recheck_20261013/attempt1_disk_full，不纳入上述统计。有效复测退出码为0，共168次测量，全部logits与保留基线逐位一致。
 
 
 ## 2026-10-14 — Qwen单buffer性能交替复测
@@ -396,14 +398,14 @@ GDN state Transpose全部消失：True；新增TensorMove：False；新增D2D拷
 
 ## 2026-10-16 — 两模型最新代码全量评测已启动
 
-源码 `f37cb9b56d603e6b2b72da0c05310770698b2339` 加启动时工作区修改，快照：`/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/source`。后台PID `3934960`。
+源码 `<COMMIT>` 加启动时工作区修改，快照：`<EVAL_ROOT>/latest_mmlu_perf_20261016/source`。
 串行执行重新构建、PT2→PTE、全量5-shot MMLU和固定轨迹性能测试。当前尚无本轮完成结果。
-任务状态与日志：`/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/status.json`、`/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/run.log`；每模型完成后追加结果。
+任务状态与日志：`<EVAL_ROOT>/latest_mmlu_perf_20261016/status.json`、`<EVAL_ROOT>/latest_mmlu_perf_20261016/run.log`；每模型完成后追加结果。
 
 
 ## 2026-10-16 — 最新代码MMLU与性能 — gemma4
 
-源码快照基于 `f37cb9b56d603e6b2b72da0c05310770698b2339` 及启动时全部未提交修改；来源与SHA256：`/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/source_manifest.json`。
+源码快照基于 `<COMMIT>` 及启动时全部未提交修改；来源与SHA256：`<EVAL_ROOT>/latest_mmlu_perf_20261016/source_manifest.json`。
 由该快照重新构建runner，重新导出PT2→PTE；按当前仓库默认编译入口执行，未额外注入实验性GE pass。
 BF16、batch=1、cache=5120。全量MMLU：57科、14,042题、5-shot，复用历史token输入，不截断、不抽样。
 
@@ -413,7 +415,7 @@ BF16、batch=1、cache=5120。全量MMLU：57科、14,042题、5-shot，复用�
 | 准确率 | 48.8036% | 48.9745% | -0.1709 pp |
 
 答案一致率：97.7354%；旧对新错112，旧错新对88。
-逐题分数、预测与分科结果：`/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/gemma4/mmlu/summary.jsonl`、`/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/gemma4/mmlu/summary.json`。
+逐题分数、预测与分科结果：`<EVAL_ROOT>/latest_mmlu_perf_20261016/gemma4/mmlu/summary.jsonl`、`<EVAL_ROOT>/latest_mmlu_perf_20261016/gemma4/mmlu/summary.json`。
 
 性能为独立无profiling的固定轨迹测试；输入128/512/2048、输出32，预热3次、测量7次。模型加载与logits诊断快照不计入四项指标。
 
@@ -423,18 +425,18 @@ BF16、batch=1、cache=5120。全量MMLU：57科、14,042题、5-shot，复用�
 | medium (512) | 88.830 | 29.350 | 1000.238 | 31.992 | 0.99997083 | 100.00% | WARN |
 | long (2048) | 200.617 | 33.801 | 1247.631 | 25.649 | 0.99997545 | 100.00% | WARN |
 
-完整源码、环境、PT2/PTE指纹及各阶段日志：`/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/gemma4`；共享runner指纹见 `artifacts.json`。
+完整源码、环境、PT2/PTE指纹及各阶段日志：`<EVAL_ROOT>/latest_mmlu_perf_20261016/gemma4`；共享runner指纹见 `artifacts.json`。
 历史数值基线与WARN均保留，不放宽阈值。全量评分墙钟时间包含加载，不作为上述固定轨迹推理延迟。
 
 
 ## 2026-10-16 — qwen3_5最新代码评测中断
 
-错误：`CalledProcessError(1, ['/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/runner', 'session', '/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/qwen3_5/pte/model.pte', '/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/qwen3_5/pte/ascend.weights.package.ge_aot.ptd', 'prefill', '/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/qwen3_5/performance/inputs/short.i64', '/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/qwen3_5/performance/inputs/short.positions.i64', 'decode', '128', '1,1', '32', '0', 'light_eval', '--max-seq-len', '5120', '--eval-output', '/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/qwen3_5/performance/pte', '--warmup', '3', '--repeats', '7', '--causal-mask', '--eval-manifest', '/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/qwen3_5/performance/pte/cases.tsv'])`。日志：`/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/logs`。未将部分评分标记为完成；继续评测另一模型。
+错误：`CalledProcessError(1, ['<EVAL_ROOT>/latest_mmlu_perf_20261016/runner', 'session', '<EVAL_ROOT>/latest_mmlu_perf_20261016/qwen3_5/pte/model.pte', '<EVAL_ROOT>/latest_mmlu_perf_20261016/qwen3_5/pte/ascend.weights.package.ge_aot.ptd', 'prefill', '<EVAL_ROOT>/latest_mmlu_perf_20261016/qwen3_5/performance/inputs/short.i64', '<EVAL_ROOT>/latest_mmlu_perf_20261016/qwen3_5/performance/inputs/short.positions.i64', 'decode', '128', '1,1', '32', '0', 'light_eval', '--max-seq-len', '5120', '--eval-output', '<EVAL_ROOT>/latest_mmlu_perf_20261016/qwen3_5/performance/pte', '--warmup', '3', '--repeats', '7', '--causal-mask', '--eval-manifest', '<EVAL_ROOT>/latest_mmlu_perf_20261016/qwen3_5/performance/pte/cases.tsv'])`。日志：`<EVAL_ROOT>/latest_mmlu_perf_20261016/logs`。未将部分评分标记为完成；继续评测另一模型。
 
 
 ## 2026-10-16 — Qwen3.5全量MMLU已独立续跑
 
-原任务decode性能检查失败；评分使用已通过冒烟的prefill。续跑PID `3974189`，复用并校验本轮PTE/PTD与runner，不重做导出。当前尚无完整Qwen分数。
+原任务decode性能检查失败；评分使用已通过冒烟的prefill。续跑任务复用并校验本轮PTE/PTD与runner，不重做导出。当前尚无完整Qwen分数。
 
 
 ## 2026-10-16 — Qwen3.5全量MMLU续跑结果
@@ -446,28 +448,28 @@ MMLU：**41.2263%（5789/14042）**。
 相对历史标准PTE：+0.1139 pp；答案一致率98.5472%。
 旧对新错54；旧错新对70。
 
-逐题与分科结果：`/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/qwen3_5/mmlu/summary.jsonl`、`/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/qwen3_5/mmlu/summary.json`。
+逐题与分科结果：`<EVAL_ROOT>/latest_mmlu_perf_20261016/qwen3_5/mmlu/summary.jsonl`、`<EVAL_ROOT>/latest_mmlu_perf_20261016/qwen3_5/mmlu/summary.json`。
 性能评测仍失败：`decode logits must be valid float32 or bfloat16 with vocabulary last`；没有有效完整性能结果，不能报出四项指标。
-原失败日志：`/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/qwen3_5/performance/pte/runner.log`。
+原失败日志：`<EVAL_ROOT>/latest_mmlu_perf_20261016/qwen3_5/performance/pte/runner.log`。
 本节仅将完整MMLU标记完成，不将decode性能问题标记通过。
 
 
 ## 2026-10-16 — Qwen decode NaN定位对照已启动
 
 已复现：prefill的248,320个logits均有限；第一步decode的248,320个logits全为NaN，shape/dtype正常。新旧产物/运行时交叉组合均被ABI检查拒绝，不能据此归因。
-隔离对照仅将decode的18个recurrent state改为double，复用本轮PT2；其余模型计算、权重、编译入口不变。不改仓库源码或覆盖已评分PTE。PID `3990154`，目录：`/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/state_alias_control`。尚无对照结论。
+隔离对照仅将decode的18个recurrent state改为double，复用本轮PT2；其余模型计算、权重、编译入口不变。不改仓库源码或覆盖已评分PTE。目录：`<EVAL_ROOT>/latest_mmlu_perf_20261016/state_alias_control`。尚无对照结论。
 
 
 ## 2026-10-16 — Qwen decode NaN定位对照已启动
 
 已复现：prefill的248,320个logits均有限；第一步decode的248,320个logits全为NaN，shape/dtype正常。新旧产物/运行时交叉组合均被ABI检查拒绝，不能据此归因。
-隔离对照仅将decode的18个recurrent state改为double，复用本轮PT2；其余模型计算、权重、编译入口不变。不改仓库源码或覆盖已评分PTE。PID `3995653`，目录：`/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/state_alias_control`。尚无对照结论。
+隔离对照仅将decode的18个recurrent state改为double，复用本轮PT2；其余模型计算、权重、编译入口不变。不改仓库源码或覆盖已评分PTE。目录：`<EVAL_ROOT>/latest_mmlu_perf_20261016/state_alias_control`。尚无对照结论。
 
 
 ## 2026-10-16 — Qwen decode NaN定位对照已启动
 
 已复现：prefill的248,320个logits均有限；第一步decode的248,320个logits全为NaN，shape/dtype正常。新旧产物/运行时交叉组合均被ABI检查拒绝，不能据此归因。
-隔离对照仅将decode的18个recurrent state改为double，复用本轮PT2；其余模型计算、权重、编译入口不变。不改仓库源码或覆盖已评分PTE。PID `4003672`，目录：`/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/state_alias_control`。尚无对照结论。
+隔离对照仅将decode的18个recurrent state改为double，复用本轮PT2；其余模型计算、权重、编译入口不变。不改仓库源码或覆盖已评分PTE。目录：`<EVAL_ROOT>/latest_mmlu_perf_20261016/state_alias_control`。尚无对照结论。
 
 
 ## 2026-10-16 — Qwen decode recurrent state双buffer对照结果
@@ -480,14 +482,14 @@ MMLU：**41.2263%（5789/14042）**。
 | medium | 49.163 | 9.571 | 346.272 | 92.413 | WARN |
 | long | 104.704 | 9.174 | 389.291 | 82.201 | WARN |
 
-仅改变decode recurrent state的buffer mode。完整证据：`/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/state_alias_control`。
+仅改变decode recurrent state的buffer mode。完整证据：`<EVAL_ROOT>/latest_mmlu_perf_20261016/state_alias_control`。
 若本对照通过，只说明问题与该绑定路径相关，尚不能定位到具体CANN/运行时操作。
 
 
 ## 2026-10-19 — Qwen single buffer判定缺陷确认
 
 同一份10月16日PTE/PTD、同一诊断运行时，single第一decode全NaN；仅在加载后把18个decode recurrent state的运行时绑定改为double，即得到有限输出。没有重编译OM，排除了重编译与新旧ABI差异作为这项对照的解释。
-正在验证正式编译器修复：保留TensorMove的functional GDN不宣告边界同址，回退double；真实直接引用和未读取旧state的路径保留single。证据：`/mnt/workspace/executorch-npu-eval/single_buffer_fix_20261019`。
+正在验证正式编译器修复：保留TensorMove的functional GDN不宣告边界同址，回退double；真实直接引用和未读取旧state的路径保留single。证据：`<EVAL_ROOT>/single_buffer_fix_20261019`。
 
 
 ## 2026-10-19 — Qwen recurrent state单buffer判定修复与双buffer回退
@@ -503,7 +505,7 @@ MMLU：**41.2263%（5789/14042）**。
 | medium | 50.786 | 9.514 | 344.986 | 92.757 | WARN |
 | long | 105.044 | 9.307 | 393.499 | 81.322 | WARN |
 
-已应用补丁：`/mnt/workspace/executorch-npu-eval/single_buffer_fix_20261019/fix.diff`；新产物：`/mnt/workspace/executorch-npu-eval/single_buffer_fix_20261019/pte`；完整证据：`/mnt/workspace/executorch-npu-eval/single_buffer_fix_20261019`。
+已应用补丁：`<EVAL_ROOT>/single_buffer_fix_20261019/fix.diff`；新产物：`<EVAL_ROOT>/single_buffer_fix_20261019/pte`；完整证据：`<EVAL_ROOT>/single_buffer_fix_20261019`。
 本轮未重新运行全量MMLU；此前分数来自原10月16日产物，不能标成新产物重测结果。
 
 
@@ -520,12 +522,12 @@ MMLU：**41.2263%（5789/14042）**。
 | long | 9.626 | 11.821 | 18.57% | 110.039 | 78.330 |
 
 表中收益为同日顺序运行的实测，不代表已排除频率/负载噪声。图改写证据不单独等同于运行期任务消除，未采集msprof时不宣称最终TensorMove任务数。
-新产物：`/mnt/workspace/executorch-npu-eval/gdn_reinplace_integration_20261019/pte`；完整证据与补丁：`/mnt/workspace/executorch-npu-eval/gdn_reinplace_integration_20261019`；安全双buffer产物保留：`/mnt/workspace/executorch-npu-eval/single_buffer_fix_20261019/pte`。
+新产物：`<EVAL_ROOT>/gdn_reinplace_integration_20261019/pte`；完整证据与补丁：`<EVAL_ROOT>/gdn_reinplace_integration_20261019`；安全双buffer产物保留：`<EVAL_ROOT>/single_buffer_fix_20261019/pte`。
 
 
 ## 2026-10-19 — 按用户要求撤回single buffer / reinplace方案
 
-当前代码统一恢复current/next双buffer，移除Python GE原位改写、自动single规划、manifest buffer_mode字段及运行时同址绑定分支。保留原有模型适配、融合、状态契约和评测工具。此前single buffer / reinplace结果仅作为历史实验记录，不再代表当前默认实现。旧实验PTE中的buffer_mode字段会被拒绝，需重新导出并使用本轮重建的运行时。回退前备份与补丁：`/mnt/workspace/executorch-npu-eval/double_buffer_rollback_20261019`；正在执行构建与回归验证。
+当前代码统一恢复current/next双buffer，移除Python GE原位改写、自动single规划、manifest buffer_mode字段及运行时同址绑定分支。保留原有模型适配、融合、状态契约和评测工具。此前single buffer / reinplace结果仅作为历史实验记录，不再代表当前默认实现。旧实验PTE中的buffer_mode字段会被拒绝，需重新导出并使用本轮重建的运行时。回退前备份与补丁：`<EVAL_ROOT>/double_buffer_rollback_20261019`；正在执行构建与回归验证。
 
 
 ## 2026-10-19 — 双buffer回退验证完成
@@ -534,19 +536,19 @@ single buffer / reinplace代码及专属测试已撤回，schema已同步。状�
 
 基于当前回退代码重新构建运行时并正常导出Qwen：18个decode GDN保留TensorMove，所有状态契约不再含buffer_mode。3类输入 × 7次 × 32 token全部有限，logits与已验证的安全double对照逐位一致。原数值WARN与阈值保留。本轮未重新导出Gemma，也未重跑全量MMLU。
 
-当前运行时：`/mnt/workspace/executorch_npu/build/release/executorch_npu_stateful_runner`；新Qwen PTE：`/mnt/workspace/executorch-npu-eval/double_buffer_rollback_20261019/pte`；证据与回退补丁：`/mnt/workspace/executorch-npu-eval/double_buffer_rollback_20261019`。
+当前运行时：`<REPO_ROOT>/executorch_npu/build/release/executorch_npu_stateful_runner`；新Qwen PTE：`<EVAL_ROOT>/double_buffer_rollback_20261019/pte`；证据与回退补丁：`<EVAL_ROOT>/double_buffer_rollback_20261019`。
 
 
 ## 2026-10-19 — 当前双buffer两模型全量评测已启动
 
-源码 `f37cb9b56d603e6b2b72da0c05310770698b2339` 加启动时工作区修改，快照：`/mnt/workspace/executorch-npu-eval/double_buffer_mmlu_perf_20261019/source`。后台PID `12041`。
+源码 `<COMMIT>` 加启动时工作区修改，快照：`<EVAL_ROOT>/double_buffer_mmlu_perf_20261019/source`。
 冻结当前双buffer代码并重新构建runner；Gemma重新导出PTE，Qwen复用经源码一致性验证的双buffer产物。两模型均重新跑全量57科 / 14,042题 / 5-shot MMLU和固定轨迹性能测试。当前尚无本轮完成结果。
-任务状态与日志：`/mnt/workspace/executorch-npu-eval/double_buffer_mmlu_perf_20261019/status.json`、`/mnt/workspace/executorch-npu-eval/double_buffer_mmlu_perf_20261019/run.log`；每模型完成后追加结果。
+任务状态与日志：`<EVAL_ROOT>/double_buffer_mmlu_perf_20261019/status.json`、`<EVAL_ROOT>/double_buffer_mmlu_perf_20261019/run.log`；每模型完成后追加结果。
 
 
 ## 2026-10-19 — 当前双buffer全量MMLU与性能 — gemma4
 
-源码快照基于 `f37cb9b56d603e6b2b72da0c05310770698b2339` 及启动时全部未提交修改；来源与SHA256：`/mnt/workspace/executorch-npu-eval/double_buffer_mmlu_perf_20261019/source_manifest.json`。
+源码快照基于 `<COMMIT>` 及启动时全部未提交修改；来源与SHA256：`<EVAL_ROOT>/double_buffer_mmlu_perf_20261019/source_manifest.json`。
 由该快照重新构建runner；固定current/next双buffer，成功后交换，无buffer_mode / reinplace。
 Gemma：核对模型/导出代码及PT2指纹后，使用当前默认编译器重新导出PTE。
 BF16、batch=1、cache=5120。全量MMLU：57科、14,042题、5-shot，复用历史token输入，不截断、不抽样。
@@ -557,7 +559,7 @@ BF16、batch=1、cache=5120。全量MMLU：57科、14,042题、5-shot，复用�
 | 准确率 | 48.8036% | 48.9745% | -0.1709 pp |
 
 答案一致率：97.7354%；旧对新错112，旧错新对88。
-逐题分数、预测与分科结果：`/mnt/workspace/executorch-npu-eval/double_buffer_mmlu_perf_20261019/gemma4/mmlu/summary.jsonl`、`/mnt/workspace/executorch-npu-eval/double_buffer_mmlu_perf_20261019/gemma4/mmlu/summary.json`。
+逐题分数、预测与分科结果：`<EVAL_ROOT>/double_buffer_mmlu_perf_20261019/gemma4/mmlu/summary.jsonl`、`<EVAL_ROOT>/double_buffer_mmlu_perf_20261019/gemma4/mmlu/summary.json`。
 
 性能为独立无profiling的固定轨迹测试；输入128/512/2048、输出32，预热3次、测量7次。模型加载与logits诊断快照不计入四项指标。
 
@@ -567,13 +569,13 @@ BF16、batch=1、cache=5120。全量MMLU：57科、14,042题、5-shot，复用�
 | medium (512) | 98.056 | 29.320 | 1006.293 | 31.800 | 0.99997083 | 100.00% | WARN |
 | long (2048) | 215.141 | 32.893 | 1232.509 | 25.963 | 0.99997545 | 100.00% | WARN |
 
-完整源码、环境、PT2/PTE指纹及各阶段日志：`/mnt/workspace/executorch-npu-eval/double_buffer_mmlu_perf_20261019/gemma4`；共享runner指纹见 `artifacts.json`。
+完整源码、环境、PT2/PTE指纹及各阶段日志：`<EVAL_ROOT>/double_buffer_mmlu_perf_20261019/gemma4`；共享runner指纹见 `artifacts.json`。
 历史数值基线与WARN均保留，不放宽阈值。全量评分墙钟时间包含加载，不作为上述固定轨迹推理延迟。
 
 
 ## 2026-10-19 — 当前双buffer全量MMLU与性能 — qwen3_5
 
-源码快照基于 `f37cb9b56d603e6b2b72da0c05310770698b2339` 及启动时全部未提交修改；来源与SHA256：`/mnt/workspace/executorch-npu-eval/double_buffer_mmlu_perf_20261019/source_manifest.json`。
+源码快照基于 `<COMMIT>` 及启动时全部未提交修改；来源与SHA256：`<EVAL_ROOT>/double_buffer_mmlu_perf_20261019/source_manifest.json`。
 由该快照重新构建runner；固定current/next双buffer，成功后交换，无buffer_mode / reinplace。
 Qwen：源码逐项核对与已通过回归的双buffer产物一致，复用该PTE，本轮重新评分及测量性能。
 BF16、batch=1、cache=5120。全量MMLU：57科、14,042题、5-shot，复用历史token输入，不截断、不抽样。
@@ -584,7 +586,7 @@ BF16、batch=1、cache=5120。全量MMLU：57科、14,042题、5-shot，复用�
 | 准确率 | 41.2263% | 41.1124% | +0.1139 pp |
 
 答案一致率：98.5472%；旧对新错54，旧错新对70。
-逐题分数、预测与分科结果：`/mnt/workspace/executorch-npu-eval/double_buffer_mmlu_perf_20261019/qwen3_5/mmlu/summary.jsonl`、`/mnt/workspace/executorch-npu-eval/double_buffer_mmlu_perf_20261019/qwen3_5/mmlu/summary.json`。
+逐题分数、预测与分科结果：`<EVAL_ROOT>/double_buffer_mmlu_perf_20261019/qwen3_5/mmlu/summary.jsonl`、`<EVAL_ROOT>/double_buffer_mmlu_perf_20261019/qwen3_5/mmlu/summary.json`。
 
 性能为独立无profiling的固定轨迹测试；输入128/512/2048、输出32，预热3次、测量7次。模型加载与logits诊断快照不计入四项指标。
 
@@ -594,5 +596,5 @@ BF16、batch=1、cache=5120。全量MMLU：57科、14,042题、5-shot，复用�
 | medium (512) | 54.051 | 9.403 | 345.717 | 92.561 | 0.99968010 | 100.00% | WARN |
 | long (2048) | 113.402 | 9.827 | 418.499 | 76.464 | 0.99964774 | 100.00% | WARN |
 
-完整源码、环境、PT2/PTE指纹及各阶段日志：`/mnt/workspace/executorch-npu-eval/double_buffer_mmlu_perf_20261019/qwen3_5`；共享runner指纹见 `artifacts.json`。
+完整源码、环境、PT2/PTE指纹及各阶段日志：`<EVAL_ROOT>/double_buffer_mmlu_perf_20261019/qwen3_5`；共享runner指纹见 `artifacts.json`。
 历史数值基线与WARN均保留，不放宽阈值。全量评分墙钟时间包含加载，不作为上述固定轨迹推理延迟。

@@ -92,9 +92,7 @@ def main() -> None:
     parser.add_argument(
         "--model-path",
         type=Path,
-        default=Path(
-            os.environ.get("MODEL_PATH", "/mnt/workspace/models/Qwen3.5-0.8B")
-        ),
+        default=os.environ.get("MODEL_PATH"),
     )
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument(
@@ -110,6 +108,8 @@ def main() -> None:
         default=os.environ.get("DYNAMIC_PREFILL", "1") != "0",
     )
     args = parser.parse_args()
+    if args.model_path is None:
+        raise ValueError("set MODEL_PATH or pass --model-path to the local checkpoint")
     if args.max_seq_len < 5 or not 4 <= args.trace_seq_len < args.max_seq_len:
         raise ValueError("trace sequence length must be within [4, MAX_SEQ_LEN - 1]")
     device = torch.device(args.device)

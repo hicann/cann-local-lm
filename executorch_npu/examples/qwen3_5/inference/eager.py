@@ -22,7 +22,7 @@ import torch_npu  # noqa: F401,E402 - registers torch.npu and native operators
 from examples.auto import AutoModelForCausalLM  # noqa: E402
 
 
-MODEL_PATH = os.environ.get("MODEL_PATH", "/mnt/workspace/models/Qwen3.5-0.8B")
+MODEL_PATH = os.environ["MODEL_PATH"]
 SEQ_LEN = int(os.environ.get("SEQ_LEN", "4"))
 DEVICE = torch.device(os.environ.get("DEVICE", "npu:0"))
 DTYPE = torch.bfloat16

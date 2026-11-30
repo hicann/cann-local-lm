@@ -29,7 +29,7 @@ build/release/install/lib/libexecutorch_npu_manifest.a
 
 | 依赖 | 要求 | 用途 |
 |---|---|---|
-| Python | 3.10或更高 | 打包和构建检查 |
+| Python | 3.10或更高；支持范围见[支持版本](supported_versions.md) | 打包和构建检查 |
 | pip、setuptools、wheel、packaging | 当前环境可用 | 生成wheel |
 | CMake | 3.24–3.x | 配置和编译C++ targets |
 | C++ 编译器 | C++17；当前验证GCC 9.4 | 编译Backend |
@@ -155,7 +155,7 @@ ctest --test-dir build/release --output-on-failure
 参考更新，CPU/FakeTensor导出保留原生NPU算子；融合GDN测试使用
 BF16和128维state head。
 
-本轮质量整理参考PyTorch 2.7.1的三个具体模式：
+本轮质量整理参考PyTorch 2.11.0的三个具体模式：
 Dynamo在编译入口保护全局状态（`torch/_dynamo/convert_frame.py`），
 后端显式维护初始化状态（`torch/cuda/__init__.py`），以及配置上下文在异常退出时恢复
 （`torch/utils/_config_module.py`）。ExecuTorch-NPU使用自己的同步与状态管理，
@@ -164,7 +164,7 @@ Dynamo在编译入口保护全局状态（`torch/_dynamo/convert_frame.py`），
 
 ### Python风格
 
-与参考的PyTorch 2.7.1配置一致，使用88列、双引号、导入分组及导入后的两行空行。
+与本仓 `pyproject.toml` 的Ruff配置一致，使用88列、双引号、导入分组及导入后的两行空行。
 `requirements-dev.txt` 固定Ruff版本，检查入口见上文。
 
 - 函数、方法、普通变量和可变模块状态使用 `snake_case`；内部辅助函数和内部状态加 `_` 前缀。

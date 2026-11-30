@@ -29,7 +29,7 @@ The default build does not produce a Runner and does not perform model export.
 
 | Dependency | Requirement | Purpose |
 |---|---|---|
-| Python | 3.10 or later | Packaging and build checks |
+| Python | 3.10 or later; see [Supported Versions](supported_versions_en.md) for the supported range | Packaging and build checks |
 | pip, setuptools, wheel, packaging | Available in the current environment | Generating the wheel |
 | CMake | 3.24–3.x | Configuring and compiling C++ targets |
 | C++ compiler | C++17; currently validated with GCC 9.4 | Compiling the Backend |
@@ -155,7 +155,7 @@ tests that require an NPU are executed or skipped based on device availability. 
 reference; CPU/FakeTensor export preserves native NPU operators; the fused GDN tests use
 BF16 and a 128-dimensional state head.
 
-This round of quality cleanup referenced three concrete patterns from PyTorch 2.7.1:
+This round of quality cleanup referenced three concrete patterns from PyTorch 2.11.0:
 Dynamo guarding global state at the compile entry (`torch/_dynamo/convert_frame.py`),
 backends explicitly maintaining initialization state (`torch/cuda/__init__.py`), and configuration contexts restoring state on exceptional exit
 (`torch/utils/_config_module.py`). ExecuTorch-NPU uses its own synchronization and state management
@@ -164,7 +164,7 @@ and does not depend on these private PyTorch implementations.
 
 ### Python Style
 
-Consistent with the referenced PyTorch 2.7.1 configuration: 88 columns, double quotes, import grouping, and two blank lines after imports.
+Consistent with the Ruff configuration in this repository's `pyproject.toml`: 88 columns, double quotes, import grouping, and two blank lines after imports.
 `requirements-dev.txt` pins the Ruff version; the check entry points are described above.
 
 - Functions, methods, ordinary variables, and mutable module state use `snake_case`; internal helper functions and internal state are prefixed with `_`.

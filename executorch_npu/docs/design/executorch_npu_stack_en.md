@@ -36,7 +36,7 @@ flowchart TB
             OFFLINE["CANN Offline_compile<br/>ge.externalWeight = 1"]:::cann
             OM["OM Model"]:::artifact
             WEIGHTS["CANN External Weights File"]:::artifact
-            EXT_COMPILE["Extension Point B<br/>new converters, quantization, dynamic shape, and compile options"]:::extension
+            EXT_COMPILE["Extension Point B<br/>new converters, quantization, and compile options"]:::extension
             EPAIR --> GE --> OFFLINE
             OFFLINE --> OM
             OFFLINE --> WEIGHTS
@@ -133,7 +133,7 @@ sit inside the standard interfaces and are CANN-specific implementations.
 | Integration Layer 2 | `BackendDetails.preprocess()`: compiles the delegated program into backend artifacts | EPAIR, GE, and CANN offline compilation run inside `AscendBackend.preprocess()` |
 | Integration Layer 3 | `BackendInterface`: runtime backend `init/execute/destroy` | The C++ `AscendBackend` loads the OM, binds weights, and calls AscendCL |
 | Extension Point A | Operator capability and graph partitioning | Add operator support tables, partial-graph delegation, multiple partitions, and unsupported-op fallback |
-| Extension Point B | Compilation bridge and compilation capabilities | Add ATen/Edge converters, quantization, dynamic shape, precision, and tuning options |
+| Extension Point B | Compilation bridge and compilation capabilities | Add ATen/Edge converters, quantization, precision, and tuning options; bounded dynamic shape is already supported, see [Model Export](../export_en.md#dynamic-shape-export) |
 | Extension Point C | Artifacts and protocols | Add artifact kinds, multiple shape profiles, quantization information, or new runtime protocols |
 | Extension Point D | Runtime performance and device I/O | Add buffer pools, device tensors, zero-copy, asynchronous streams, and profiling |
 

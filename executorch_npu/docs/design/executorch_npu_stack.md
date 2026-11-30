@@ -36,7 +36,7 @@ flowchart TB
             OFFLINE["CANN Offline_compile<br/>ge.externalWeight = 1"]:::cann
             OM["OM 模型"]:::artifact
             WEIGHTS["CANN 外置权重文件"]:::artifact
-            EXT_COMPILE["扩展点 B<br/>新 converter、量化、动态 shape 与编译选项"]:::extension
+            EXT_COMPILE["扩展点 B<br/>新 converter、量化与编译选项"]:::extension
             EPAIR --> GE --> OFFLINE
             OFFLINE --> OM
             OFFLINE --> WEIGHTS
@@ -133,7 +133,7 @@ flowchart TB
 | 接入层2 | `BackendDetails.preprocess()`：将delegated program编译成backend产物 | `AscendBackend.preprocess()` 内执行EPAIR、GE和CANN离线编译 |
 | 接入层3 | `BackendInterface`：运行时backend的 `init/execute/destroy` | C++ `AscendBackend` 加载OM、绑定权重并调用AscendCL |
 | 扩展点A | 算子能力和图划分 | 增加算子支持表、部分图委托、多partition和unsupported-op fallback |
-| 扩展点B | 编译桥和编译能力 | 增加ATen/Edge converter、量化、动态shape、精度与调优选项 |
+| 扩展点B | 编译桥和编译能力 | 增加ATen/Edge converter、量化、精度与调优选项；有界动态shape已支持，用法见[模型导出](../export.md#动态shape导出) |
 | 扩展点C | 产物和协议 | 增加artifact kind、多shape profile、量化信息或新runtime protocol |
 | 扩展点D | 运行时性能与设备I/O | 增加buffer池、device tensor、零拷贝、异步stream和profiling |
 

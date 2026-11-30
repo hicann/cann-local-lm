@@ -28,8 +28,9 @@ source examples/scripts/env.sh
 ## 导出
 
 ```bash
-MODEL_PATH=/mnt/workspace/models/Qwen3.5-0.8B
-RUN_DIR=/mnt/workspace/qwen3_5_run
+# 替换为你本地的模型目录和运行目录。
+MODEL_PATH=/path/to/models/Qwen3.5-0.8B
+RUN_DIR=/path/to/qwen3_5_run
 python -m examples.qwen3_5.export.pt2 --model-path "$MODEL_PATH" \
   --output-dir "$RUN_DIR/pt2" --max-seq-len 5120 --trace-seq-len 8 --device cpu
 python -m examples.qwen3_5.export.pte --pt2-dir "$RUN_DIR/pt2" \
@@ -98,7 +99,7 @@ MMMLU使用 `openai/MMMLU` 的语言CSV和lm-eval `openai-mmmlu` 任务描述。
 先将 `mmlu_ZH-CN.csv`、`mmlu_ES-LA.csv` 等文件放到独立的数据目录。
 
 ```bash
-MMMLU_DATA_DIR=/mnt/workspace/mmmlu_data/test
+MMMLU_DATA_DIR=/path/to/mmmlu_data/test
 MMMLU_RUN_DIR="$RUN_DIR/mmmlu"
 python -m examples.qwen3_5.mmlu.prepare --benchmark mmmlu \
   --model-path "$MODEL_PATH" --data-dir "$MMMLU_DATA_DIR" \
@@ -133,7 +134,7 @@ MMMLU与英文MMLU的样本及报告应放在不同运行目录。
 ```bash
 bash examples/scripts/build_chunk_gdn_proto.sh
 python -m examples.qwen3_5.export.pt2 \
-  --model-path /mnt/workspace/models/Qwen3.5-0.8B \
+  --model-path "$MODEL_PATH" \
   --output-dir /tmp/qwen/pt2 --max-seq-len 5120 --trace-seq-len 8 --device npu
 python -m examples.qwen3_5.export.pte \
   --pt2-dir /tmp/qwen/pt2 --output-dir /tmp/qwen/pte --acl-soc-name Ascend910B3

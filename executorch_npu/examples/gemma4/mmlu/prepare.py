@@ -14,9 +14,7 @@ from examples.common.mmlu.prepare import main as prepare_main
 
 
 def main() -> None:
-    prepare_main(
-        Path(os.environ.get("MODEL_PATH", "/mnt/workspace/models/gemma-4-E2B-it"))
-    )
+    prepare_main(Path(os.environ["MODEL_PATH"]))
 
 
 if __name__ == "__main__":

@@ -26,7 +26,8 @@ ExecuTorch Runtime → AscendBackend → AscendCL → Ascend NPU
 模型导出必须使用PyTorch官方 `+cpu` wheel。ExecuTorch-NPU不自动安装Torch，
 具体组合见 [支持版本](docs/supported_versions.md)。
 
-导出与编译阶段不需要NPU设备在位：目标芯片仅通过 `ACL_SOC_NAME` 传入，
+导出与编译阶段不需要NPU设备在位：目标芯片由库API的 `acl_soc_name` 参数传入，
+仓库示例脚本额外支持 `ACL_SOC_NAME` / `--acl-soc-name` 作为该参数的便捷默认值。
 只有运行阶段需要匹配的NPU、驱动和AscendCL运行时。该模式称Lite导出，
 机制与约束见 [模型导出](docs/export.md)。
 

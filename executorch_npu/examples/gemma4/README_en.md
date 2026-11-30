@@ -28,8 +28,9 @@ The environment script uses the current Python environment; for the configurable
 ## Export
 
 ```bash
-MODEL_PATH=/mnt/workspace/models/gemma-4-E2B-it
-RUN_DIR=/mnt/workspace/gemma4_run
+# Replace with your local model directory and run directory.
+MODEL_PATH=/path/to/models/gemma-4-E2B-it
+RUN_DIR=/path/to/gemma4_run
 python -m examples.gemma4.export.pt2 --model-path "$MODEL_PATH" \
   --output-dir "$RUN_DIR/pt2" --max-seq-len 5120 --trace-seq-len 8 --device cpu
 python -m examples.gemma4.export.pte --pt2-dir "$RUN_DIR/pt2" \
@@ -98,7 +99,7 @@ The 5-shot demonstrations are selected from the test data of the same language a
 First, place files such as `mmlu_ZH-CN.csv` and `mmlu_ES-LA.csv` in a separate data directory.
 
 ```bash
-MMMLU_DATA_DIR=/mnt/workspace/mmmlu_data/test
+MMMLU_DATA_DIR=/path/to/mmmlu_data/test
 MMMLU_RUN_DIR="$RUN_DIR/mmmlu"
 python -m examples.gemma4.mmlu.prepare --benchmark mmmlu \
   --model-path "$MODEL_PATH" --data-dir "$MMMLU_DATA_DIR" \

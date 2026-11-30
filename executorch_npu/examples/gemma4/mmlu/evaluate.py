@@ -15,7 +15,7 @@ from examples.common.mmlu.evaluate import main as evaluate_main
 
 def main() -> None:
     evaluate_main(
-        Path(os.environ.get("MODEL_PATH", "/mnt/workspace/models/gemma-4-E2B-it")),
+        Path(os.environ["MODEL_PATH"]),
         mask_window=512,
         causal_mask=False,
         default_namespace="gemma4_mmlu",

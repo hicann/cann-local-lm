@@ -9,10 +9,11 @@ These are end-to-end inference metrics on fixed trajectories; they do not includ
 Cosine compares the final logits over the full vocabulary; step=0 is prefill. Layer-by-layer checks and MMLU are not part of this quick set.
 The initial eager run uses the same model code, static capacity, and stateful decode as the PTE; the PTE uses standard export.
 Each command runs both models sequentially by default; please keep the NPU exclusive. Numerical WARN is for manual review and does not automatically overwrite the baseline.
+In the paths below, `<EVAL_ROOT>`, `<REPO_ROOT>`, `<TORCH_DELEGATE_ROOT>`, and `<COMMIT>` are placeholders for this round's local result root, the repository root, the torch-delegate installation directory, and the source snapshot commit.
 
 ## 2026-09-30T03:25:31.834669+00:00 — baseline — gemma4
 
-Results directory: `/mnt/workspace/executorch-npu-eval/light_baseline_20260930_v2/gemma4`; see `metadata.json` for configuration/commit/artifact fingerprints.
+Results directory: `<EVAL_ROOT>/light_baseline_20260930_v2/gemma4`; see `metadata.json` for configuration/commit/artifact fingerprints.
 
 | Case | Backend | Min cosine vs eager | Min cosine vs initial PTE | top-1 agreement vs PTE | TTFT ms | TPOT ms | Total latency ms | tokens/s | Status |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
@@ -25,7 +26,7 @@ Results directory: `/mnt/workspace/executorch-npu-eval/light_baseline_20260930_v
 
 ## 2026-09-30T03:41:14.565549+00:00 — baseline — qwen3_5
 
-Results directory: `/mnt/workspace/executorch-npu-eval/light_baseline_20260930_v2/qwen3_5`; see `metadata.json` for configuration/commit/artifact fingerprints.
+Results directory: `<EVAL_ROOT>/light_baseline_20260930_v2/qwen3_5`; see `metadata.json` for configuration/commit/artifact fingerprints.
 
 | Case | Backend | Min cosine vs eager | Min cosine vs initial PTE | top-1 agreement vs PTE | TTFT ms | TPOT ms | Total latency ms | tokens/s | Status |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
@@ -38,7 +39,7 @@ Results directory: `/mnt/workspace/executorch-npu-eval/light_baseline_20260930_v
 
 ## 2026-09-30T03:44:00.448941+00:00 — Baseline replay (no optimization) — gemma4
 
-Results directory: `/mnt/workspace/executorch-npu-eval/light_replay_20260930/gemma4`; see `metadata.json` for configuration/commit/artifact fingerprints.
+Results directory: `<EVAL_ROOT>/light_replay_20260930/gemma4`; see `metadata.json` for configuration/commit/artifact fingerprints.
 
 | Case | Backend | Min cosine vs eager | Min cosine vs initial PTE | top-1 agreement vs PTE | TTFT ms | TPOT ms | Total latency ms | tokens/s | Status |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
@@ -66,7 +67,7 @@ The initial eager and PTE are not exactly equal token by token: Gemma4 medium an
 Historically, a single Qwen3.5 PTE load took about 13.5 minutes, and a similarly long load wait was observed in this run. The evaluation loads each model once and runs all three cases; load time is not mixed into TTFT/TPOT/total latency/output throughput.
 ## 2026-09-30T07:51:11.824141+00:00 — GDN stage 1: fused prefill and BF16 state — qwen3_5
 
-Results directory: `/mnt/workspace/executorch-npu-eval/qwen_gdn_stage01_20260930/regression/qwen3_5`; see `metadata.json` for configuration/commit/artifact fingerprints.
+Results directory: `<EVAL_ROOT>/qwen_gdn_stage01_20260930/regression/qwen3_5`; see `metadata.json` for configuration/commit/artifact fingerprints.
 
 | Case | Backend | Min cosine vs eager | Min cosine vs initial PTE | top-1 agreement vs PTE | TTFT ms | TPOT ms | Total latency ms | tokens/s | Status |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
@@ -77,7 +78,7 @@ Results directory: `/mnt/workspace/executorch-npu-eval/qwen_gdn_stage01_20260930
 
 ## GDN stage 1: export cost and error breakdown
 
-Environment: executorch_npu; loads CANN 9.1.0 and `/mnt/workspace/libtorch_delegate/set_env.sh`. The fusion switch is off by default, and the original baseline is not overwritten.
+Environment: executorch_npu; loads CANN 9.1.0 and `<TORCH_DELEGATE_ROOT>/set_env.sh`. The fusion switch is off by default, and the original baseline is not overwritten.
 
 The export times below are compared against historical records; the old full export was not re-run, so this is not a single controlled A/B:
 
@@ -100,10 +101,10 @@ Numerical breakdown (minimum cosine per case):
 
 Current regression verdict: **WARN**. The original thresholds are kept; WARN indicates that numerical drift exists, so no claim of unchanged accuracy can be made on this basis. For a single dynamic GDN PTE, 8 lengths are element-wise identical to the native operator, proving that the conversion path itself passes this targeted check.
 
-Full artifacts, raw logits, and diagnostic records: `/mnt/workspace/executorch-npu-eval/qwen_gdn_stage01_20260930`.
+Full artifacts, raw logits, and diagnostic records: `<EVAL_ROOT>/qwen_gdn_stage01_20260930`.
 ## 2026-09-30T09:08:24.783011+00:00 — Recipes stage 2/3/4 combination — qwen3_5
 
-Results directory: `/mnt/workspace/executorch-npu-eval/qwen_recipe234_20260930/regression/qwen3_5`; see `metadata.json` for configuration/commit/artifact fingerprints.
+Results directory: `<EVAL_ROOT>/qwen_recipe234_20260930/regression/qwen3_5`; see `metadata.json` for configuration/commit/artifact fingerprints.
 
 | Case | Backend | Min cosine vs eager | Min cosine vs initial PTE | top-1 agreement vs PTE | TTFT ms | TPOT ms | Total latency ms | tokens/s | Status |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
@@ -128,10 +129,10 @@ Comparison of PTE vs the optimized eager:
 - medium: minimum cosine 0.99971009, top-1 agreement 100.00%.
 - long: minimum cosine 0.99973002, top-1 agreement 100.00%.
 
-The verdict against the initial baseline is **WARN**; the original thresholds are not relaxed. Artifacts and raw results: `/mnt/workspace/executorch-npu-eval/qwen_recipe234_20260930`.
+The verdict against the initial baseline is **WARN**; the original thresholds are not relaxed. Artifacts and raw results: `<EVAL_ROOT>/qwen_recipe234_20260930`.
 ## 2026-09-30T14:44:35.957546+00:00 — Gemma4 recipes fusion adaptation — gemma4
 
-Results directory: `/mnt/workspace/executorch-npu-eval/gemma_recipe_20260930/regression/gemma4`; see `metadata.json` for configuration/commit/artifact fingerprints.
+Results directory: `<EVAL_ROOT>/gemma_recipe_20260930/regression/gemma4`; see `metadata.json` for configuration/commit/artifact fingerprints.
 
 | Case | Backend | Min cosine vs eager | Min cosine vs initial PTE | top-1 agreement vs PTE | TTFT ms | TPOT ms | Total latency ms | tokens/s | Status |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
@@ -148,7 +149,7 @@ Following the cann-recipes-infer 92d9e1f Gemma4 report: FA v2 (contiguous BNSD, 
 - medium PTE vs the optimized eager: minimum cosine 0.99996993, top-1 agreement 100.00%.
 - long PTE vs the optimized eager: minimum cosine 0.99997646, top-1 agreement 100.00%.
 
-Initial-baseline verdict **WARN**; thresholds are not relaxed. Results `/mnt/workspace/executorch-npu-eval/gemma_recipe_20260930`; the large PTE/PTD files are stored in `/tmp/gemma_recipe_20260930/pte`, with artifacts/pte as symlinks, and have not yet been backed up to a persistent volume.
+Initial-baseline verdict **WARN**; thresholds are not relaxed. Results `<EVAL_ROOT>/gemma_recipe_20260930`; the large PTE/PTD files are stored in `/tmp/gemma_recipe_20260930/pte`, with artifacts/pte as symlinks, and have not yet been backed up to a persistent volume.
 
 ## 2026-10-10 — vLLM Ascend single-card comparison
 
@@ -169,7 +170,7 @@ Concurrent limited-batch output throughput (512 input/32 output per request): Ge
 
 Gemma4 required two compatibility fixes: quant_method attribute protection for BF16 vision initialization, and the paged-cache path for the first prefill with shared KV. Across single-request and concurrent runs, 10 targeted attention comparisons produced element-wise identical outputs; model weights and the shared-KV structure are retained. Gemma4 long's final token and the concurrent outputs show differences; no full numerical regression/MMLU was run, so no claim of unchanged accuracy is made. Qwen eager/graph outputs for the three cases and the concurrent runs are consistent.
 
-The historical PTE uses fixed trajectories, while this vLLM run uses free greedy generation; the input token IDs are exactly the same as the historical baseline, but this is not a strict same-trajectory A/B. The historical recipes verdict remains WARN; the data is retained and not overwritten. Full eager/graph comparisons, configuration, patches, per-run raw data, and reproduction scripts: `/mnt/workspace/executorch-npu-eval/vllm_compare_20261010/REPORT.md`.
+The historical PTE uses fixed trajectories, while this vLLM run uses free greedy generation; the input token IDs are exactly the same as the historical baseline, but this is not a strict same-trajectory A/B. The historical recipes verdict remains WARN; the data is retained and not overwritten. Full eager/graph comparisons, configuration, patches, per-run raw data, and reproduction scripts: `<EVAL_ROOT>/vllm_compare_20261010/REPORT.md`.
 
 
 ## 2026-10-12 — msprof collection
@@ -178,7 +179,7 @@ Uses the retained full PTE/PTD of Gemma4 recipes and Qwen3.5 recipes234, with SH
 
 Results for all three cases of both models and the timeline/operator CSVs have been exported; the collection includes loading and warmup, and profiled times are not written back to the performance baseline. Qwen exited normally. After Gemma's three result sets completed, a heap-memory exit error occurred while the msprof return code was still 0; the separate long-case supplementary collection status is FAILED, and the cause of the anomaly has not yet been located.
 
-Commands, fingerprints, numerical comparisons, and Chinese-language notes: `/mnt/workspace/executorch-npu-eval/msprof_20261012`; the full raw PROF and exported files are archived at `/mnt/workspace/executorch-npu-eval/msprof_20261012/profiles.tar.gz`.
+Commands, fingerprints, numerical comparisons, and Chinese-language notes: `<EVAL_ROOT>/msprof_20261012`; the full raw PROF and exported files are archived at `<EVAL_ROOT>/msprof_20261012/profiles.tar.gz`.
 
 Supplementary comparison: the same standalone Gemma long case exits normally (exit=0) without msprof, while both the original msprof collection and the separate supplementary collection hit an exit error after the full results were written. The six sets of logits for both models are element-wise identical to the retained optimized PTE results; the root cause of the anomaly has not yet been located.
 
@@ -187,11 +188,12 @@ Supplementary comparison: the same standalone Gemma long case exits normally (ex
 
 The original full PT2, the actual TorchDelegate GE conversion, current torch_npu native targeted profiling, and the existing PTE trace have all been reviewed. The native scatter_update_ has only Scatter; the functional Scatter in the PTE introduces 12 KV TensorMoves. The explicit Linear copy_ is eliminated in the graph, but decode still has 36 recurrent-state Transposes; the 18 IR TensorMoves of the functional GDN are not issued separately, so IR counts cannot substitute for task counts. Address-level attribution of the trailing 60 MiB D2D remains to be confirmed.
 
-Evidence and re-analysis report: /mnt/workspace/executorch-npu-eval/msprof_20261012/cache_reanalysis/evidence. The model/PTE were not modified.
+Evidence and re-analysis report: `<EVAL_ROOT>/msprof_20261012/cache_reanalysis/evidence`. The model/PTE were not modified.
 
 
 ### 2026-10-12: Custom GE Scatter cache in-place update pass (subgraph prototype)
-- skill: ge-fusion-pass-skill, GitCode master e7a4876f72724382aab1d659413d054205f42dd2; case: /mnt/workspace/executorch-npu-eval/ge_scatter_reinplace_20261012.
+
+- skill: ge-fusion-pass-skill, GitCode master `<COMMIT>`; case: `<EVAL_ROOT>/ge_scatter_reinplace_20261012`.
 - The C++ graph pass short-circuits explicitly permitted Data→TensorMove→Scatter into Data→Scatter at BeforeInferShape. Loaded as a private OPP; without permission nothing is replaced by default, and it skips cases where the old cache is still read by other paths.
 - Real PT2→PTE→NPU: BF16 [1,2,5120,256] cache, 16 rounds across baseline/custom, with the full cache and read results bit-identical; the skill's three graph checks and eight output comparisons passed.
 - Final PreRunAfterBuild graphs: TensorMove drops from 1 to 0 for both prefill/decode, while the old-cache observer negative case stays at 1; device task counts and whole-network speedup were not measured.
@@ -206,19 +208,19 @@ The data is still the 2026-10-12 full-PTE collection, official rounds prefill4/d
 - Cast: prefill 269 / 2.19472ms, decode 208 / 0.32176ms. The 97 decode FLOAT→BF16 scalar Casts all come from lifted constants, so constant folding should be investigated; numerically sensitive conversions for convolution, normalization, gating, etc. cannot simply be removed.
 - Transpose: prefill 79 / 1.26728ms, decode 36 / 0.34558ms. All decode entries swap the last two axes of the GDN state before and after across 18 layers; a unified state storage layout is worth investigating.
 Cumulative task time is not directly savable end-to-end latency. Follow-up focus areas are full causal-conv chain fusion, GDN state layout, constant Casts, prefill trailing slices, and LMhead-related conversions.
-Evidence directory: /mnt/workspace/executorch-npu-eval/msprof_20261012/analysis_iterations_3_63, with the full GE traceability in cache_reanalysis.
+Evidence directory: `<EVAL_ROOT>/msprof_20261012/analysis_iterations_3_63`, with the full GE traceability in cache_reanalysis.
 
 
 ## 2026-10-13 — Qwen3.5 GDN state layout validation started
 
 Runs serially under nohup: layout tests → full PT2 export → PTE compilation from the saved PT2 → old/new PTE accuracy and performance comparison → current eager validation → old/new msprof collection → report. Only the BF16 state [B,H,V,K] layout is validated, with scalar Cast folding disabled in the PTE export process; the full recipes234 baseline is retained and re-measured. batch=1, cache=5120, inputs 128/512/2048, output 32, 1 warmup, 3 official measurements, with fixed inputs and token trajectories; profiling is collected separately. The focus is on counting actual device GDN state Transposes, TensorMoves grouped by shape, and asynchronous D2D copies.
 
-Task and logs: /mnt/workspace/executorch-npu-eval/gdn_state_layout_20261013; large artifacts: /tmp/gdn_state_layout_20261013. The source snapshot and SHA256 are frozen, and any step failure stops automatically. Results will be appended after completion.
+Task and logs: `<EVAL_ROOT>/gdn_state_layout_20261013`; large artifacts: /tmp/gdn_state_layout_20261013. The source snapshot and SHA256 are frozen, and any step failure stops automatically. Results will be appended after completion.
 
 
 ## 2026-10-13 — Qwen3.5 GDN state layout validation interrupted
 
-Error: `RuntimeError('layout_tests exit=1; see logs/layout_tests.log')`. Evidence directory: `/mnt/workspace/executorch-npu-eval/gdn_state_layout_20261013`. Previous baselines and historical WARNs are retained.
+Error: `RuntimeError('layout_tests exit=1; see logs/layout_tests.log')`. Evidence directory: `<EVAL_ROOT>/gdn_state_layout_20261013`. Previous baselines and historical WARNs are retained.
 
 
 ## 2026-10-13 — Qwen3.5 GDN layout and scalar Cast folding joint validation started
@@ -227,22 +229,22 @@ At the user's request, the existing scalar Cast folding is enabled while validat
 
 Serial under nohup: GDN and Cast unit tests → PT2 save → PTE compilation → old/new accuracy and performance validation → current eager validation → old/new msprof → report. The full recipes234 baseline is retained and re-measured; cache5120, batch1, inputs 128/512/2048, output 32, 1 warmup, 3 official runs. The focus is on recording changes in Transpose, TensorMove, D2D, and Cast, plus the actual number of scalar folds. Performance is the joint gain of the two modifications and cannot be attributed individually.
 
-Task directory: /mnt/workspace/executorch-npu-eval/gdn_state_cast_20261013; large artifacts: /tmp/gdn_state_cast_20261013; results to be appended.
+Task directory: `<EVAL_ROOT>/gdn_state_cast_20261013`; large artifacts: /tmp/gdn_state_cast_20261013; results to be appended.
 
 
 ## 2026-10-13 — Qwen3.5 GDN state layout validation interrupted
 
-Error: `RuntimeError('pte_export exit=1; see logs/pte_export.log')`. Evidence directory: `/mnt/workspace/executorch-npu-eval/gdn_state_cast_20261013`. Previous baselines and historical WARNs are retained.
+Error: `RuntimeError('pte_export exit=1; see logs/pte_export.log')`. Evidence directory: `<EVAL_ROOT>/gdn_state_cast_20261013`. Previous baselines and historical WARNs are retained.
 
 
 ### Qwen3.5 joint validation: resuming from the PTE stage
 
-All 36 GDN/Cast tests passed; the full PT2 export took 65.03 seconds, with both prefill.pt2 and decode.pt2 saved. The first PTE attempt stopped before importing TorchDelegate; the prefill partition recorded 97 scalar Casts actually folded. The background script now preserves the PYTHONPATH set by set_env.sh and prepends the source snapshot; imports of TorchDelegate and of the frozen source have both been verified. The existing PT2 is reused, resuming from the PTE stage under nohup and then running the subsequent accuracy, performance, and profiling steps. The failure scene is preserved at /mnt/workspace/executorch-npu-eval/gdn_state_cast_20261013/attempt_01_environment_failure.
+All 36 GDN/Cast tests passed; the full PT2 export took 65.03 seconds, with both prefill.pt2 and decode.pt2 saved. The first PTE attempt stopped before importing TorchDelegate; the prefill partition recorded 97 scalar Casts actually folded. The background script now preserves the PYTHONPATH set by set_env.sh and prepends the source snapshot; imports of TorchDelegate and of the frozen source have both been verified. The existing PT2 is reused, resuming from the PTE stage under nohup and then running the subsequent accuracy, performance, and profiling steps. The failure scene is preserved at `<EVAL_ROOT>/gdn_state_cast_20261013/attempt_01_environment_failure`.
 
 
 ## 2026-10-13 — Qwen3.5 profiling statistics correction
 
-The first report filtered by the outer Model ID and missed the bulk of decode's static GE tasks under nested Model ID=1. The first report's conclusion of "no new TensorMove" has been withdrawn; its data and scripts are retained at /mnt/workspace/executorch-npu-eval/gdn_state_cast_20261013/reports_before_nested_model_fix. The original collection and the numerical/performance results are unchanged; all device tasks are re-counted over mutually non-overlapping actual iteration time windows, fully verifying 18 GDN and 6 full-attention operators per window. The corrected report below is authoritative.
+The first report filtered by the outer Model ID and missed the bulk of decode's static GE tasks under nested Model ID=1. The first report's conclusion of "no new TensorMove" has been withdrawn; its data and scripts are retained at `<EVAL_ROOT>/gdn_state_cast_20261013/reports_before_nested_model_fix`. The original collection and the numerical/performance results are unchanged; all device tasks are re-counted over mutually non-overlapping actual iteration time windows, fully verifying 18 GDN and 6 full-attention operators per window. The corrected report below is authoritative.
 
 
 ## 2026-10-13 — Qwen3.5 GDN state layout and scalar Cast folding validation
@@ -273,8 +275,8 @@ Actual scalar Cast fold counts per compilation partition: [97, 97]. Both optimiz
 
 The initial eager comparison, current eager comparison, old-PTE re-measurement stability, and per-run accuracy and performance ranges are also recorded. The historical recipes234 WARN against the initial eager is not overwritten. Profiling is counted by actual device tasks, shape, copy direction, and size; the number of TensorMove nodes in the IR alone cannot establish that data movement actually occurred. Decode's static GE tasks use nested Model ID=1, which differs from the outer step_trace ID, and are included in the same iteration time window; each time window verifies 18 GDN and 6 full-attention operators with no iteration overlap.
 
-Full evidence: `/mnt/workspace/executorch-npu-eval/gdn_state_cast_20261013`; report: `/mnt/workspace/executorch-npu-eval/gdn_state_cast_20261013/reports/comparison.json`.
-Old trace: `/mnt/workspace/executorch-npu-eval/gdn_state_cast_20261013/profiles/current_baseline/raw/PROF_000001_20261013152541501_03519402OCPKNDCB/mindstudio_profiler_output/msprof_20261013152630.json`; new trace: `/mnt/workspace/executorch-npu-eval/gdn_state_cast_20261013/profiles/native_gdn_layout/raw/PROF_000001_20261013152708619_03519829RFLHBMNJ/mindstudio_profiler_output/msprof_20261013152755.json`.
+Full evidence: `<EVAL_ROOT>/gdn_state_cast_20261013`; report: `<EVAL_ROOT>/gdn_state_cast_20261013/reports/comparison.json`.
+Old trace: `<EVAL_ROOT>/gdn_state_cast_20261013/profiles/current_baseline/raw/PROF_000001_20261013152541501_03519402OCPKNDCB/mindstudio_profiler_output/msprof_20261013152630.json`; new trace: `<EVAL_ROOT>/gdn_state_cast_20261013/profiles/native_gdn_layout/raw/PROF_000001_20261013152708619_03519829RFLHBMNJ/mindstudio_profiler_output/msprof_20261013152755.json`.
 
 ### Source analysis of the 18 new decode state TensorMoves
 
@@ -297,14 +299,14 @@ The isolated build on CANN9.1/910B3 passed. GDN baseline/custom produced 16 sets
 
 Single-layer session, official decode iteration 9: state TensorMove baseline 1 / 7.58us, custom 0; 512KiB D2D is 0 across the entire capture range on both sides, so the copy was not shifted to output DMA. The runtime current/next implementation was not modified.
 
-This is single-layer prototype validation and does not mean the full Qwen has eliminated the 18 state copies or already has whole-network speedup gains; it has not been integrated into the production compilation path, and the full Qwen/Gemma have not been recompiled. External address aliasing, failure rollback, and independent control-edge/subgraph fault injection are not covered; G3 DEGRADED/NOT_RUN. Source, validation, and the step-by-step matrix: /mnt/workspace/executorch-npu-eval/ge_cache_reinplace_20261013.
+This is single-layer prototype validation and does not mean the full Qwen has eliminated the 18 state copies or already has whole-network speedup gains; it has not been integrated into the production compilation path, and the full Qwen/Gemma have not been recompiled. External address aliasing, failure rollback, and independent control-edge/subgraph fault injection are not covered; G3 DEGRADED/NOT_RUN. Source, validation, and the step-by-step matrix: `<EVAL_ROOT>/ge_cache_reinplace_20261013`.
 
 
 ## 2026-10-13 — Qwen GDN GE pass whole-network compilation validation started
 
 With user authorization, runs serially under nohup: decode GE input audit → full PTE compilation → accuracy/performance re-test without and with the pass → msprof on both sides → report. Reuses the full prefill/decode PT2 in /tmp/gdn_state_cast_20261013/pt2 and the frozen source; compared against the current layout-unification + Cast-folding PTE, only decode's 18 owned recurrent state inputs are allowed to be made in-place, with prefill/Scatter unchanged. cache5120, inputs 128/512/2048, output 32, batch1, 1 warmup, 3 official measurements; fixed inputs and trajectories; the same-source eager reference reuses the previous round's results. The focus is on verifying the 18 state TensorMoves and 512KiB D2D across the entire capture range.
 
-Task directory: /mnt/workspace/executorch-npu-eval/qwen_ge_cache_reinplace_20261013; large artifacts: /tmp/qwen_ge_cache_reinplace_20261013. The original baseline and PT2 are retained; results to be appended.
+Task directory: `<EVAL_ROOT>/qwen_ge_cache_reinplace_20261013`; large artifacts: /tmp/qwen_ge_cache_reinplace_20261013. The original baseline and PT2 are retained; results to be appended.
 
 
 ## 2026-10-13 — Qwen3.5 full-model GDN GE pass validation
@@ -339,8 +341,8 @@ New 512KiB state D2D events across the entire capture range: 3348.
 
 The initial eager comparison, current eager comparison, old-PTE re-measurement stability, and per-run accuracy and performance ranges are also recorded. The historical recipes234 WARN against the initial eager is not overwritten. Profiling is counted by actual device tasks, shape, copy direction, and size; the number of TensorMove nodes in the IR alone cannot establish that data movement actually occurred. Decode's static GE tasks use nested Model ID=1, which differs from the outer step_trace ID, and are included in the same iteration time window; each time window verifies 18 GDN and 6 full-attention operators with no iteration overlap.
 
-Full evidence: `/mnt/workspace/executorch-npu-eval/qwen_ge_cache_reinplace_20261013`; report: `/mnt/workspace/executorch-npu-eval/qwen_ge_cache_reinplace_20261013/reports/comparison.json`.
-Old trace: `/mnt/workspace/executorch-npu-eval/qwen_ge_cache_reinplace_20261013/profiles/without_pass/raw/PROF_000001_20261013192758665_03559383PCRQKRFN/mindstudio_profiler_output/msprof_20261013192844.json`; new trace: `/mnt/workspace/executorch-npu-eval/qwen_ge_cache_reinplace_20261013/profiles/with_pass/raw/PROF_000001_20261013192919780_03559803MHHIPBKP/mindstudio_profiler_output/msprof_20261013193006.json`.
+Full evidence: `<EVAL_ROOT>/qwen_ge_cache_reinplace_20261013`; report: `<EVAL_ROOT>/qwen_ge_cache_reinplace_20261013/reports/comparison.json`.
+Old trace: `<EVAL_ROOT>/qwen_ge_cache_reinplace_20261013/profiles/without_pass/raw/PROF_000001_20261013192758665_03559383PCRQKRFN/mindstudio_profiler_output/msprof_20261013192844.json`; new trace: `<EVAL_ROOT>/qwen_ge_cache_reinplace_20261013/profiles/with_pass/raw/PROF_000001_20261013192919780_03559803MHHIPBKP/mindstudio_profiler_output/msprof_20261013193006.json`.
 
 
 ## 2026-10-13 — Qwen prefill/decode single-buffer state validation
@@ -355,7 +357,7 @@ Inputs 128/512/2048, output 32; performance with 1 warmup and 3 measurements tak
 | long | 112.051→109.705 | 10.290→9.750 | 432.258→410.988 | 74.030→77.861 | PASS |
 
 512 KiB state D2D across all captures: 3348 → 0.
-Acceptance passed: True. Full evidence: `/mnt/workspace/executorch-npu-eval/state_single_buffer_20261013/full`.
+Acceptance passed: True. Full evidence: `<EVAL_ROOT>/state_single_buffer_20261013/full`.
 
 State movement is attributed by shape and size; 18 GDN and 6 Full Attention operators are verified per window.
 
@@ -377,7 +379,7 @@ Analysis conclusion: the previously observed +8.17% total-latency regression on 
 
 For the selected short decode iteration with profiling: cumulative operator time 5195.66→5193.04 μs, cumulative asynchronous copy time 170.64→20.78 μs. This supports that data movement did decrease, but these values come from separate profiling and cannot directly substitute for unprofiled request latency.
 
-The first re-test in this round was interrupted because /mnt/workspace filled up; it is preserved in full at /tmp/qwen_perf_recheck_20261013/attempt1_disk_full and is excluded from the statistics above. The valid re-test exited with code 0, with 168 measurements in total, and all logits are bit-identical to the retained baseline.
+The first re-test in this round was interrupted because the evaluation work disk filled up; it is preserved in full at /tmp/qwen_perf_recheck_20261013/attempt1_disk_full and is excluded from the statistics above. The valid re-test exited with code 0, with 168 measurements in total, and all logits are bit-identical to the retained baseline.
 
 
 ## 2026-10-14 — Qwen single-buffer alternating performance re-test
@@ -396,14 +398,14 @@ Raw per-run measurements, paired results, and environment snapshot: `/tmp/qwen_p
 
 ## 2026-10-16 — Full evaluation of both models on the latest code started
 
-Source `f37cb9b56d603e6b2b72da0c05310770698b2339` plus the workspace modifications at launch; snapshot: `/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/source`. Background PID `3934960`.
+Source `<COMMIT>` plus the workspace modifications at launch; snapshot: `<EVAL_ROOT>/latest_mmlu_perf_20261016/source`.
 Runs serially: rebuild, PT2→PTE, full 5-shot MMLU, and fixed-trajectory performance tests. No completed results for this round yet.
-Task status and logs: `/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/status.json`, `/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/run.log`; results are appended after each model completes.
+Task status and logs: `<EVAL_ROOT>/latest_mmlu_perf_20261016/status.json`, `<EVAL_ROOT>/latest_mmlu_perf_20261016/run.log`; results are appended after each model completes.
 
 
 ## 2026-10-16 — Latest-code MMLU and performance — gemma4
 
-The source snapshot is based on `f37cb9b56d603e6b2b72da0c05310770698b2339` plus all uncommitted modifications at launch; provenance and SHA256: `/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/source_manifest.json`.
+The source snapshot is based on `<COMMIT>` plus all uncommitted modifications at launch; provenance and SHA256: `<EVAL_ROOT>/latest_mmlu_perf_20261016/source_manifest.json`.
 The runner is rebuilt from that snapshot and PT2→PTE is re-exported; executed through the current repository's default compilation entry, with no additional experimental GE pass injected.
 BF16, batch=1, cache=5120. Full MMLU: 57 subjects, 14,042 questions, 5-shot, reusing historical token inputs, with no truncation and no sampling.
 
@@ -413,7 +415,7 @@ BF16, batch=1, cache=5120. Full MMLU: 57 subjects, 14,042 questions, 5-shot, reu
 | Accuracy | 48.8036% | 48.9745% | -0.1709 pp |
 
 Answer agreement rate: 97.7354%; 112 previously correct now wrong, 88 previously wrong now correct.
-Per-question scores, predictions, and per-subject results: `/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/gemma4/mmlu/summary.jsonl`, `/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/gemma4/mmlu/summary.json`.
+Per-question scores, predictions, and per-subject results: `<EVAL_ROOT>/latest_mmlu_perf_20261016/gemma4/mmlu/summary.jsonl`, `<EVAL_ROOT>/latest_mmlu_perf_20261016/gemma4/mmlu/summary.json`.
 
 Performance is a separate unprofiled fixed-trajectory test; inputs 128/512/2048, output 32, 3 warmups and 7 measurements. Model loading and logits diagnostic snapshots are excluded from the four metrics.
 
@@ -423,18 +425,18 @@ Performance is a separate unprofiled fixed-trajectory test; inputs 128/512/2048,
 | medium (512) | 88.830 | 29.350 | 1000.238 | 31.992 | 0.99997083 | 100.00% | WARN |
 | long (2048) | 200.617 | 33.801 | 1247.631 | 25.649 | 0.99997545 | 100.00% | WARN |
 
-Full source, environment, PT2/PTE fingerprints, and per-stage logs: `/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/gemma4`; see `artifacts.json` for the shared runner fingerprint.
+Full source, environment, PT2/PTE fingerprints, and per-stage logs: `<EVAL_ROOT>/latest_mmlu_perf_20261016/gemma4`; see `artifacts.json` for the shared runner fingerprint.
 Historical numerical baselines and WARNs are all retained; thresholds are not relaxed. The wall-clock time of full scoring includes loading and is not used as the fixed-trajectory inference latency above.
 
 
 ## 2026-10-16 — qwen3_5 latest-code evaluation interrupted
 
-Error: `CalledProcessError(1, ['/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/runner', 'session', '/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/qwen3_5/pte/model.pte', '/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/qwen3_5/pte/ascend.weights.package.ge_aot.ptd', 'prefill', '/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/qwen3_5/performance/inputs/short.i64', '/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/qwen3_5/performance/inputs/short.positions.i64', 'decode', '128', '1,1', '32', '0', 'light_eval', '--max-seq-len', '5120', '--eval-output', '/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/qwen3_5/performance/pte', '--warmup', '3', '--repeats', '7', '--causal-mask', '--eval-manifest', '/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/qwen3_5/performance/pte/cases.tsv'])`. Logs: `/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/logs`. Partial scoring is not marked as complete; evaluation of the other model continues.
+Error: `CalledProcessError(1, ['<EVAL_ROOT>/latest_mmlu_perf_20261016/runner', 'session', '<EVAL_ROOT>/latest_mmlu_perf_20261016/qwen3_5/pte/model.pte', '<EVAL_ROOT>/latest_mmlu_perf_20261016/qwen3_5/pte/ascend.weights.package.ge_aot.ptd', 'prefill', '<EVAL_ROOT>/latest_mmlu_perf_20261016/qwen3_5/performance/inputs/short.i64', '<EVAL_ROOT>/latest_mmlu_perf_20261016/qwen3_5/performance/inputs/short.positions.i64', 'decode', '128', '1,1', '32', '0', 'light_eval', '--max-seq-len', '5120', '--eval-output', '<EVAL_ROOT>/latest_mmlu_perf_20261016/qwen3_5/performance/pte', '--warmup', '3', '--repeats', '7', '--causal-mask', '--eval-manifest', '<EVAL_ROOT>/latest_mmlu_perf_20261016/qwen3_5/performance/pte/cases.tsv'])`. Logs: `<EVAL_ROOT>/latest_mmlu_perf_20261016/logs`. Partial scoring is not marked as complete; evaluation of the other model continues.
 
 
 ## 2026-10-16 — Qwen3.5 full MMLU resumed independently
 
-The original task's decode performance check failed; scoring uses prefill, which passed the smoke test. The resumed run PID is `3974189`, reusing and verifying this round's PTE/PTD and runner without redoing the export. No complete Qwen score yet.
+The original task's decode performance check failed; scoring uses prefill, which passed the smoke test. The resumed run reuses and verifies this round's PTE/PTD and runner without redoing the export. No complete Qwen score yet.
 
 
 ## 2026-10-16 — Qwen3.5 full MMLU resumed-run results
@@ -446,28 +448,28 @@ MMLU: **41.2263% (5789/14042)**.
 Relative to the historical standard PTE: +0.1139 pp; answer agreement rate 98.5472%.
 54 previously correct now wrong; 70 previously wrong now correct.
 
-Per-question and per-subject results: `/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/qwen3_5/mmlu/summary.jsonl`, `/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/qwen3_5/mmlu/summary.json`.
+Per-question and per-subject results: `<EVAL_ROOT>/latest_mmlu_perf_20261016/qwen3_5/mmlu/summary.jsonl`, `<EVAL_ROOT>/latest_mmlu_perf_20261016/qwen3_5/mmlu/summary.json`.
 The performance evaluation still fails: `decode logits must be valid float32 or bfloat16 with vocabulary last`; there are no valid complete performance results, so the four metrics cannot be reported.
-Original failure log: `/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/qwen3_5/performance/pte/runner.log`.
+Original failure log: `<EVAL_ROOT>/latest_mmlu_perf_20261016/qwen3_5/performance/pte/runner.log`.
 This section only marks the full MMLU as complete; it does not mark the decode performance issue as passed.
 
 
 ## 2026-10-16 — Qwen decode NaN isolation control started
 
 Reproduced: all 248,320 prefill logits are finite; all 248,320 logits of the first decode step are NaN, with normal shape/dtype. Cross combinations of old/new artifacts and runtimes are all rejected by the ABI check, so no attribution can be made on that basis.
-The isolation control changes only decode's 18 recurrent states to double, reusing this round's PT2; all other model computation, weights, and the compilation entry are unchanged. Repository source is not modified and the scored PTE is not overwritten. PID `3990154`, directory: `/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/state_alias_control`. No control conclusion yet.
+The isolation control changes only decode's 18 recurrent states to double, reusing this round's PT2; all other model computation, weights, and the compilation entry are unchanged. Repository source is not modified and the scored PTE is not overwritten. Directory: `<EVAL_ROOT>/latest_mmlu_perf_20261016/state_alias_control`. No control conclusion yet.
 
 
 ## 2026-10-16 — Qwen decode NaN isolation control started
 
 Reproduced: all 248,320 prefill logits are finite; all 248,320 logits of the first decode step are NaN, with normal shape/dtype. Cross combinations of old/new artifacts and runtimes are all rejected by the ABI check, so no attribution can be made on that basis.
-The isolation control changes only decode's 18 recurrent states to double, reusing this round's PT2; all other model computation, weights, and the compilation entry are unchanged. Repository source is not modified and the scored PTE is not overwritten. PID `3995653`, directory: `/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/state_alias_control`. No control conclusion yet.
+The isolation control changes only decode's 18 recurrent states to double, reusing this round's PT2; all other model computation, weights, and the compilation entry are unchanged. Repository source is not modified and the scored PTE is not overwritten. Directory: `<EVAL_ROOT>/latest_mmlu_perf_20261016/state_alias_control`. No control conclusion yet.
 
 
 ## 2026-10-16 — Qwen decode NaN isolation control started
 
 Reproduced: all 248,320 prefill logits are finite; all 248,320 logits of the first decode step are NaN, with normal shape/dtype. Cross combinations of old/new artifacts and runtimes are all rejected by the ABI check, so no attribution can be made on that basis.
-The isolation control changes only decode's 18 recurrent states to double, reusing this round's PT2; all other model computation, weights, and the compilation entry are unchanged. Repository source is not modified and the scored PTE is not overwritten. PID `4003672`, directory: `/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/state_alias_control`. No control conclusion yet.
+The isolation control changes only decode's 18 recurrent states to double, reusing this round's PT2; all other model computation, weights, and the compilation entry are unchanged. Repository source is not modified and the scored PTE is not overwritten. Directory: `<EVAL_ROOT>/latest_mmlu_perf_20261016/state_alias_control`. No control conclusion yet.
 
 
 ## 2026-10-16 — Qwen decode recurrent state double-buffer control results
@@ -480,14 +482,14 @@ This is an isolated diagnostic control and does not replace the original latest-
 | medium | 49.163 | 9.571 | 346.272 | 92.413 | WARN |
 | long | 104.704 | 9.174 | 389.291 | 82.201 | WARN |
 
-Only the buffer mode of the decode recurrent state is changed. Full evidence: `/mnt/workspace/executorch-npu-eval/latest_mmlu_perf_20261016/state_alias_control`.
+Only the buffer mode of the decode recurrent state is changed. Full evidence: `<EVAL_ROOT>/latest_mmlu_perf_20261016/state_alias_control`.
 If this control passes, it only shows that the issue is related to that binding path; it cannot yet be localized to a specific CANN/runtime operation.
 
 
 ## 2026-10-19 — Qwen single buffer decision defect confirmed
 
 With the same October 16 PTE/PTD and the same diagnostic runtime, single produced all-NaN on the first decode; changing only the runtime binding of the 18 decode recurrent states to double after loading yields finite output. No OM was recompiled, ruling out recompilation and old/new ABI differences as explanations for this control.
-A formal compiler fix is being validated: functional GDN that keeps TensorMove does not declare boundary co-location and falls back to double; genuine direct references and paths that do not read the old state keep single. Evidence: `/mnt/workspace/executorch-npu-eval/single_buffer_fix_20261019`.
+A formal compiler fix is being validated: functional GDN that keeps TensorMove does not declare boundary co-location and falls back to double; genuine direct references and paths that do not read the old state keep single. Evidence: `<EVAL_ROOT>/single_buffer_fix_20261019`.
 
 
 ## 2026-10-19 — Qwen recurrent state single-buffer decision fix and double-buffer fallback
@@ -503,7 +505,7 @@ Before the fix, 2 regression cases failed and 1 passed; after the fix, the state
 | medium | 50.786 | 9.514 | 344.986 | 92.757 | WARN |
 | long | 105.044 | 9.307 | 393.499 | 81.322 | WARN |
 
-Applied patch: `/mnt/workspace/executorch-npu-eval/single_buffer_fix_20261019/fix.diff`; new artifacts: `/mnt/workspace/executorch-npu-eval/single_buffer_fix_20261019/pte`; full evidence: `/mnt/workspace/executorch-npu-eval/single_buffer_fix_20261019`.
+Applied patch: `<EVAL_ROOT>/single_buffer_fix_20261019/fix.diff`; new artifacts: `<EVAL_ROOT>/single_buffer_fix_20261019/pte`; full evidence: `<EVAL_ROOT>/single_buffer_fix_20261019`.
 The full MMLU was not re-run in this round; the previous score comes from the original October 16 artifacts and cannot be labeled as a re-test result of the new artifacts.
 
 
@@ -520,12 +522,12 @@ A normal Qwen export actually rewrites 18 Data→TensorMove→GDN occurrences in
 | long | 9.626 | 11.821 | 18.57% | 110.039 | 78.330 |
 
 The gains in the table are measured from same-day sequential runs and do not mean frequency/load noise has been ruled out. Graph-rewrite evidence alone is not equivalent to runtime task elimination; without msprof collection, no final TensorMove task count is claimed.
-New artifacts: `/mnt/workspace/executorch-npu-eval/gdn_reinplace_integration_20261019/pte`; full evidence and patch: `/mnt/workspace/executorch-npu-eval/gdn_reinplace_integration_20261019`; the safe double-buffer artifacts are retained: `/mnt/workspace/executorch-npu-eval/single_buffer_fix_20261019/pte`.
+New artifacts: `<EVAL_ROOT>/gdn_reinplace_integration_20261019/pte`; full evidence and patch: `<EVAL_ROOT>/gdn_reinplace_integration_20261019`; the safe double-buffer artifacts are retained: `<EVAL_ROOT>/single_buffer_fix_20261019/pte`.
 
 
 ## 2026-10-19 — single buffer / reinplace scheme withdrawn at the user's request
 
-The current code uniformly restores the current/next double buffer and removes the Python GE in-place rewrite, automatic single planning, the manifest buffer_mode field, and the runtime co-located binding branch. The original model adaptation, fusion, state contracts, and evaluation tools are retained. Previous single buffer / reinplace results serve only as historical experiment records and no longer represent the current default implementation. The buffer_mode field in old experimental PTEs will be rejected; they must be re-exported and used with the runtime rebuilt in this round. Pre-rollback backup and patch: `/mnt/workspace/executorch-npu-eval/double_buffer_rollback_20261019`; build and regression validation are in progress.
+The current code uniformly restores the current/next double buffer and removes the Python GE in-place rewrite, automatic single planning, the manifest buffer_mode field, and the runtime co-located binding branch. The original model adaptation, fusion, state contracts, and evaluation tools are retained. Previous single buffer / reinplace results serve only as historical experiment records and no longer represent the current default implementation. The buffer_mode field in old experimental PTEs will be rejected; they must be re-exported and used with the runtime rebuilt in this round. Pre-rollback backup and patch: `<EVAL_ROOT>/double_buffer_rollback_20261019`; build and regression validation are in progress.
 
 
 ## 2026-10-19 — Double-buffer rollback validation completed
@@ -534,19 +536,19 @@ The single buffer / reinplace code and its dedicated tests have been withdrawn, 
 
 The runtime is rebuilt from the current rollback code and Qwen exports normally: the 18 decode GDNs keep TensorMove, and no state contract contains buffer_mode any more. 3 input types × 7 runs × 32 tokens are all finite, with logits bit-identical to the validated safe double control. The original numerical WARN and thresholds are retained. Gemma was not re-exported and the full MMLU was not re-run in this round.
 
-Current runtime: `/mnt/workspace/executorch_npu/build/release/executorch_npu_stateful_runner`; new Qwen PTE: `/mnt/workspace/executorch-npu-eval/double_buffer_rollback_20261019/pte`; evidence and rollback patch: `/mnt/workspace/executorch-npu-eval/double_buffer_rollback_20261019`.
+Current runtime: `<REPO_ROOT>/executorch_npu/build/release/executorch_npu_stateful_runner`; new Qwen PTE: `<EVAL_ROOT>/double_buffer_rollback_20261019/pte`; evidence and rollback patch: `<EVAL_ROOT>/double_buffer_rollback_20261019`.
 
 
 ## 2026-10-19 — Full evaluation of both models on the current double buffer started
 
-Source `f37cb9b56d603e6b2b72da0c05310770698b2339` plus the workspace modifications at launch; snapshot: `/mnt/workspace/executorch-npu-eval/double_buffer_mmlu_perf_20261019/source`. Background PID `12041`.
+Source `<COMMIT>` plus the workspace modifications at launch; snapshot: `<EVAL_ROOT>/double_buffer_mmlu_perf_20261019/source`.
 Freezes the current double-buffer code and rebuilds the runner; Gemma re-exports the PTE, while Qwen reuses the double-buffer artifacts verified for source consistency. Both models re-run the full 57-subject / 14,042-question / 5-shot MMLU and the fixed-trajectory performance tests. No completed results for this round yet.
-Task status and logs: `/mnt/workspace/executorch-npu-eval/double_buffer_mmlu_perf_20261019/status.json`, `/mnt/workspace/executorch-npu-eval/double_buffer_mmlu_perf_20261019/run.log`; results are appended after each model completes.
+Task status and logs: `<EVAL_ROOT>/double_buffer_mmlu_perf_20261019/status.json`, `<EVAL_ROOT>/double_buffer_mmlu_perf_20261019/run.log`; results are appended after each model completes.
 
 
 ## 2026-10-19 — Current double-buffer full MMLU and performance — gemma4
 
-The source snapshot is based on `f37cb9b56d603e6b2b72da0c05310770698b2339` plus all uncommitted modifications at launch; provenance and SHA256: `/mnt/workspace/executorch-npu-eval/double_buffer_mmlu_perf_20261019/source_manifest.json`.
+The source snapshot is based on `<COMMIT>` plus all uncommitted modifications at launch; provenance and SHA256: `<EVAL_ROOT>/double_buffer_mmlu_perf_20261019/source_manifest.json`.
 The runner is rebuilt from that snapshot; fixed current/next double buffer, swapped on success, with no buffer_mode / reinplace.
 Gemma: after verifying the model/export code and PT2 fingerprints, the PTE is re-exported with the current default compiler.
 BF16, batch=1, cache=5120. Full MMLU: 57 subjects, 14,042 questions, 5-shot, reusing historical token inputs, with no truncation and no sampling.
@@ -557,7 +559,7 @@ BF16, batch=1, cache=5120. Full MMLU: 57 subjects, 14,042 questions, 5-shot, reu
 | Accuracy | 48.8036% | 48.9745% | -0.1709 pp |
 
 Answer agreement rate: 97.7354%; 112 previously correct now wrong, 88 previously wrong now correct.
-Per-question scores, predictions, and per-subject results: `/mnt/workspace/executorch-npu-eval/double_buffer_mmlu_perf_20261019/gemma4/mmlu/summary.jsonl`, `/mnt/workspace/executorch-npu-eval/double_buffer_mmlu_perf_20261019/gemma4/mmlu/summary.json`.
+Per-question scores, predictions, and per-subject results: `<EVAL_ROOT>/double_buffer_mmlu_perf_20261019/gemma4/mmlu/summary.jsonl`, `<EVAL_ROOT>/double_buffer_mmlu_perf_20261019/gemma4/mmlu/summary.json`.
 
 Performance is a separate unprofiled fixed-trajectory test; inputs 128/512/2048, output 32, 3 warmups and 7 measurements. Model loading and logits diagnostic snapshots are excluded from the four metrics.
 
@@ -567,13 +569,13 @@ Performance is a separate unprofiled fixed-trajectory test; inputs 128/512/2048,
 | medium (512) | 98.056 | 29.320 | 1006.293 | 31.800 | 0.99997083 | 100.00% | WARN |
 | long (2048) | 215.141 | 32.893 | 1232.509 | 25.963 | 0.99997545 | 100.00% | WARN |
 
-Full source, environment, PT2/PTE fingerprints, and per-stage logs: `/mnt/workspace/executorch-npu-eval/double_buffer_mmlu_perf_20261019/gemma4`; see `artifacts.json` for the shared runner fingerprint.
+Full source, environment, PT2/PTE fingerprints, and per-stage logs: `<EVAL_ROOT>/double_buffer_mmlu_perf_20261019/gemma4`; see `artifacts.json` for the shared runner fingerprint.
 Historical numerical baselines and WARNs are all retained; thresholds are not relaxed. The wall-clock time of full scoring includes loading and is not used as the fixed-trajectory inference latency above.
 
 
 ## 2026-10-19 — Current double-buffer full MMLU and performance — qwen3_5
 
-The source snapshot is based on `f37cb9b56d603e6b2b72da0c05310770698b2339` plus all uncommitted modifications at launch; provenance and SHA256: `/mnt/workspace/executorch-npu-eval/double_buffer_mmlu_perf_20261019/source_manifest.json`.
+The source snapshot is based on `<COMMIT>` plus all uncommitted modifications at launch; provenance and SHA256: `<EVAL_ROOT>/double_buffer_mmlu_perf_20261019/source_manifest.json`.
 The runner is rebuilt from that snapshot; fixed current/next double buffer, swapped on success, with no buffer_mode / reinplace.
 Qwen: item-by-item source verification matches the double-buffer artifacts that passed regression; that PTE is reused, and this round re-scores and re-measures performance.
 BF16, batch=1, cache=5120. Full MMLU: 57 subjects, 14,042 questions, 5-shot, reusing historical token inputs, with no truncation and no sampling.
@@ -584,7 +586,7 @@ BF16, batch=1, cache=5120. Full MMLU: 57 subjects, 14,042 questions, 5-shot, reu
 | Accuracy | 41.2263% | 41.1124% | +0.1139 pp |
 
 Answer agreement rate: 98.5472%; 54 previously correct now wrong, 70 previously wrong now correct.
-Per-question scores, predictions, and per-subject results: `/mnt/workspace/executorch-npu-eval/double_buffer_mmlu_perf_20261019/qwen3_5/mmlu/summary.jsonl`, `/mnt/workspace/executorch-npu-eval/double_buffer_mmlu_perf_20261019/qwen3_5/mmlu/summary.json`.
+Per-question scores, predictions, and per-subject results: `<EVAL_ROOT>/double_buffer_mmlu_perf_20261019/qwen3_5/mmlu/summary.jsonl`, `<EVAL_ROOT>/double_buffer_mmlu_perf_20261019/qwen3_5/mmlu/summary.json`.
 
 Performance is a separate unprofiled fixed-trajectory test; inputs 128/512/2048, output 32, 3 warmups and 7 measurements. Model loading and logits diagnostic snapshots are excluded from the four metrics.
 
@@ -594,5 +596,5 @@ Performance is a separate unprofiled fixed-trajectory test; inputs 128/512/2048,
 | medium (512) | 54.051 | 9.403 | 345.717 | 92.561 | 0.99968010 | 100.00% | WARN |
 | long (2048) | 113.402 | 9.827 | 418.499 | 76.464 | 0.99964774 | 100.00% | WARN |
 
-Full source, environment, PT2/PTE fingerprints, and per-stage logs: `/mnt/workspace/executorch-npu-eval/double_buffer_mmlu_perf_20261019/qwen3_5`; see `artifacts.json` for the shared runner fingerprint.
+Full source, environment, PT2/PTE fingerprints, and per-stage logs: `<EVAL_ROOT>/double_buffer_mmlu_perf_20261019/qwen3_5`; see `artifacts.json` for the shared runner fingerprint.
 Historical numerical baselines and WARNs are all retained; thresholds are not relaxed. The wall-clock time of full scoring includes loading and is not used as the fixed-trajectory inference latency above.

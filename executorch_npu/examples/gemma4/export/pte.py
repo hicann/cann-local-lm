@@ -47,7 +47,7 @@ def main() -> None:
         precision_mode = None
     else:
         root = args.pt2_dir or Path(
-            os.environ.get("OUT_ROOT", "/mnt/workspace/scratch_gemma4_pd")
+            os.environ.get("OUT_ROOT", "/tmp/gemma4_executorch_npu")
         )
         methods = {"prefill": root / "prefill.pt2", "decode": root / "decode.pt2"}
         output_dir = args.output_dir or root / "pte"

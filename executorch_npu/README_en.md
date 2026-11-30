@@ -26,8 +26,9 @@ Build, export, and runtime are three independent phases that can reside on diffe
 Model export must use the official PyTorch `+cpu` wheel. ExecuTorch-NPU does not install Torch automatically;
 see [Supported Versions](docs/supported_versions_en.md) for the specific combinations.
 
-The export and compilation phases do not require an NPU device to be present: the target chip is passed only via `ACL_SOC_NAME`,
-and only the runtime phase requires a matching NPU, driver, and AscendCL runtime. This mode is called Lite export;
+The export and compilation phases do not require an NPU device to be present: the target chip is passed in through the library API's `acl_soc_name` parameter,
+and the example scripts in this repository additionally accept `ACL_SOC_NAME` / `--acl-soc-name` as a convenience default for that parameter.
+Only the runtime phase requires a matching NPU, driver, and AscendCL runtime. This mode is called Lite export;
 see [Model Export](docs/export_en.md) for the mechanism and constraints.
 
 ## Choose Documentation by Task

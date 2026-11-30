@@ -8,11 +8,11 @@ In the `executorch_npu` environment, pass the model, PTE, and runner paths direc
 
 ```bash
 bash examples/scripts/run_light_eval.sh baseline \
-  --model gemma4 --model-path /mnt/workspace/models/gemma-4-E2B-it \
+  --model gemma4 --model-path /path/to/models/gemma-4-E2B-it \
   --pte-dir /path/to/baseline/pte --output /path/to/light_baseline --stage baseline
 
 bash examples/scripts/run_light_eval.sh run \
-  --model gemma4 --model-path /mnt/workspace/models/gemma-4-E2B-it \
+  --model gemma4 --model-path /path/to/models/gemma-4-E2B-it \
   --pte-dir /path/to/candidate/pte --baseline /path/to/light_baseline \
   --output /path/to/light_stage_01 --stage 'stage_01: optimization details'
 ```

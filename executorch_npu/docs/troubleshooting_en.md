@@ -284,9 +284,8 @@ Identical directory names or `version.info` do not guarantee identical dynamic l
 `ASCEND_HOME_PATH` in the project build directory's `CMakeCache.txt` and the
 `CANN_ENV_SCRIPT` selected by the export script, then inspect the GE/AscendCL paths actually loaded by the new process.
 
-The installation verified in this development environment is `/mnt/workspace/Ascend/cann-9.1.0`.
-In the other installation at `/home/developer/Ascend/cann-9.1.0`, `libgraph_base.so`
-lacks the `ge::ATTR_NAME_RTS_OP_IMPL_TYPE` required by its `librts_engine.so`,
+Two installations of the same version are not necessarily equivalent: in one observed case `libgraph_base.so`
+lacked the `ge::ATTR_NAME_RTS_OP_IMPL_TYPE` required by its `librts_engine.so`,
 which causes the RTS engine to fail to load and manifests as `NetOutput` finding no supported engine.
 Choose a complete, matching installation to start new processes, and avoid mixing Python packages and dynamic libraries from different installations.
 

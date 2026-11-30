@@ -15,7 +15,7 @@ from examples.common.mmlu.evaluate import main as evaluate_main
 
 def main() -> None:
     evaluate_main(
-        Path(os.environ.get("MODEL_PATH", "/mnt/workspace/models/Qwen3.5-0.8B")),
+        Path(os.environ["MODEL_PATH"]),
         mask_window=None,
         causal_mask=True,
         default_namespace="qwen3_5_mmlu",

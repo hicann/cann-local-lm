@@ -19,14 +19,14 @@
 
 | 文档 | 内容 |
 |---|---|
-| [快速开始](quickstart.md) | MobileNetV2构建、导出、Runner编译和NPU验证 |
+| [快速开始](quickstart.md) | 自定义TinyMLP导出、Runner编译和NPU验证 |
 
 ## 操作指南
 
 | 文档 | 内容 |
 |---|---|
 | [源码构建](build.md) | 构建依赖、`build.sh`、wheel产物和安装验证 |
-| [模型导出](export.md) | CPU Torch、TorchAir、torch-delegate、PTE/PTD生成 |
+| [模型导出](export.md) | CPU Torch、TorchAir、torch-delegate、动态shape、PTE/PTD生成 |
 | [C++ 运行](runtime.md) | C++ 编译依赖、设备运行依赖、Module加载和执行 |
 | [故障排查](troubleshooting.md) | 按构建、导出、C++ 编译和NPU运行分类的问题 |
 

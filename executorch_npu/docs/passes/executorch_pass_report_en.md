@@ -13,9 +13,9 @@
 Reproduction command:
 
 ```bash
-cd /Users/a1234/Desktop/executorch
+cd /path/to/executorch
 PYTHONPYCACHEPREFIX=/tmp/executorch-pass-pycache \
-  /Users/a1234/miniforge3/envs/executorch/bin/python3.11 \
+  python3.11 \
   tools/pass_debug/trace_builtin_passes.py \
   --output tools/pass_debug/pass_debug_results.json \
   --readable-output tools/pass_debug/pass_print_readable_diff.md

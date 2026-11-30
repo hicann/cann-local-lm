@@ -21,7 +21,7 @@
 ```python
 class GraphModule(torch.nn.Module):
     def forward(self, p_used_weight: "f32[4, 4][4, 1]cpu", p_used_bias: "f32[4][1]cpu", p_unused_weight: "f32[4, 4][4, 1]cpu", p_unused_bias: "f32[4][1]cpu", x: "f32[1, 4][4, 1]cpu"):
-        # File: /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/nn/modules/linear.py:134 in forward, code: return F.linear(input, self.weight, self.bias)
+        # File: <site-packages>/torch/nn/modules/linear.py:134 in forward, code: return F.linear(input, self.weight, self.bias)
         linear: "f32[1, 4][4, 1]cpu" = torch.ops.aten.linear.default(x, p_used_weight, p_used_bias);  x = p_used_weight = p_used_bias = None
         return (linear,)
 ```
@@ -31,7 +31,7 @@ class GraphModule(torch.nn.Module):
 ```python
 class GraphModule(torch.nn.Module):
     def forward(self, p_used_weight: "f32[4, 4][4, 1]cpu", p_used_bias: "f32[4][1]cpu", x: "f32[1, 4][4, 1]cpu"):
-        # File: /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/nn/modules/linear.py:134 in forward, code: return F.linear(input, self.weight, self.bias)
+        # File: <site-packages>/torch/nn/modules/linear.py:134 in forward, code: return F.linear(input, self.weight, self.bias)
         linear: "f32[1, 4][4, 1]cpu" = torch.ops.aten.linear.default(x, p_used_weight, p_used_bias);  x = p_used_weight = p_used_bias = None
         return (linear,)
 ```
@@ -45,7 +45,7 @@ class GraphModule(torch.nn.Module):
  class GraphModule(torch.nn.Module):
 -    def forward(self, p_used_weight: "f32[4, 4][4, 1]cpu", p_used_bias: "f32[4][1]cpu", p_unused_weight: "f32[4, 4][4, 1]cpu", p_unused_bias: "f32[4][1]cpu", x: "f32[1, 4][4, 1]cpu"):
 +    def forward(self, p_used_weight: "f32[4, 4][4, 1]cpu", p_used_bias: "f32[4][1]cpu", x: "f32[1, 4][4, 1]cpu"):
-         # File: /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/nn/modules/linear.py:134 in forward, code: return F.linear(input, self.weight, self.bias)
+         # File: <site-packages>/torch/nn/modules/linear.py:134 in forward, code: return F.linear(input, self.weight, self.bias)
          linear: "f32[1, 4][4, 1]cpu" = torch.ops.aten.linear.default(x, p_used_weight, p_used_bias);  x = p_used_weight = p_used_bias = None
          return (linear,)
 ```
@@ -331,7 +331,7 @@ class GraphModule(torch.nn.Module):
         # No stacktrace found for following nodes
         sym_size_int_1: "Sym(s6)" = torch.ops.aten.sym_size.int(x, 0)
 
-        # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:347 in forward, code: return torch.ops.aten.add.Tensor(x, x.shape[0] - 1)
+        # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:347 in forward, code: return torch.ops.aten.add.Tensor(x, x.shape[0] - 1)
         sub: "Sym(s6 - 1)" = sym_size_int_1 - 1;  sym_size_int_1 = None
         add: "f32[s6, 2][2, 1]cpu" = torch.ops.aten.add.Tensor(x, sub);  x = sub = None
         return (add,)
@@ -345,7 +345,7 @@ class GraphModule(torch.nn.Module):
         # No stacktrace found for following nodes
         sym_size: "Sym(s6)" = torch.ops.aten.sym_size.int(x, 0)
 
-        # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:347 in forward, code: return torch.ops.aten.add.Tensor(x, x.shape[0] - 1)
+        # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:347 in forward, code: return torch.ops.aten.add.Tensor(x, x.shape[0] - 1)
         sub: "Sym(s6 - 1)" = sym_size - 1;  sym_size = None
         scalar_tensor: "i32[][]cpu" = torch.ops.aten.scalar_tensor.default(sub, dtype = torch.int32);  sub = None
         add: "f32[s6, 2][2, 1]cpu" = torch.ops.aten.add.Tensor(x, scalar_tensor);  x = scalar_tensor = None
@@ -364,7 +364,7 @@ class GraphModule(torch.nn.Module):
 -        sym_size_int_1: "Sym(s6)" = torch.ops.aten.sym_size.int(x, 0)
 +        sym_size: "Sym(s6)" = torch.ops.aten.sym_size.int(x, 0)
 
-         # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:347 in forward, code: return torch.ops.aten.add.Tensor(x, x.shape[0] - 1)
+         # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:347 in forward, code: return torch.ops.aten.add.Tensor(x, x.shape[0] - 1)
 -        sub: "Sym(s6 - 1)" = sym_size_int_1 - 1;  sym_size_int_1 = None
 -        add: "f32[s6, 2][2, 1]cpu" = torch.ops.aten.add.Tensor(x, sub);  x = sub = None
 +        sub: "Sym(s6 - 1)" = sym_size - 1;  sym_size = None
@@ -512,7 +512,7 @@ class <lambda>(torch.nn.Module):
 ```python
 class GraphModule(torch.nn.Module):
     def forward(self, x: "i64[2][1]cpu", y: "f32[2][1]cpu"):
-        # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:395 in forward, code: return torch.ops.aten.add.Tensor(x, y)
+        # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:395 in forward, code: return torch.ops.aten.add.Tensor(x, y)
         add: "f32[2][1]cpu" = torch.ops.aten.add.Tensor(x, y);  x = y = None
         return (add,)
 ```
@@ -522,7 +522,7 @@ class GraphModule(torch.nn.Module):
 ```python
 class GraphModule(torch.nn.Module):
     def forward(self, x: "i64[2][1]cpu", y: "f32[2][1]cpu"):
-        # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:395 in forward, code: return torch.ops.aten.add.Tensor(x, y)
+        # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:395 in forward, code: return torch.ops.aten.add.Tensor(x, y)
         _to_copy: "f32[2][1]cpu" = torch.ops.aten._to_copy.default(x, dtype = torch.float32);  x = None
         add: "f32[2][1]cpu" = torch.ops.aten.add.Tensor(_to_copy, y);  _to_copy = y = None
         return (add,)
@@ -536,7 +536,7 @@ class GraphModule(torch.nn.Module):
 @@ -1,5 +1,6 @@
  class GraphModule(torch.nn.Module):
      def forward(self, x: "i64[2][1]cpu", y: "f32[2][1]cpu"):
-         # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:395 in forward, code: return torch.ops.aten.add.Tensor(x, y)
+         # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:395 in forward, code: return torch.ops.aten.add.Tensor(x, y)
 -        add: "f32[2][1]cpu" = torch.ops.aten.add.Tensor(x, y);  x = y = None
 +        _to_copy: "f32[2][1]cpu" = torch.ops.aten._to_copy.default(x, dtype = torch.float32);  x = None
 +        add: "f32[2][1]cpu" = torch.ops.aten.add.Tensor(_to_copy, y);  _to_copy = y = None
@@ -559,7 +559,7 @@ class GraphModule(torch.nn.Module):
     def forward(self, input: "f32[2][1]cpu"):
         input_1 = input
 
-        # File: /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/_dynamo/functional_export.py:218 in forward, code: res = self._export_root(*args, **kwargs)
+        # File: <site-packages>/torch/_dynamo/functional_export.py:218 in forward, code: res = self._export_root(*args, **kwargs)
         relu: "f32[2][1]cpu" = torch.ops.aten.relu.default(input_1);  input_1 = None
         return (relu,)
 ```
@@ -571,7 +571,7 @@ class GraphModule(torch.nn.Module):
     def forward(self, input: "f32[2][1]cpu"):
         input_1 = input
 
-        # File: /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/_dynamo/functional_export.py:218 in forward, code: res = self._export_root(*args, **kwargs)
+        # File: <site-packages>/torch/_dynamo/functional_export.py:218 in forward, code: res = self._export_root(*args, **kwargs)
         aten_relu_default: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_relu_default(input_1);  input_1 = None
         return (aten_relu_default,)
 ```
@@ -584,7 +584,7 @@ class GraphModule(torch.nn.Module):
 @@ -3,5 +3,5 @@
          input_1 = input
 
-         # File: /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/_dynamo/functional_export.py:218 in forward, code: res = self._export_root(*args, **kwargs)
+         # File: <site-packages>/torch/_dynamo/functional_export.py:218 in forward, code: res = self._export_root(*args, **kwargs)
 -        relu: "f32[2][1]cpu" = torch.ops.aten.relu.default(input_1);  input_1 = None
 -        return (relu,)
 +        aten_relu_default: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_relu_default(input_1);  input_1 = None
@@ -605,7 +605,7 @@ class GraphModule(torch.nn.Module):
 ```python
 class GraphModule(torch.nn.Module):
     def forward(self, x: "f32[1, 2, 3, 4][24, 12, 4, 1]cpu"):
-        # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:423 in forward, code: return torch.ops.aten.clone.default(
+        # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:423 in forward, code: return torch.ops.aten.clone.default(
         aten_clone_default: "f32[1, 2, 3, 4][24, 12, 4, 1]cpu" = executorch_exir_dialects_edge__ops_aten_clone_default(x, memory_format = torch.contiguous_format);  x = None
         return (aten_clone_default,)
 ```
@@ -615,7 +615,7 @@ class GraphModule(torch.nn.Module):
 ```python
 class GraphModule(torch.nn.Module):
     def forward(self, x: "f32[1, 2, 3, 4][24, 12, 4, 1]cpu"):
-        # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:423 in forward, code: return torch.ops.aten.clone.default(
+        # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:423 in forward, code: return torch.ops.aten.clone.default(
         dim_order_ops__clone_dim_order_default: "f32[1, 2, 3, 4][24, 12, 4, 1]cpu" = executorch_exir_dialects_edge__ops_dim_order_ops__clone_dim_order_default(x, dim_order = [0, 1, 2, 3]);  x = None
         return (dim_order_ops__clone_dim_order_default,)
 ```
@@ -628,7 +628,7 @@ class GraphModule(torch.nn.Module):
 @@ -1,5 +1,5 @@
  class GraphModule(torch.nn.Module):
      def forward(self, x: "f32[1, 2, 3, 4][24, 12, 4, 1]cpu"):
-         # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:423 in forward, code: return torch.ops.aten.clone.default(
+         # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:423 in forward, code: return torch.ops.aten.clone.default(
 -        aten_clone_default: "f32[1, 2, 3, 4][24, 12, 4, 1]cpu" = executorch_exir_dialects_edge__ops_aten_clone_default(x, memory_format = torch.contiguous_format);  x = None
 -        return (aten_clone_default,)
 +        dim_order_ops__clone_dim_order_default: "f32[1, 2, 3, 4][24, 12, 4, 1]cpu" = executorch_exir_dialects_edge__ops_dim_order_ops__clone_dim_order_default(x, dim_order = [0, 1, 2, 3]);  x = None
@@ -649,7 +649,7 @@ class GraphModule(torch.nn.Module):
 ```python
 class GraphModule(torch.nn.Module):
     def forward(self, x: "f32[2][1]cpu"):
-        # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:444 in forward, code: return torch.ops.aten.add.Tensor(x, 1)
+        # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:444 in forward, code: return torch.ops.aten.add.Tensor(x, 1)
         _tensor_constant0: "i64[][]cpu" = self._tensor_constant0
         dim_order_ops__to_dim_order_copy_default: "f32[][]cpu" = executorch_exir_dialects_edge__ops_dim_order_ops__to_dim_order_copy_default(_tensor_constant0, dtype = torch.float32, dim_order = []);  _tensor_constant0 = None
         aten_add_tensor: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_add_Tensor(x, dim_order_ops__to_dim_order_copy_default);  x = dim_order_ops__to_dim_order_copy_default = None
@@ -661,7 +661,7 @@ class GraphModule(torch.nn.Module):
 ```python
 class GraphModule(torch.nn.Module):
     def forward(self, _lifted_tensor_constant0: "i64[][]cpu", x: "f32[2][1]cpu"):
-        # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:444 in forward, code: return torch.ops.aten.add.Tensor(x, 1)
+        # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:444 in forward, code: return torch.ops.aten.add.Tensor(x, 1)
         dim_order_ops__to_dim_order_copy_default: "f32[][]cpu" = executorch_exir_dialects_edge__ops_dim_order_ops__to_dim_order_copy_default(_lifted_tensor_constant0, dtype = torch.float32, dim_order = []);  _lifted_tensor_constant0 = None
         aten_add_tensor: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_add_Tensor(x, dim_order_ops__to_dim_order_copy_default);  x = dim_order_ops__to_dim_order_copy_default = None
         return (aten_add_tensor,)
@@ -676,7 +676,7 @@ class GraphModule(torch.nn.Module):
  class GraphModule(torch.nn.Module):
 -    def forward(self, x: "f32[2][1]cpu"):
 +    def forward(self, _lifted_tensor_constant0: "i64[][]cpu", x: "f32[2][1]cpu"):
-         # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:444 in forward, code: return torch.ops.aten.add.Tensor(x, 1)
+         # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:444 in forward, code: return torch.ops.aten.add.Tensor(x, 1)
 -        _tensor_constant0: "i64[][]cpu" = self._tensor_constant0
 -        dim_order_ops__to_dim_order_copy_default: "f32[][]cpu" = executorch_exir_dialects_edge__ops_dim_order_ops__to_dim_order_copy_default(_tensor_constant0, dtype = torch.float32, dim_order = []);  _tensor_constant0 = None
 +        dim_order_ops__to_dim_order_copy_default: "f32[][]cpu" = executorch_exir_dialects_edge__ops_dim_order_ops__to_dim_order_copy_default(_lifted_tensor_constant0, dtype = torch.float32, dim_order = []);  _lifted_tensor_constant0 = None
@@ -698,7 +698,7 @@ class GraphModule(torch.nn.Module):
 ```python
 class GraphModule(torch.nn.Module):
     def forward(self, c_constant: "f32[4, 5][1, 4]cpu", x: "f32[4, 5][5, 1]cpu"):
-        # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:472 in forward, code: return x + self.constant
+        # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:472 in forward, code: return x + self.constant
         add: "f32[4, 5][5, 1]cpu" = torch.ops.aten.add.Tensor(x, c_constant);  x = c_constant = None
         return (add,)
 ```
@@ -708,7 +708,7 @@ class GraphModule(torch.nn.Module):
 ```python
 class GraphModule(torch.nn.Module):
     def forward(self, c_constant: "f32[4, 5][5, 1]cpu", x: "f32[4, 5][5, 1]cpu"):
-        # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:472 in forward, code: return x + self.constant
+        # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:472 in forward, code: return x + self.constant
         add: "f32[4, 5][5, 1]cpu" = torch.ops.aten.add.Tensor(x, c_constant);  x = c_constant = None
         return (add,)
 ```
@@ -722,7 +722,7 @@ class GraphModule(torch.nn.Module):
  class GraphModule(torch.nn.Module):
 -    def forward(self, c_constant: "f32[4, 5][1, 4]cpu", x: "f32[4, 5][5, 1]cpu"):
 +    def forward(self, c_constant: "f32[4, 5][5, 1]cpu", x: "f32[4, 5][5, 1]cpu"):
-         # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:472 in forward, code: return x + self.constant
+         # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:472 in forward, code: return x + self.constant
          add: "f32[4, 5][5, 1]cpu" = torch.ops.aten.add.Tensor(x, c_constant);  x = c_constant = None
          return (add,)
 ```
@@ -786,7 +786,7 @@ class GraphModule(torch.nn.Module):
 ```python
 class GraphModule(torch.nn.Module):
     def forward(self, x: "f32[2][1]cpu"):
-        # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:514 in forward, code: return torch.relu(x + x)
+        # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:514 in forward, code: return torch.relu(x + x)
         add: "f32[2][1]cpu" = torch.ops.aten.add.Tensor(x, x);  x = None
         relu: "f32[2][1]cpu" = torch.ops.aten.relu.default(add);  add = None
         return (relu,)
@@ -801,10 +801,10 @@ class GraphModule(torch.nn.Module):
 
 class GraphModule(torch.nn.Module):
     def forward(self, x: "f32[2][1]cpu"):
-        # debug_handle: 1 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:514 in forward, code: return torch.relu(x + x)
+        # debug_handle: 1 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:514 in forward, code: return torch.relu(x + x)
         add: "f32[2][1]cpu" = torch.ops.aten.add.Tensor(x, x);  x = None
 
-        # debug_handle: 2 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:514 in forward, code: return torch.relu(x + x)
+        # debug_handle: 2 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:514 in forward, code: return torch.relu(x + x)
         relu: "f32[2][1]cpu" = torch.ops.aten.relu.default(add);  add = None
         return (relu,)
 ```
@@ -821,11 +821,11 @@ class GraphModule(torch.nn.Module):
 +
  class GraphModule(torch.nn.Module):
      def forward(self, x: "f32[2][1]cpu"):
--        # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:514 in forward, code: return torch.relu(x + x)
-+        # debug_handle: 1 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:514 in forward, code: return torch.relu(x + x)
+-        # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:514 in forward, code: return torch.relu(x + x)
++        # debug_handle: 1 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:514 in forward, code: return torch.relu(x + x)
          add: "f32[2][1]cpu" = torch.ops.aten.add.Tensor(x, x);  x = None
 +
-+        # debug_handle: 2 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:514 in forward, code: return torch.relu(x + x)
++        # debug_handle: 2 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:514 in forward, code: return torch.relu(x + x)
          relu: "f32[2][1]cpu" = torch.ops.aten.relu.default(add);  add = None
          return (relu,)
 ```
@@ -865,7 +865,7 @@ class GraphModule(torch.nn.Module):
         # debug_handle: 4 # File: <eval_with_key>.179:8 in forward, code: dequantize_per_tensor_default_1 = torch.ops.quantized_decomposed.dequantize_per_tensor.default(quantize_per_tensor_default_1, 0.010185849852859974, 193, 0, 255, torch.uint8);  quantize_per_tensor_default_1 = None
         quantized_decomposed_dequantize_per_tensor_default_1: "f32[1, 5][5, 1]cpu" = executorch_exir_dialects_edge__ops_quantized_decomposed_dequantize_per_tensor_default(quantized_decomposed_quantize_per_tensor_default_1, 0.010185849852859974, 193, 0, 255, torch.uint8);  quantized_decomposed_quantize_per_tensor_default_1 = None
 
-        # debug_handle: 5 # File: /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/proxy.py:274 in create_node, code: user_stack_summary = CapturedTraceback.extract().summary()
+        # debug_handle: 5 # File: <site-packages>/torch/fx/proxy.py:274 in create_node, code: user_stack_summary = CapturedTraceback.extract().summary()
         aten_add_tensor: "f32[1, 5][5, 1]cpu" = executorch_exir_dialects_edge__ops_aten_add_Tensor(quantized_decomposed_dequantize_per_tensor_default, quantized_decomposed_dequantize_per_tensor_default_1);  quantized_decomposed_dequantize_per_tensor_default = quantized_decomposed_dequantize_per_tensor_default_1 = None
 
         # debug_handle: 6 # File: <eval_with_key>.179:10 in forward, code: quantize_per_tensor_default_2 = torch.ops.quantized_decomposed.quantize_per_tensor.default(add, 0.011950294487178326, 81, 0, 255, torch.uint8);  add = None
@@ -929,7 +929,7 @@ class GraphModule(torch.nn.Module):
 -        # debug_handle: 4 # File: <eval_with_key>.179:8 in forward, code: dequantize_per_tensor_default_1 = torch.ops.quantized_decomposed.dequantize_per_tensor.default(quantize_per_tensor_default_1, 0.010185849852859974, 193, 0, 255, torch.uint8);  quantize_per_tensor_default_1 = None
 -        quantized_decomposed_dequantize_per_tensor_default_1: "f32[1, 5][5, 1]cpu" = executorch_exir_dialects_edge__ops_quantized_decomposed_dequantize_per_tensor_default(quantized_decomposed_quantize_per_tensor_default_1, 0.010185849852859974, 193, 0, 255, torch.uint8);  quantized_decomposed_quantize_per_tensor_default_1 = None
 -
--        # debug_handle: 5 # File: /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/proxy.py:274 in create_node, code: user_stack_summary = CapturedTraceback.extract().summary()
+-        # debug_handle: 5 # File: <site-packages>/torch/fx/proxy.py:274 in create_node, code: user_stack_summary = CapturedTraceback.extract().summary()
 -        aten_add_tensor: "f32[1, 5][5, 1]cpu" = executorch_exir_dialects_edge__ops_aten_add_Tensor(quantized_decomposed_dequantize_per_tensor_default, quantized_decomposed_dequantize_per_tensor_default_1);  quantized_decomposed_dequantize_per_tensor_default = quantized_decomposed_dequantize_per_tensor_default_1 = None
 -
 -        # debug_handle: 6 # File: <eval_with_key>.179:10 in forward, code: quantize_per_tensor_default_2 = torch.ops.quantized_decomposed.quantize_per_tensor.default(add, 0.011950294487178326, 81, 0, 255, torch.uint8);  add = None
@@ -961,7 +961,7 @@ class GraphModule(torch.nn.Module):
 
 class GraphModule(torch.nn.Module):
     def forward(self, b_state: "f32[5][1]cpu", indices: "i64[1][1]cpu", values: "f32[1][1]cpu"):
-        # debug_handle: 1 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:565 in forward, code: self.state.index_put_((indices,), values)
+        # debug_handle: 1 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:565 in forward, code: self.state.index_put_((indices,), values)
         aten_index_put_default: "f32[5][1]cpu" = executorch_exir_dialects_edge__ops_aten_index_put_default(b_state, [indices], values);  b_state = indices = values = None
         return (aten_index_put_default, aten_index_put_default)
 ```
@@ -987,7 +987,7 @@ class GraphModule(torch.nn.Module):
 -
  class GraphModule(torch.nn.Module):
      def forward(self, b_state: "f32[5][1]cpu", indices: "i64[1][1]cpu", values: "f32[1][1]cpu"):
--        # debug_handle: 1 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:565 in forward, code: self.state.index_put_((indices,), values)
+-        # debug_handle: 1 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:565 in forward, code: self.state.index_put_((indices,), values)
 -        aten_index_put_default: "f32[5][1]cpu" = executorch_exir_dialects_edge__ops_aten_index_put_default(b_state, [indices], values);  b_state = indices = values = None
 -        return (aten_index_put_default, aten_index_put_default)
 +        # No stacktrace found for following nodes
@@ -1022,35 +1022,35 @@ class GraphModule(torch.nn.Module):
 
 class GraphModule(torch.nn.Module):
     def forward(self, p_weight: "f32[2][1]cpu", _lifted_tensor_constant0: "i64[][]cpu", x: "f32[2][1]cpu"):
-        # debug_handle: 1 # File: <eval_with_key>.413 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:6 in forward, code: mul = torch.ops.aten.mul.Tensor(primals_2, primals_1);  primals_1 = None
+        # debug_handle: 1 # File: <eval_with_key>.413 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:6 in forward, code: mul = torch.ops.aten.mul.Tensor(primals_2, primals_1);  primals_1 = None
         aten_mul_tensor: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_mul_Tensor(x, p_weight);  p_weight = None
 
-        # debug_handle: 2 # File: <eval_with_key>.413 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:7 in forward, code: sub = torch.ops.aten.sub.Tensor(mul, 1);  mul = None
+        # debug_handle: 2 # File: <eval_with_key>.413 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:7 in forward, code: sub = torch.ops.aten.sub.Tensor(mul, 1);  mul = None
         dim_order_ops__to_dim_order_copy_default: "f32[][]cpu" = executorch_exir_dialects_edge__ops_dim_order_ops__to_dim_order_copy_default(_lifted_tensor_constant0, dtype = torch.float32, dim_order = []);  _lifted_tensor_constant0 = None
         aten_sub_tensor: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_sub_Tensor(aten_mul_tensor, dim_order_ops__to_dim_order_copy_default);  aten_mul_tensor = dim_order_ops__to_dim_order_copy_default = None
 
-        # debug_handle: 3 # File: <eval_with_key>.413 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:8 in forward, code: pow_1 = torch.ops.aten.pow.Tensor_Scalar(sub, 2)
+        # debug_handle: 3 # File: <eval_with_key>.413 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:8 in forward, code: pow_1 = torch.ops.aten.pow.Tensor_Scalar(sub, 2)
         aten_pow_tensor_scalar: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_pow_Tensor_Scalar(aten_sub_tensor, 2)
 
-        # debug_handle: 4 # File: <eval_with_key>.413 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:9 in forward, code: sum_1 = torch.ops.aten.sum.dim_IntList(pow_1, []);  pow_1 = None
+        # debug_handle: 4 # File: <eval_with_key>.413 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:9 in forward, code: sum_1 = torch.ops.aten.sum.dim_IntList(pow_1, []);  pow_1 = None
         aten_sum_dim_int_list: "f32[][]cpu" = executorch_exir_dialects_edge__ops_aten_sum_dim_IntList(aten_pow_tensor_scalar, []);  aten_pow_tensor_scalar = None
 
-        # debug_handle: 5 # File: <eval_with_key>.413 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:10 in forward, code: full_like = torch.ops.aten.full_like.default(sum_1, 1, pin_memory = False, memory_format = torch.preserve_format)
+        # debug_handle: 5 # File: <eval_with_key>.413 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:10 in forward, code: full_like = torch.ops.aten.full_like.default(sum_1, 1, pin_memory = False, memory_format = torch.preserve_format)
         aten_full_like_default: "f32[][]cpu" = executorch_exir_dialects_edge__ops_aten_full_like_default(aten_sum_dim_int_list, 1, pin_memory = False, memory_format = torch.preserve_format)
 
-        # debug_handle: 6 # File: <eval_with_key>.413 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:11 in forward, code: expand = torch.ops.aten.expand.default(full_like, [2]);  full_like = None
+        # debug_handle: 6 # File: <eval_with_key>.413 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:11 in forward, code: expand = torch.ops.aten.expand.default(full_like, [2]);  full_like = None
         aten_expand_copy_default: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_expand_copy_default(aten_full_like_default, [2]);  aten_full_like_default = None
 
-        # debug_handle: 7 # File: <eval_with_key>.413 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:12 in forward, code: pow_2 = torch.ops.aten.pow.Tensor_Scalar(sub, 1.0);  sub = None
+        # debug_handle: 7 # File: <eval_with_key>.413 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:12 in forward, code: pow_2 = torch.ops.aten.pow.Tensor_Scalar(sub, 1.0);  sub = None
         aten_pow_tensor_scalar_1: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_pow_Tensor_Scalar(aten_sub_tensor, 1.0);  aten_sub_tensor = None
 
-        # debug_handle: 8 # File: <eval_with_key>.413 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:13 in forward, code: mul_1 = torch.ops.aten.mul.Scalar(pow_2, 2.0);  pow_2 = None
+        # debug_handle: 8 # File: <eval_with_key>.413 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:13 in forward, code: mul_1 = torch.ops.aten.mul.Scalar(pow_2, 2.0);  pow_2 = None
         aten_mul_scalar: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_mul_Scalar(aten_pow_tensor_scalar_1, 2.0);  aten_pow_tensor_scalar_1 = None
 
-        # debug_handle: 9 # File: <eval_with_key>.413 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:14 in forward, code: mul_2 = torch.ops.aten.mul.Tensor(expand, mul_1);  expand = mul_1 = None
+        # debug_handle: 9 # File: <eval_with_key>.413 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:14 in forward, code: mul_2 = torch.ops.aten.mul.Tensor(expand, mul_1);  expand = mul_1 = None
         aten_mul_tensor_1: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_mul_Tensor(aten_expand_copy_default, aten_mul_scalar);  aten_expand_copy_default = aten_mul_scalar = None
 
-        # debug_handle: 10 # File: <eval_with_key>.413 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:15 in forward, code: mul_3 = torch.ops.aten.mul.Tensor(mul_2, primals_2);  mul_2 = primals_2 = None
+        # debug_handle: 10 # File: <eval_with_key>.413 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:15 in forward, code: mul_3 = torch.ops.aten.mul.Tensor(mul_2, primals_2);  mul_2 = primals_2 = None
         aten_mul_tensor_2: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_mul_Tensor(aten_mul_tensor_1, x);  aten_mul_tensor_1 = x = None
         return (aten_sum_dim_int_list, aten_mul_tensor_2)
 ```
@@ -1074,35 +1074,35 @@ class GraphModule(torch.nn.Module):
 
 class GraphModule(torch.nn.Module):
     def forward(self, p_weight: "f32[2][1]cpu", _lifted_tensor_constant0: "i64[][]cpu", x: "f32[2][1]cpu"):
-        # debug_handle: 1 # File: <eval_with_key>.413 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:6 in forward, code: mul = torch.ops.aten.mul.Tensor(primals_2, primals_1);  primals_1 = None
+        # debug_handle: 1 # File: <eval_with_key>.413 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:6 in forward, code: mul = torch.ops.aten.mul.Tensor(primals_2, primals_1);  primals_1 = None
         aten_mul_tensor: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_mul_Tensor(x, p_weight)
 
-        # debug_handle: 2 # File: <eval_with_key>.413 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:7 in forward, code: sub = torch.ops.aten.sub.Tensor(mul, 1);  mul = None
+        # debug_handle: 2 # File: <eval_with_key>.413 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:7 in forward, code: sub = torch.ops.aten.sub.Tensor(mul, 1);  mul = None
         dim_order_ops__to_dim_order_copy_default: "f32[][]cpu" = executorch_exir_dialects_edge__ops_dim_order_ops__to_dim_order_copy_default(_lifted_tensor_constant0, dtype = torch.float32, dim_order = []);  _lifted_tensor_constant0 = None
         aten_sub_tensor: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_sub_Tensor(aten_mul_tensor, dim_order_ops__to_dim_order_copy_default);  aten_mul_tensor = dim_order_ops__to_dim_order_copy_default = None
 
-        # debug_handle: 3 # File: <eval_with_key>.413 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:8 in forward, code: pow_1 = torch.ops.aten.pow.Tensor_Scalar(sub, 2)
+        # debug_handle: 3 # File: <eval_with_key>.413 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:8 in forward, code: pow_1 = torch.ops.aten.pow.Tensor_Scalar(sub, 2)
         aten_pow_tensor_scalar: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_pow_Tensor_Scalar(aten_sub_tensor, 2)
 
-        # debug_handle: 4 # File: <eval_with_key>.413 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:9 in forward, code: sum_1 = torch.ops.aten.sum.dim_IntList(pow_1, []);  pow_1 = None
+        # debug_handle: 4 # File: <eval_with_key>.413 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:9 in forward, code: sum_1 = torch.ops.aten.sum.dim_IntList(pow_1, []);  pow_1 = None
         aten_sum_dim_int_list: "f32[][]cpu" = executorch_exir_dialects_edge__ops_aten_sum_dim_IntList(aten_pow_tensor_scalar, []);  aten_pow_tensor_scalar = None
 
-        # debug_handle: 5 # File: <eval_with_key>.413 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:10 in forward, code: full_like = torch.ops.aten.full_like.default(sum_1, 1, pin_memory = False, memory_format = torch.preserve_format)
+        # debug_handle: 5 # File: <eval_with_key>.413 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:10 in forward, code: full_like = torch.ops.aten.full_like.default(sum_1, 1, pin_memory = False, memory_format = torch.preserve_format)
         aten_full_like_default: "f32[][]cpu" = executorch_exir_dialects_edge__ops_aten_full_like_default(aten_sum_dim_int_list, 1, pin_memory = False, memory_format = torch.preserve_format)
 
-        # debug_handle: 6 # File: <eval_with_key>.413 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:11 in forward, code: expand = torch.ops.aten.expand.default(full_like, [2]);  full_like = None
+        # debug_handle: 6 # File: <eval_with_key>.413 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:11 in forward, code: expand = torch.ops.aten.expand.default(full_like, [2]);  full_like = None
         aten_expand_copy_default: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_expand_copy_default(aten_full_like_default, [2]);  aten_full_like_default = None
 
-        # debug_handle: 7 # File: <eval_with_key>.413 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:12 in forward, code: pow_2 = torch.ops.aten.pow.Tensor_Scalar(sub, 1.0);  sub = None
+        # debug_handle: 7 # File: <eval_with_key>.413 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:12 in forward, code: pow_2 = torch.ops.aten.pow.Tensor_Scalar(sub, 1.0);  sub = None
         aten_pow_tensor_scalar_1: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_pow_Tensor_Scalar(aten_sub_tensor, 1.0);  aten_sub_tensor = None
 
-        # debug_handle: 8 # File: <eval_with_key>.413 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:13 in forward, code: mul_1 = torch.ops.aten.mul.Scalar(pow_2, 2.0);  pow_2 = None
+        # debug_handle: 8 # File: <eval_with_key>.413 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:13 in forward, code: mul_1 = torch.ops.aten.mul.Scalar(pow_2, 2.0);  pow_2 = None
         aten_mul_scalar: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_mul_Scalar(aten_pow_tensor_scalar_1, 2.0);  aten_pow_tensor_scalar_1 = None
 
-        # debug_handle: 9 # File: <eval_with_key>.413 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:14 in forward, code: mul_2 = torch.ops.aten.mul.Tensor(expand, mul_1);  expand = mul_1 = None
+        # debug_handle: 9 # File: <eval_with_key>.413 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:14 in forward, code: mul_2 = torch.ops.aten.mul.Tensor(expand, mul_1);  expand = mul_1 = None
         aten_mul_tensor_1: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_mul_Tensor(aten_expand_copy_default, aten_mul_scalar);  aten_expand_copy_default = aten_mul_scalar = None
 
-        # debug_handle: 10 # File: <eval_with_key>.413 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:15 in forward, code: mul_3 = torch.ops.aten.mul.Tensor(mul_2, primals_2);  mul_2 = primals_2 = None
+        # debug_handle: 10 # File: <eval_with_key>.413 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:15 in forward, code: mul_3 = torch.ops.aten.mul.Tensor(mul_2, primals_2);  mul_2 = primals_2 = None
         aten_mul_tensor_2: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_mul_Tensor(aten_mul_tensor_1, x);  aten_mul_tensor_1 = x = None
         return (aten_sum_dim_int_list, aten_mul_tensor_2, p_weight)
 ```
@@ -1121,15 +1121,15 @@ class GraphModule(torch.nn.Module):
 @@ -14,7 +15,7 @@
  class GraphModule(torch.nn.Module):
      def forward(self, p_weight: "f32[2][1]cpu", _lifted_tensor_constant0: "i64[][]cpu", x: "f32[2][1]cpu"):
-         # debug_handle: 1 # File: <eval_with_key>.413 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:6 in forward, code: mul = torch.ops.aten.mul.Tensor(primals_2, primals_1);  primals_1 = None
+         # debug_handle: 1 # File: <eval_with_key>.413 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:6 in forward, code: mul = torch.ops.aten.mul.Tensor(primals_2, primals_1);  primals_1 = None
 -        aten_mul_tensor: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_mul_Tensor(x, p_weight);  p_weight = None
 +        aten_mul_tensor: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_mul_Tensor(x, p_weight)
 
-         # debug_handle: 2 # File: <eval_with_key>.413 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:7 in forward, code: sub = torch.ops.aten.sub.Tensor(mul, 1);  mul = None
+         # debug_handle: 2 # File: <eval_with_key>.413 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:7 in forward, code: sub = torch.ops.aten.sub.Tensor(mul, 1);  mul = None
          dim_order_ops__to_dim_order_copy_default: "f32[][]cpu" = executorch_exir_dialects_edge__ops_dim_order_ops__to_dim_order_copy_default(_lifted_tensor_constant0, dtype = torch.float32, dim_order = []);  _lifted_tensor_constant0 = None
 @@ -43,4 +44,4 @@
 
-         # debug_handle: 10 # File: <eval_with_key>.413 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:15 in forward, code: mul_3 = torch.ops.aten.mul.Tensor(mul_2, primals_2);  mul_2 = primals_2 = None
+         # debug_handle: 10 # File: <eval_with_key>.413 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:15 in forward, code: mul_3 = torch.ops.aten.mul.Tensor(mul_2, primals_2);  mul_2 = primals_2 = None
          aten_mul_tensor_2: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_mul_Tensor(aten_mul_tensor_1, x);  aten_mul_tensor_1 = x = None
 -        return (aten_sum_dim_int_list, aten_mul_tensor_2)
 +        return (aten_sum_dim_int_list, aten_mul_tensor_2, p_weight)
@@ -1149,11 +1149,11 @@ class GraphModule(torch.nn.Module):
 ```python
 class GraphModule(torch.nn.Module):
     def forward(self, x: "f32[2][1]cpu"):
-        # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:629 in forward, code: custom(x)
+        # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:629 in forward, code: custom(x)
         auto_functionalized_v2 = torch.ops.higher_order.auto_functionalized_v2(torch.ops.codex_pass_debug.mutate.default, _x_base_index = 0, _all_bases = [x]);  x = None
         getitem_1: "f32[2][1]cpu" = auto_functionalized_v2[1];  auto_functionalized_v2 = None
 
-        # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:630 in forward, code: return x + 1
+        # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:630 in forward, code: return x + 1
         add: "f32[2][1]cpu" = torch.ops.aten.add.Tensor(getitem_1, 1)
         return (getitem_1, add)
 ```
@@ -1163,10 +1163,10 @@ class GraphModule(torch.nn.Module):
 ```python
 class GraphModule(torch.nn.Module):
     def forward(self, x: "f32[2][1]cpu"):
-        # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:629 in forward, code: custom(x)
+        # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:629 in forward, code: custom(x)
         mutate_default = torch.ops.codex_pass_debug.mutate.default(x);  mutate_default = None
 
-        # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:630 in forward, code: return x + 1
+        # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:630 in forward, code: return x + 1
         add: "f32[2][1]cpu" = torch.ops.aten.add.Tensor(x, 1)
         return (x, add)
 ```
@@ -1179,12 +1179,12 @@ class GraphModule(torch.nn.Module):
 @@ -1,9 +1,8 @@
  class GraphModule(torch.nn.Module):
      def forward(self, x: "f32[2][1]cpu"):
-         # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:629 in forward, code: custom(x)
+         # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:629 in forward, code: custom(x)
 -        auto_functionalized_v2 = torch.ops.higher_order.auto_functionalized_v2(torch.ops.codex_pass_debug.mutate.default, _x_base_index = 0, _all_bases = [x]);  x = None
 -        getitem_1: "f32[2][1]cpu" = auto_functionalized_v2[1];  auto_functionalized_v2 = None
 +        mutate_default = torch.ops.codex_pass_debug.mutate.default(x);  mutate_default = None
 
-         # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:630 in forward, code: return x + 1
+         # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:630 in forward, code: return x + 1
 -        add: "f32[2][1]cpu" = torch.ops.aten.add.Tensor(getitem_1, 1)
 -        return (getitem_1, add)
 +        add: "f32[2][1]cpu" = torch.ops.aten.add.Tensor(x, 1)
@@ -1210,10 +1210,10 @@ class GraphModule(torch.nn.Module):
 
 class GraphModule(torch.nn.Module):
     def forward(self, b_state: "f32[1][1]cpu", _lifted_tensor_constant1: "i64[][]cpu", x: "f32[1][1]cpu"):
-        # debug_handle: 1 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:650 in forward, code: y = x + self.state
+        # debug_handle: 1 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:650 in forward, code: y = x + self.state
         aten_add_tensor: "f32[1][1]cpu" = executorch_exir_dialects_edge__ops_aten_add_Tensor(x, b_state);  x = None
 
-        # debug_handle: 2 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:651 in forward, code: self.state.add_(1)
+        # debug_handle: 2 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:651 in forward, code: self.state.add_(1)
         dim_order_ops__to_dim_order_copy_default: "f32[][]cpu" = executorch_exir_dialects_edge__ops_dim_order_ops__to_dim_order_copy_default(_lifted_tensor_constant1, dtype = torch.float32, dim_order = []);  _lifted_tensor_constant1 = None
         aten_add_tensor_1: "f32[1][1]cpu" = executorch_exir_dialects_edge__ops_aten_add_Tensor(b_state, dim_order_ops__to_dim_order_copy_default);  b_state = dim_order_ops__to_dim_order_copy_default = None
         return (aten_add_tensor_1, aten_add_tensor)
@@ -1229,10 +1229,10 @@ class GraphModule(torch.nn.Module):
 
 class GraphModule(torch.nn.Module):
     def forward(self, b_state: "f32[1][1]cpu", _lifted_tensor_constant1: "i64[][]cpu", x: "f32[1][1]cpu"):
-        # debug_handle: 1 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:650 in forward, code: y = x + self.state
+        # debug_handle: 1 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:650 in forward, code: y = x + self.state
         aten_add_tensor: "f32[1][1]cpu" = executorch_exir_dialects_edge__ops_aten_add_Tensor(x, b_state);  x = None
 
-        # debug_handle: 2 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:651 in forward, code: self.state.add_(1)
+        # debug_handle: 2 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:651 in forward, code: self.state.add_(1)
         dim_order_ops__to_dim_order_copy_default: "f32[][]cpu" = executorch_exir_dialects_edge__ops_dim_order_ops__to_dim_order_copy_default(_lifted_tensor_constant1, dtype = torch.float32, dim_order = []);  _lifted_tensor_constant1 = None
         aten_add_tensor_1: "f32[1][1]cpu" = executorch_exir_dialects_edge__ops_aten_add_Tensor(b_state, dim_order_ops__to_dim_order_copy_default);  dim_order_ops__to_dim_order_copy_default = None
 
@@ -1248,7 +1248,7 @@ class GraphModule(torch.nn.Module):
 +++ after
 @@ -10,5 +10,8 @@
 
-         # debug_handle: 2 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:651 in forward, code: self.state.add_(1)
+         # debug_handle: 2 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:651 in forward, code: self.state.add_(1)
          dim_order_ops__to_dim_order_copy_default: "f32[][]cpu" = executorch_exir_dialects_edge__ops_dim_order_ops__to_dim_order_copy_default(_lifted_tensor_constant1, dtype = torch.float32, dim_order = []);  _lifted_tensor_constant1 = None
 -        aten_add_tensor_1: "f32[1][1]cpu" = executorch_exir_dialects_edge__ops_aten_add_Tensor(b_state, dim_order_ops__to_dim_order_copy_default);  b_state = dim_order_ops__to_dim_order_copy_default = None
 -        return (aten_add_tensor_1, aten_add_tensor)
@@ -1276,7 +1276,7 @@ class GraphModule(torch.nn.Module):
 
 class GraphModule(torch.nn.Module):
     def forward(self, x: "f32[2][1]cpu", y: "f32[2][1]cpu"):
-        # debug_handle: 1 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:667 in forward, code: return x + y
+        # debug_handle: 1 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:667 in forward, code: return x + y
         aten_add_tensor: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_add_Tensor(x, y);  x = y = None
         return (aten_add_tensor,)
 ```
@@ -1292,7 +1292,7 @@ class GraphModule(torch.nn.Module):
 
 class GraphModule(torch.nn.Module):
     def forward(self, x: "f32[2][1]cpu", y: "f32[2][1]cpu"):
-        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 1 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:667 in forward, code: return x + y
+        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 1 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:667 in forward, code: return x + y
         aten_add_tensor: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_add_Tensor(x, y);  x = y = None
         return (aten_add_tensor,)
 ```
@@ -1312,8 +1312,8 @@ class GraphModule(torch.nn.Module):
 
  class GraphModule(torch.nn.Module):
      def forward(self, x: "f32[2][1]cpu", y: "f32[2][1]cpu"):
--        # debug_handle: 1 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:667 in forward, code: return x + y
-+        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 1 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:667 in forward, code: return x + y
+-        # debug_handle: 1 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:667 in forward, code: return x + y
++        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 1 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:667 in forward, code: return x + y
          aten_add_tensor: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_add_Tensor(x, y);  x = y = None
          return (aten_add_tensor,)
 ```
@@ -1452,10 +1452,10 @@ class GraphModule(torch.nn.Module):
         # debug_handle: 1 # No stacktrace found for following nodes
         sym_size: "Sym(s6)" = torch.ops.aten.sym_size.int(x, 0)
 
-        # debug_handle: 2 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:699 in forward, code: return torch.add(x, x.shape[0] - 1)
+        # debug_handle: 2 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:699 in forward, code: return torch.add(x, x.shape[0] - 1)
         sub: "Sym(s6 - 1)" = sym_size - 1;  sym_size = None
 
-        # debug_handle: 3 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:699 in forward, code: return torch.add(x, x.shape[0] - 1)
+        # debug_handle: 3 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:699 in forward, code: return torch.add(x, x.shape[0] - 1)
         scalar_tensor: "i32[][]cpu" = torch.ops.aten.scalar_tensor.default(sub, dtype = torch.int32);  sub = None
         dim_order_ops__to_dim_order_copy_default: "f32[][]cpu" = executorch_exir_dialects_edge__ops_dim_order_ops__to_dim_order_copy_default(scalar_tensor, dtype = torch.float32, dim_order = []);  scalar_tensor = None
         aten_add_tensor: "f32[s6, 2][2, 1]cpu" = executorch_exir_dialects_edge__ops_aten_add_Tensor(x, dim_order_ops__to_dim_order_copy_default);  x = dim_order_ops__to_dim_order_copy_default = None
@@ -1477,10 +1477,10 @@ class GraphModule(torch.nn.Module):
         # debug_handle: 1 # No stacktrace found for following nodes
         sym_size: "Sym(s6)" = torch.ops.aten.sym_size.int(x, 0)
 
-        # debug_handle: 2 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:699 in forward, code: return torch.add(x, x.shape[0] - 1)
+        # debug_handle: 2 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:699 in forward, code: return torch.add(x, x.shape[0] - 1)
         sub: "Sym(s6 - 1)" = executorch_exir_dialects_backend__ops_executorch_prim_sub_Scalar(sym_size, 1);  sym_size = None
 
-        # debug_handle: 3 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:699 in forward, code: return torch.add(x, x.shape[0] - 1)
+        # debug_handle: 3 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:699 in forward, code: return torch.add(x, x.shape[0] - 1)
         scalar_tensor: "i32[][]cpu" = torch.ops.aten.scalar_tensor.default(sub, dtype = torch.int32);  sub = None
         dim_order_ops__to_dim_order_copy_default: "f32[][]cpu" = executorch_exir_dialects_edge__ops_dim_order_ops__to_dim_order_copy_default(scalar_tensor, dtype = torch.float32, dim_order = []);  scalar_tensor = None
         aten_add_tensor: "f32[s6, 2][2, 1]cpu" = executorch_exir_dialects_edge__ops_aten_add_Tensor(x, dim_order_ops__to_dim_order_copy_default);  x = dim_order_ops__to_dim_order_copy_default = None
@@ -1495,11 +1495,11 @@ class GraphModule(torch.nn.Module):
 @@ -11,7 +11,7 @@
          sym_size: "Sym(s6)" = torch.ops.aten.sym_size.int(x, 0)
 
-         # debug_handle: 2 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:699 in forward, code: return torch.add(x, x.shape[0] - 1)
+         # debug_handle: 2 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:699 in forward, code: return torch.add(x, x.shape[0] - 1)
 -        sub: "Sym(s6 - 1)" = sym_size - 1;  sym_size = None
 +        sub: "Sym(s6 - 1)" = executorch_exir_dialects_backend__ops_executorch_prim_sub_Scalar(sym_size, 1);  sym_size = None
 
-         # debug_handle: 3 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:699 in forward, code: return torch.add(x, x.shape[0] - 1)
+         # debug_handle: 3 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:699 in forward, code: return torch.add(x, x.shape[0] - 1)
          scalar_tensor: "i32[][]cpu" = torch.ops.aten.scalar_tensor.default(sub, dtype = torch.int32);  sub = None
 ```
 
@@ -1557,13 +1557,13 @@ class GraphModule(torch.nn.Module):
 ```python
 class GraphModule(torch.nn.Module):
     def forward(self, x: "f32[6][1]cpu"):
-        # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:727 in forward, code: x = torch.ops.aten.view_copy.default(x, [6, 1])
+        # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:727 in forward, code: x = torch.ops.aten.view_copy.default(x, [6, 1])
         view_copy: "f32[6, 1][1, 1]cpu" = torch.ops.aten.view_copy.default(x, [6, 1]);  x = None
 
-        # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:728 in forward, code: x = torch.ops.aten.view_copy.default(x, [2, 3])
+        # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:728 in forward, code: x = torch.ops.aten.view_copy.default(x, [2, 3])
         view_copy_1: "f32[2, 3][3, 1]cpu" = torch.ops.aten.view_copy.default(view_copy, [2, 3]);  view_copy = None
 
-        # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:729 in forward, code: return torch.ops.aten.view_copy.default(x, [3, 2])
+        # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:729 in forward, code: return torch.ops.aten.view_copy.default(x, [3, 2])
         view_copy_2: "f32[3, 2][2, 1]cpu" = torch.ops.aten.view_copy.default(view_copy_1, [3, 2]);  view_copy_1 = None
         return (view_copy_2,)
 ```
@@ -1573,13 +1573,13 @@ class GraphModule(torch.nn.Module):
 ```python
 class GraphModule(torch.nn.Module):
     def forward(self, x: "f32[6][1]cpu"):
-        # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:727 in forward, code: x = torch.ops.aten.view_copy.default(x, [6, 1])
+        # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:727 in forward, code: x = torch.ops.aten.view_copy.default(x, [6, 1])
         view_copy: "f32[6, 1][1, 1]cpu" = torch.ops.aten.view_copy.default(x, [6, 1]);  view_copy = None
 
-        # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:728 in forward, code: x = torch.ops.aten.view_copy.default(x, [2, 3])
+        # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:728 in forward, code: x = torch.ops.aten.view_copy.default(x, [2, 3])
         view_copy_1: "f32[2, 3][3, 1]cpu" = torch.ops.aten.view_copy.default(x, [2, 3]);  view_copy_1 = None
 
-        # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:729 in forward, code: return torch.ops.aten.view_copy.default(x, [3, 2])
+        # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:729 in forward, code: return torch.ops.aten.view_copy.default(x, [3, 2])
         view_copy_2: "f32[3, 2][2, 1]cpu" = torch.ops.aten.view_copy.default(x, [3, 2]);  x = None
         return (view_copy_2,)
 ```
@@ -1592,15 +1592,15 @@ class GraphModule(torch.nn.Module):
 @@ -1,11 +1,11 @@
  class GraphModule(torch.nn.Module):
      def forward(self, x: "f32[6][1]cpu"):
-         # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:727 in forward, code: x = torch.ops.aten.view_copy.default(x, [6, 1])
+         # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:727 in forward, code: x = torch.ops.aten.view_copy.default(x, [6, 1])
 -        view_copy: "f32[6, 1][1, 1]cpu" = torch.ops.aten.view_copy.default(x, [6, 1]);  x = None
 +        view_copy: "f32[6, 1][1, 1]cpu" = torch.ops.aten.view_copy.default(x, [6, 1]);  view_copy = None
 
-         # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:728 in forward, code: x = torch.ops.aten.view_copy.default(x, [2, 3])
+         # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:728 in forward, code: x = torch.ops.aten.view_copy.default(x, [2, 3])
 -        view_copy_1: "f32[2, 3][3, 1]cpu" = torch.ops.aten.view_copy.default(view_copy, [2, 3]);  view_copy = None
 +        view_copy_1: "f32[2, 3][3, 1]cpu" = torch.ops.aten.view_copy.default(x, [2, 3]);  view_copy_1 = None
 
-         # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:729 in forward, code: return torch.ops.aten.view_copy.default(x, [3, 2])
+         # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:729 in forward, code: return torch.ops.aten.view_copy.default(x, [3, 2])
 -        view_copy_2: "f32[3, 2][2, 1]cpu" = torch.ops.aten.view_copy.default(view_copy_1, [3, 2]);  view_copy_1 = None
 +        view_copy_2: "f32[3, 2][2, 1]cpu" = torch.ops.aten.view_copy.default(x, [3, 2]);  x = None
          return (view_copy_2,)
@@ -1668,10 +1668,10 @@ class GraphModule(torch.nn.Module):
 
 class GraphModule(torch.nn.Module):
     def forward(self, x: "f32[6][1]cpu"):
-        # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:752 in forward, code: viewed = torch.ops.aten.view_copy.default(x, [2, 3])
+        # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:752 in forward, code: viewed = torch.ops.aten.view_copy.default(x, [2, 3])
         view_copy: "f32[2, 3][3, 1]cpu" = torch.ops.aten.view_copy.default(x, [2, 3]);  x = None
 
-        # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:753 in forward, code: return viewed + 1
+        # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:753 in forward, code: return viewed + 1
         add: "f32[2, 3][3, 1]cpu" = torch.ops.aten.add.Tensor(view_copy, 1);  view_copy = None
         return (add,)
 ```
@@ -1685,10 +1685,10 @@ class GraphModule(torch.nn.Module):
 
 class GraphModule(torch.nn.Module):
     def forward(self, x: "f32[6][1]cpu"):
-        # spec: TensorSpec(dtype=torch.float32, shape=torch.Size([2, 3]), layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0) # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:752 in forward, code: viewed = torch.ops.aten.view_copy.default(x, [2, 3])
+        # spec: TensorSpec(dtype=torch.float32, shape=torch.Size([2, 3]), layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0) # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:752 in forward, code: viewed = torch.ops.aten.view_copy.default(x, [2, 3])
         view_copy: "f32[2, 3][3, 1]cpu" = executorch_exir_memory_view(x, [2, 3]);  x = None
 
-        # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:753 in forward, code: return viewed + 1
+        # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:753 in forward, code: return viewed + 1
         add: "f32[2, 3][3, 1]cpu" = torch.ops.aten.add.Tensor(view_copy, 1);  view_copy = None
         return (add,)
 ```
@@ -1705,12 +1705,12 @@ class GraphModule(torch.nn.Module):
 
  class GraphModule(torch.nn.Module):
      def forward(self, x: "f32[6][1]cpu"):
--        # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:752 in forward, code: viewed = torch.ops.aten.view_copy.default(x, [2, 3])
+-        # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:752 in forward, code: viewed = torch.ops.aten.view_copy.default(x, [2, 3])
 -        view_copy: "f32[2, 3][3, 1]cpu" = torch.ops.aten.view_copy.default(x, [2, 3]);  x = None
-+        # spec: TensorSpec(dtype=torch.float32, shape=torch.Size([2, 3]), layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0) # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:752 in forward, code: viewed = torch.ops.aten.view_copy.default(x, [2, 3])
++        # spec: TensorSpec(dtype=torch.float32, shape=torch.Size([2, 3]), layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0) # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:752 in forward, code: viewed = torch.ops.aten.view_copy.default(x, [2, 3])
 +        view_copy: "f32[2, 3][3, 1]cpu" = executorch_exir_memory_view(x, [2, 3]);  x = None
 
-         # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:753 in forward, code: return viewed + 1
+         # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:753 in forward, code: return viewed + 1
          add: "f32[2, 3][3, 1]cpu" = torch.ops.aten.add.Tensor(view_copy, 1);  view_copy = None
 ```
 
@@ -1733,7 +1733,7 @@ class GraphModule(torch.nn.Module):
 
 class GraphModule(torch.nn.Module):
     def forward(self, x: "f32[s6, 4, s37, s46][4*s37*s46, s37*s46, s46, 1]cpu"):
-        # spec: TensorSpec(dtype=torch.float32, shape=[s6, 4, s37, s46], layout=torch.strided, is_sparse=False, shape_dynamism=1, const=False, requires_grad=False, device=CPU:0), debug_handle: 1 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:768 in forward, code: return torch.relu(x)
+        # spec: TensorSpec(dtype=torch.float32, shape=[s6, 4, s37, s46], layout=torch.strided, is_sparse=False, shape_dynamism=1, const=False, requires_grad=False, device=CPU:0), debug_handle: 1 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:768 in forward, code: return torch.relu(x)
         aten_relu_default: "f32[s6, 4, s37, s46][4*s37*s46, s37*s46, s46, 1]cpu" = executorch_exir_dialects_edge__ops_aten_relu_default(x);  x = None
         return (aten_relu_default,)
 ```
@@ -1748,7 +1748,7 @@ class GraphModule(torch.nn.Module):
 
 class GraphModule(torch.nn.Module):
     def forward(self, x: "f32[s6, 4, s37, s46][4*s37*s46, s37*s46, s46, 1]cpu"):
-        # spec: TensorSpec(dtype=torch.float32, shape=[2, 4, 8, 8], layout=torch.strided, is_sparse=False, shape_dynamism=1, const=False, requires_grad=False, device=CPU:0), debug_handle: 1 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:768 in forward, code: return torch.relu(x)
+        # spec: TensorSpec(dtype=torch.float32, shape=[2, 4, 8, 8], layout=torch.strided, is_sparse=False, shape_dynamism=1, const=False, requires_grad=False, device=CPU:0), debug_handle: 1 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:768 in forward, code: return torch.relu(x)
         aten_relu_default: "f32[s6, 4, s37, s46][4*s37*s46, s37*s46, s46, 1]cpu" = executorch_exir_dialects_edge__ops_aten_relu_default(x);  x = None
         return (aten_relu_default,)
 ```
@@ -1769,8 +1769,8 @@ class GraphModule(torch.nn.Module):
 
  class GraphModule(torch.nn.Module):
      def forward(self, x: "f32[s6, 4, s37, s46][4*s37*s46, s37*s46, s46, 1]cpu"):
--        # spec: TensorSpec(dtype=torch.float32, shape=[s6, 4, s37, s46], layout=torch.strided, is_sparse=False, shape_dynamism=1, const=False, requires_grad=False, device=CPU:0), debug_handle: 1 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:768 in forward, code: return torch.relu(x)
-+        # spec: TensorSpec(dtype=torch.float32, shape=[2, 4, 8, 8], layout=torch.strided, is_sparse=False, shape_dynamism=1, const=False, requires_grad=False, device=CPU:0), debug_handle: 1 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:768 in forward, code: return torch.relu(x)
+-        # spec: TensorSpec(dtype=torch.float32, shape=[s6, 4, s37, s46], layout=torch.strided, is_sparse=False, shape_dynamism=1, const=False, requires_grad=False, device=CPU:0), debug_handle: 1 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:768 in forward, code: return torch.relu(x)
++        # spec: TensorSpec(dtype=torch.float32, shape=[2, 4, 8, 8], layout=torch.strided, is_sparse=False, shape_dynamism=1, const=False, requires_grad=False, device=CPU:0), debug_handle: 1 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:768 in forward, code: return torch.relu(x)
          aten_relu_default: "f32[s6, 4, s37, s46][4*s37*s46, s37*s46, s46, 1]cpu" = executorch_exir_dialects_edge__ops_aten_relu_default(x);  x = None
          return (aten_relu_default,)
 ```
@@ -1795,7 +1795,7 @@ class GraphModule(torch.nn.Module):
 
 class GraphModule(torch.nn.Module):
     def forward(self, x: "f32[2][1]cpu", y: "f32[2][1]cpu"):
-        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 1 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:792 in forward, code: return x + y
+        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 1 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:792 in forward, code: return x + y
         aten_add_tensor: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_add_Tensor(x, y);  x = y = None
         return (aten_add_tensor,)
 ```
@@ -1814,7 +1814,7 @@ class GraphModule(torch.nn.Module):
         # No stacktrace found for following nodes
         alloc: "f32[2][1]cpu" = executorch_exir_memory_alloc(((2,), torch.float32))
 
-        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 1 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:792 in forward, code: return x + y
+        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 1 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:792 in forward, code: return x + y
         aten_add_tensor: "f32[2][1]cpu" = torch.ops.aten.add.out(x, y, out = alloc);  x = y = alloc = None
         return (aten_add_tensor,)
 ```
@@ -1831,7 +1831,7 @@ class GraphModule(torch.nn.Module):
 +        # No stacktrace found for following nodes
 +        alloc: "f32[2][1]cpu" = executorch_exir_memory_alloc(((2,), torch.float32))
 +
-         # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 1 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:792 in forward, code: return x + y
+         # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 1 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:792 in forward, code: return x + y
 -        aten_add_tensor: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_add_Tensor(x, y);  x = y = None
 +        aten_add_tensor: "f32[2][1]cpu" = torch.ops.aten.add.out(x, y, out = alloc);  x = y = alloc = None
          return (aten_add_tensor,)
@@ -1857,7 +1857,7 @@ class GraphModule(torch.nn.Module):
 
 class GraphModule(torch.nn.Module):
     def forward(self, p_weight: "f32[2][1]cpu", x: "f32[2][1]cpu"):
-        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 1 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:811 in forward, code: return x * self.weight
+        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 1 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:811 in forward, code: return x * self.weight
         aten_mul_tensor: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_mul_Tensor(x, p_weight);  x = p_weight = None
         return (aten_mul_tensor,)
 ```
@@ -1873,7 +1873,7 @@ class GraphModule(torch.nn.Module):
 
 class GraphModule(torch.nn.Module):
     def forward(self, p_weight: "f32[2][1]cpu", x: "f32[2][1]cpu"):
-        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 1 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:811 in forward, code: return x * self.weight
+        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 1 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:811 in forward, code: return x * self.weight
         aten_mul_tensor: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_mul_Tensor(x, p_weight);  x = p_weight = None
         return (aten_mul_tensor,)
 ```
@@ -1923,37 +1923,37 @@ class GraphModule(torch.nn.Module):
 
 class GraphModule(torch.nn.Module):
     def forward(self, p_weight: "f32[2][1]cpu", _lifted_tensor_constant0: "i64[][]cpu", x: "f32[2][1]cpu"):
-        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 1 # File: <eval_with_key>.919 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:6 in forward, code: mul = torch.ops.aten.mul.Tensor(primals_2, primals_1);  primals_1 = None
+        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 1 # File: <eval_with_key>.919 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:6 in forward, code: mul = torch.ops.aten.mul.Tensor(primals_2, primals_1);  primals_1 = None
         aten_mul_tensor: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_mul_Tensor(x, p_weight)
 
-        # spec: TensorSpec(dtype=torch.float32, shape=[], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 2 # File: <eval_with_key>.919 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:7 in forward, code: sub = torch.ops.aten.sub.Tensor(mul, 1);  mul = None
+        # spec: TensorSpec(dtype=torch.float32, shape=[], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 2 # File: <eval_with_key>.919 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:7 in forward, code: sub = torch.ops.aten.sub.Tensor(mul, 1);  mul = None
         dim_order_ops__to_dim_order_copy_default: "f32[][]cpu" = executorch_exir_dialects_edge__ops_dim_order_ops__to_dim_order_copy_default(_lifted_tensor_constant0, dtype = torch.float32, dim_order = []);  _lifted_tensor_constant0 = None
 
-        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 2 # File: <eval_with_key>.919 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:7 in forward, code: sub = torch.ops.aten.sub.Tensor(mul, 1);  mul = None
+        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 2 # File: <eval_with_key>.919 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:7 in forward, code: sub = torch.ops.aten.sub.Tensor(mul, 1);  mul = None
         aten_sub_tensor: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_sub_Tensor(aten_mul_tensor, dim_order_ops__to_dim_order_copy_default);  aten_mul_tensor = dim_order_ops__to_dim_order_copy_default = None
 
-        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 3 # File: <eval_with_key>.919 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:8 in forward, code: pow_1 = torch.ops.aten.pow.Tensor_Scalar(sub, 2)
+        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 3 # File: <eval_with_key>.919 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:8 in forward, code: pow_1 = torch.ops.aten.pow.Tensor_Scalar(sub, 2)
         aten_pow_tensor_scalar: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_pow_Tensor_Scalar(aten_sub_tensor, 2)
 
-        # spec: TensorSpec(dtype=torch.float32, shape=[], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 4 # File: <eval_with_key>.919 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:9 in forward, code: sum_1 = torch.ops.aten.sum.dim_IntList(pow_1, []);  pow_1 = None
+        # spec: TensorSpec(dtype=torch.float32, shape=[], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 4 # File: <eval_with_key>.919 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:9 in forward, code: sum_1 = torch.ops.aten.sum.dim_IntList(pow_1, []);  pow_1 = None
         aten_sum_dim_int_list: "f32[][]cpu" = executorch_exir_dialects_edge__ops_aten_sum_dim_IntList(aten_pow_tensor_scalar, []);  aten_pow_tensor_scalar = None
 
-        # spec: TensorSpec(dtype=torch.float32, shape=[], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 5 # File: <eval_with_key>.919 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:10 in forward, code: full_like = torch.ops.aten.full_like.default(sum_1, 1, pin_memory = False, memory_format = torch.preserve_format)
+        # spec: TensorSpec(dtype=torch.float32, shape=[], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 5 # File: <eval_with_key>.919 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:10 in forward, code: full_like = torch.ops.aten.full_like.default(sum_1, 1, pin_memory = False, memory_format = torch.preserve_format)
         aten_full_like_default: "f32[][]cpu" = executorch_exir_dialects_edge__ops_aten_full_like_default(aten_sum_dim_int_list, 1, pin_memory = False, memory_format = torch.preserve_format)
 
-        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 6 # File: <eval_with_key>.919 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:11 in forward, code: expand = torch.ops.aten.expand.default(full_like, [2]);  full_like = None
+        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 6 # File: <eval_with_key>.919 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:11 in forward, code: expand = torch.ops.aten.expand.default(full_like, [2]);  full_like = None
         aten_expand_copy_default: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_expand_copy_default(aten_full_like_default, [2]);  aten_full_like_default = None
 
-        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 7 # File: <eval_with_key>.919 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:12 in forward, code: pow_2 = torch.ops.aten.pow.Tensor_Scalar(sub, 1.0);  sub = None
+        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 7 # File: <eval_with_key>.919 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:12 in forward, code: pow_2 = torch.ops.aten.pow.Tensor_Scalar(sub, 1.0);  sub = None
         aten_pow_tensor_scalar_1: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_pow_Tensor_Scalar(aten_sub_tensor, 1.0);  aten_sub_tensor = None
 
-        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 8 # File: <eval_with_key>.919 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:13 in forward, code: mul_1 = torch.ops.aten.mul.Scalar(pow_2, 2.0);  pow_2 = None
+        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 8 # File: <eval_with_key>.919 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:13 in forward, code: mul_1 = torch.ops.aten.mul.Scalar(pow_2, 2.0);  pow_2 = None
         aten_mul_scalar: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_mul_Scalar(aten_pow_tensor_scalar_1, 2.0);  aten_pow_tensor_scalar_1 = None
 
-        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 9 # File: <eval_with_key>.919 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:14 in forward, code: mul_2 = torch.ops.aten.mul.Tensor(expand, mul_1);  expand = mul_1 = None
+        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 9 # File: <eval_with_key>.919 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:14 in forward, code: mul_2 = torch.ops.aten.mul.Tensor(expand, mul_1);  expand = mul_1 = None
         aten_mul_tensor_1: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_mul_Tensor(aten_expand_copy_default, aten_mul_scalar);  aten_expand_copy_default = aten_mul_scalar = None
 
-        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 10 # File: <eval_with_key>.919 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:15 in forward, code: mul_3 = torch.ops.aten.mul.Tensor(mul_2, primals_2);  mul_2 = primals_2 = None
+        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 10 # File: <eval_with_key>.919 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:15 in forward, code: mul_3 = torch.ops.aten.mul.Tensor(mul_2, primals_2);  mul_2 = primals_2 = None
         aten_mul_tensor_2: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_mul_Tensor(aten_mul_tensor_1, x);  aten_mul_tensor_1 = x = None
         return (aten_sum_dim_int_list, aten_mul_tensor_2, p_weight)
 ```
@@ -1980,37 +1980,37 @@ class GraphModule(torch.nn.Module):
 
 class GraphModule(torch.nn.Module):
     def forward(self, p_weight: "f32[2][1]cpu", _lifted_tensor_constant0: "i64[][]cpu", x: "f32[2][1]cpu"):
-        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 1 # File: <eval_with_key>.919 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:6 in forward, code: mul = torch.ops.aten.mul.Tensor(primals_2, primals_1);  primals_1 = None
+        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 1 # File: <eval_with_key>.919 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:6 in forward, code: mul = torch.ops.aten.mul.Tensor(primals_2, primals_1);  primals_1 = None
         aten_mul_tensor: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_mul_Tensor(x, p_weight)
 
-        # spec: TensorSpec(dtype=torch.float32, shape=[], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 2 # File: <eval_with_key>.919 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:7 in forward, code: sub = torch.ops.aten.sub.Tensor(mul, 1);  mul = None
+        # spec: TensorSpec(dtype=torch.float32, shape=[], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 2 # File: <eval_with_key>.919 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:7 in forward, code: sub = torch.ops.aten.sub.Tensor(mul, 1);  mul = None
         dim_order_ops__to_dim_order_copy_default: "f32[][]cpu" = executorch_exir_dialects_edge__ops_dim_order_ops__to_dim_order_copy_default(_lifted_tensor_constant0, dtype = torch.float32, dim_order = []);  _lifted_tensor_constant0 = None
 
-        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 2 # File: <eval_with_key>.919 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:7 in forward, code: sub = torch.ops.aten.sub.Tensor(mul, 1);  mul = None
+        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 2 # File: <eval_with_key>.919 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:7 in forward, code: sub = torch.ops.aten.sub.Tensor(mul, 1);  mul = None
         aten_sub_tensor: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_sub_Tensor(aten_mul_tensor, dim_order_ops__to_dim_order_copy_default);  aten_mul_tensor = dim_order_ops__to_dim_order_copy_default = None
 
-        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 3 # File: <eval_with_key>.919 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:8 in forward, code: pow_1 = torch.ops.aten.pow.Tensor_Scalar(sub, 2)
+        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 3 # File: <eval_with_key>.919 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:8 in forward, code: pow_1 = torch.ops.aten.pow.Tensor_Scalar(sub, 2)
         aten_pow_tensor_scalar: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_pow_Tensor_Scalar(aten_sub_tensor, 2)
 
-        # spec: TensorSpec(dtype=torch.float32, shape=[], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 4 # File: <eval_with_key>.919 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:9 in forward, code: sum_1 = torch.ops.aten.sum.dim_IntList(pow_1, []);  pow_1 = None
+        # spec: TensorSpec(dtype=torch.float32, shape=[], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 4 # File: <eval_with_key>.919 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:9 in forward, code: sum_1 = torch.ops.aten.sum.dim_IntList(pow_1, []);  pow_1 = None
         aten_sum_dim_int_list: "f32[][]cpu" = executorch_exir_dialects_edge__ops_aten_sum_dim_IntList(aten_pow_tensor_scalar, []);  aten_pow_tensor_scalar = None
 
-        # spec: TensorSpec(dtype=torch.float32, shape=[], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 5 # File: <eval_with_key>.919 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:10 in forward, code: full_like = torch.ops.aten.full_like.default(sum_1, 1, pin_memory = False, memory_format = torch.preserve_format)
+        # spec: TensorSpec(dtype=torch.float32, shape=[], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 5 # File: <eval_with_key>.919 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:10 in forward, code: full_like = torch.ops.aten.full_like.default(sum_1, 1, pin_memory = False, memory_format = torch.preserve_format)
         aten_full_like_default: "f32[][]cpu" = executorch_exir_dialects_edge__ops_aten_full_like_default(aten_sum_dim_int_list, 1, pin_memory = False, memory_format = torch.preserve_format)
 
-        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 6 # File: <eval_with_key>.919 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:11 in forward, code: expand = torch.ops.aten.expand.default(full_like, [2]);  full_like = None
+        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 6 # File: <eval_with_key>.919 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:11 in forward, code: expand = torch.ops.aten.expand.default(full_like, [2]);  full_like = None
         aten_expand_copy_default: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_expand_copy_default(aten_full_like_default, [2]);  aten_full_like_default = None
 
-        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 7 # File: <eval_with_key>.919 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:12 in forward, code: pow_2 = torch.ops.aten.pow.Tensor_Scalar(sub, 1.0);  sub = None
+        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 7 # File: <eval_with_key>.919 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:12 in forward, code: pow_2 = torch.ops.aten.pow.Tensor_Scalar(sub, 1.0);  sub = None
         aten_pow_tensor_scalar_1: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_pow_Tensor_Scalar(aten_sub_tensor, 1.0);  aten_sub_tensor = None
 
-        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 8 # File: <eval_with_key>.919 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:13 in forward, code: mul_1 = torch.ops.aten.mul.Scalar(pow_2, 2.0);  pow_2 = None
+        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 8 # File: <eval_with_key>.919 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:13 in forward, code: mul_1 = torch.ops.aten.mul.Scalar(pow_2, 2.0);  pow_2 = None
         aten_mul_scalar: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_mul_Scalar(aten_pow_tensor_scalar_1, 2.0);  aten_pow_tensor_scalar_1 = None
 
-        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 9 # File: <eval_with_key>.919 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:14 in forward, code: mul_2 = torch.ops.aten.mul.Tensor(expand, mul_1);  expand = mul_1 = None
+        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 9 # File: <eval_with_key>.919 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:14 in forward, code: mul_2 = torch.ops.aten.mul.Tensor(expand, mul_1);  expand = mul_1 = None
         aten_mul_tensor_1: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_mul_Tensor(aten_expand_copy_default, aten_mul_scalar);  aten_expand_copy_default = aten_mul_scalar = None
 
-        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 10 # File: <eval_with_key>.919 from /Users/a1234/miniforge3/envs/executorch/lib/python3.11/site-packages/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:15 in forward, code: mul_3 = torch.ops.aten.mul.Tensor(mul_2, primals_2);  mul_2 = primals_2 = None
+        # spec: TensorSpec(dtype=torch.float32, shape=[2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=True, device=CPU:0), debug_handle: 10 # File: <eval_with_key>.919 from <site-packages>/torch/fx/experimental/proxy_tensor.py:1720 in wrapped:15 in forward, code: mul_3 = torch.ops.aten.mul.Tensor(mul_2, primals_2);  mul_2 = primals_2 = None
         aten_mul_tensor_2: "f32[2][1]cpu" = executorch_exir_dialects_edge__ops_aten_mul_Tensor(aten_mul_tensor_1, x);  aten_mul_tensor_1 = x = None
         return (aten_sum_dim_int_list, aten_mul_tensor_2, p_weight)
 ```
@@ -2053,13 +2053,13 @@ class GraphModule(torch.nn.Module):
         # No stacktrace found for following nodes
         alloc: "f32[4][1]cpu" = executorch_exir_memory_alloc(((4,), torch.float32))
 
-        # spec: TensorSpec(dtype=torch.float32, shape=[4], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 1 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:838 in forward, code: return (a + b) * a
+        # spec: TensorSpec(dtype=torch.float32, shape=[4], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 1 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:838 in forward, code: return (a + b) * a
         aten_add_tensor: "f32[4][1]cpu" = torch.ops.aten.add.out(a, b, out = alloc);  b = alloc = None
 
         # No stacktrace found for following nodes
         alloc_1: "f32[4][1]cpu" = executorch_exir_memory_alloc(((4,), torch.float32))
 
-        # spec: TensorSpec(dtype=torch.float32, shape=[4], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 2 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:838 in forward, code: return (a + b) * a
+        # spec: TensorSpec(dtype=torch.float32, shape=[4], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 2 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:838 in forward, code: return (a + b) * a
         aten_mul_tensor: "f32[4][1]cpu" = torch.ops.aten.mul.out(aten_add_tensor, a, out = alloc_1);  aten_add_tensor = a = alloc_1 = None
         return (aten_mul_tensor,)
 ```
@@ -2081,13 +2081,13 @@ class GraphModule(torch.nn.Module):
         # spec: TensorSpec(dtype=torch.float32, shape=[4], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0) # No stacktrace found for following nodes
         alloc: "f32[4][1]cpu" = executorch_exir_memory_alloc(((4,), torch.float32))
 
-        # spec: TensorSpec(dtype=torch.float32, shape=[4], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 1 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:838 in forward, code: return (a + b) * a
+        # spec: TensorSpec(dtype=torch.float32, shape=[4], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 1 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:838 in forward, code: return (a + b) * a
         aten_add_tensor: "f32[4][1]cpu" = torch.ops.aten.add.out(a, b, out = alloc);  b = alloc = None
 
         # spec: TensorSpec(dtype=torch.float32, shape=[4], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0) # No stacktrace found for following nodes
         alloc_1: "f32[4][1]cpu" = executorch_exir_memory_alloc(((4,), torch.float32))
 
-        # spec: TensorSpec(dtype=torch.float32, shape=[4], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 2 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:838 in forward, code: return (a + b) * a
+        # spec: TensorSpec(dtype=torch.float32, shape=[4], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 2 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:838 in forward, code: return (a + b) * a
         aten_mul_tensor: "f32[4][1]cpu" = torch.ops.aten.mul.out(aten_add_tensor, a, out = alloc_1);  aten_add_tensor = a = alloc_1 = None
         return (aten_mul_tensor,)
 ```
@@ -2118,14 +2118,14 @@ class GraphModule(torch.nn.Module):
 +        # spec: TensorSpec(dtype=torch.float32, shape=[4], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0) # No stacktrace found for following nodes
          alloc: "f32[4][1]cpu" = executorch_exir_memory_alloc(((4,), torch.float32))
 
-         # spec: TensorSpec(dtype=torch.float32, shape=[4], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 1 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:838 in forward, code: return (a + b) * a
+         # spec: TensorSpec(dtype=torch.float32, shape=[4], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 1 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:838 in forward, code: return (a + b) * a
          aten_add_tensor: "f32[4][1]cpu" = torch.ops.aten.add.out(a, b, out = alloc);  b = alloc = None
 
 -        # No stacktrace found for following nodes
 +        # spec: TensorSpec(dtype=torch.float32, shape=[4], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0) # No stacktrace found for following nodes
          alloc_1: "f32[4][1]cpu" = executorch_exir_memory_alloc(((4,), torch.float32))
 
-         # spec: TensorSpec(dtype=torch.float32, shape=[4], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 2 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:838 in forward, code: return (a + b) * a
+         # spec: TensorSpec(dtype=torch.float32, shape=[4], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 2 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:838 in forward, code: return (a + b) * a
 ```
 
 </details>
@@ -2159,22 +2159,22 @@ class GraphModule(torch.nn.Module):
         # spec: TensorSpec(dtype=torch.float32, shape=[2, 2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0) # No stacktrace found for following nodes
         alloc: "f32[2, 2][2, 1]cpu" = executorch_exir_memory_alloc(((2, 2), torch.float32))
 
-        # spec: TensorSpec(dtype=torch.float32, shape=[2, 2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 1 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:859 in forward, code: return self.state.add_(x).view(-1) * 2
+        # spec: TensorSpec(dtype=torch.float32, shape=[2, 2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 1 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:859 in forward, code: return self.state.add_(x).view(-1) * 2
         aten_add_tensor: "f32[2, 2][2, 1]cpu" = torch.ops.aten.add.out(b_state, x, out = alloc);  x = alloc = None
 
-        # spec: TensorSpec(dtype=torch.float32, shape=[4], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 2 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:859 in forward, code: return self.state.add_(x).view(-1) * 2
+        # spec: TensorSpec(dtype=torch.float32, shape=[4], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 2 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:859 in forward, code: return self.state.add_(x).view(-1) * 2
         aten_view_copy_default: "f32[4][1]cpu" = executorch_exir_memory_view(aten_add_tensor, [-1])
 
         # spec: TensorSpec(dtype=torch.float32, shape=[], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0) # No stacktrace found for following nodes
         alloc_1: "f32[][]cpu" = executorch_exir_memory_alloc(((), torch.float32))
 
-        # spec: TensorSpec(dtype=torch.float32, shape=[], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 2 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:859 in forward, code: return self.state.add_(x).view(-1) * 2
+        # spec: TensorSpec(dtype=torch.float32, shape=[], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 2 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:859 in forward, code: return self.state.add_(x).view(-1) * 2
         dim_order_ops__to_dim_order_copy_default: "f32[][]cpu" = torch.ops.dim_order_ops._to_dim_order_copy.out(_lifted_tensor_constant1, dim_order = [], out = alloc_1);  _lifted_tensor_constant1 = alloc_1 = None
 
         # spec: TensorSpec(dtype=torch.float32, shape=[4], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0) # No stacktrace found for following nodes
         alloc_2: "f32[4][1]cpu" = executorch_exir_memory_alloc(((4,), torch.float32))
 
-        # spec: TensorSpec(dtype=torch.float32, shape=[4], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 2 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:859 in forward, code: return self.state.add_(x).view(-1) * 2
+        # spec: TensorSpec(dtype=torch.float32, shape=[4], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 2 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:859 in forward, code: return self.state.add_(x).view(-1) * 2
         aten_mul_tensor: "f32[4][1]cpu" = torch.ops.aten.mul.out(aten_view_copy_default, dim_order_ops__to_dim_order_copy_default, out = alloc_2);  aten_view_copy_default = dim_order_ops__to_dim_order_copy_default = alloc_2 = None
 
         # spec: TensorSpec(dtype=torch.float32, shape=[2, 2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0) # No stacktrace found for following nodes
@@ -2232,22 +2232,22 @@ class GraphModule(torch.nn.Module):
         # spec: TensorSpec(dtype=torch.float32, shape=[2, 2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0) # No stacktrace found for following nodes
         alloc: "f32[2, 2][2, 1]cpu" = executorch_exir_memory_alloc(((2, 2), torch.float32))
 
-        # spec: TensorSpec(dtype=torch.float32, shape=[2, 2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 1 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:859 in forward, code: return self.state.add_(x).view(-1) * 2
+        # spec: TensorSpec(dtype=torch.float32, shape=[2, 2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 1 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:859 in forward, code: return self.state.add_(x).view(-1) * 2
         aten_add_tensor: "f32[2, 2][2, 1]cpu" = torch.ops.aten.add.out(b_state, x, out = alloc);  x = alloc = None
 
-        # spec: TensorSpec(dtype=torch.float32, shape=[4], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 2 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:859 in forward, code: return self.state.add_(x).view(-1) * 2
+        # spec: TensorSpec(dtype=torch.float32, shape=[4], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 2 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:859 in forward, code: return self.state.add_(x).view(-1) * 2
         aten_view_copy_default: "f32[4][1]cpu" = executorch_exir_memory_view(aten_add_tensor, [-1])
 
         # spec: TensorSpec(dtype=torch.float32, shape=[], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0) # No stacktrace found for following nodes
         alloc_1: "f32[][]cpu" = executorch_exir_memory_alloc(((), torch.float32))
 
-        # spec: TensorSpec(dtype=torch.float32, shape=[], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 2 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:859 in forward, code: return self.state.add_(x).view(-1) * 2
+        # spec: TensorSpec(dtype=torch.float32, shape=[], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 2 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:859 in forward, code: return self.state.add_(x).view(-1) * 2
         dim_order_ops__to_dim_order_copy_default: "f32[][]cpu" = torch.ops.dim_order_ops._to_dim_order_copy.out(_lifted_tensor_constant1, dim_order = [], out = alloc_1);  _lifted_tensor_constant1 = alloc_1 = None
 
         # spec: TensorSpec(dtype=torch.float32, shape=[4], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0) # No stacktrace found for following nodes
         alloc_2: "f32[4][1]cpu" = executorch_exir_memory_alloc(((4,), torch.float32))
 
-        # spec: TensorSpec(dtype=torch.float32, shape=[4], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 2 # File: /Users/a1234/Desktop/executorch/tools/pass_debug/trace_builtin_passes.py:859 in forward, code: return self.state.add_(x).view(-1) * 2
+        # spec: TensorSpec(dtype=torch.float32, shape=[4], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0), debug_handle: 2 # File: <executorch>/tools/pass_debug/trace_builtin_passes.py:859 in forward, code: return self.state.add_(x).view(-1) * 2
         aten_mul_tensor: "f32[4][1]cpu" = torch.ops.aten.mul.out(aten_view_copy_default, dim_order_ops__to_dim_order_copy_default, out = alloc_2);  aten_view_copy_default = dim_order_ops__to_dim_order_copy_default = alloc_2 = None
 
         # spec: TensorSpec(dtype=torch.float32, shape=[2, 2], layout=torch.strided, is_sparse=False, shape_dynamism=0, const=False, requires_grad=False, device=CPU:0) # No stacktrace found for following nodes

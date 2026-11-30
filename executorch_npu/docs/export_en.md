@@ -38,7 +38,7 @@ Both phases must use compatible Python and Torch. Phase A itself does not depend
 
 | Dependency | Requirement |
 |---|---|
-| PyTorch | Official CPU wheel 2.11.0–2.13.0 |
+| PyTorch | Official CPU wheel `>=2.9.0,<2.14.0`; 2.11.0 is the default development profile |
 
 ExecuTorch-NPU does not install Torch automatically. All supported versions must first be installed as `+cpu`-tagged wheels
 from the official PyTorch CPU index. For version combinations, see [Supported Versions](supported_versions_en.md).
@@ -122,9 +122,12 @@ For build details, see `../torch_delegate/docs/build.md` in the repository.
 
 ### Exporting Without an NPU Device (Lite Export)
 
-Neither Phase A nor Phase B **requires an NPU device to be present**. The target chip is passed in only via `ACL_SOC_NAME`;
+Neither Phase A nor Phase B **requires an NPU device to be present**. The target chip is passed in through the library API's `acl_soc_name` parameter;
 a device is required only during the runtime phase. This is also required by design constraint 11, see
-[Design Document](design/executorch_npu_design_en.md).
+[Design Document](design/executorch_npu_design_en.md). The example scripts in this repository additionally accept
+`ACL_SOC_NAME` / `--acl-soc-name` as a convenience default for that parameter, which is what the commands below use;
+when calling the library API directly you must pass `acl_soc_name` explicitly, see
+[Phase B: Generate PTE/PTD from the PT2](#phase-b-generate-pteptd-from-the-pt2).
 
 ```bash
 # Phase A: DEVICE=cpu
@@ -315,6 +318,52 @@ Multi-method or Prefill/Decode models usually save multiple PT2 files separately
 
 - `examples/qwen3_5/export/pt2.py`
 - `examples/gemma4/export/pt2.py`
+
+## Dynamic Shape Export
+
+ExecuTorch-NPU supports **compile-time bounded dynamic shapes**: regular inputs may carry dynamic dimensions, but the lower and upper bound of every
+dynamic dimension must be declared in Phase A and is written into the manifest's `shape_range` by Phase B. At runtime only shapes within the already
+compiled range can be executed; nothing is recompiled and no capacity is expanded. See design constraint 7
+([Design Document](design/executorch_npu_design_en.md)).
+
+Phase A declares the range with `torch.export.Dim` and binds it to concrete parameters through `dynamic_shapes`:
+
+```python
+import torch
+
+seq_len = torch.export.Dim("sequence_length", min=2, max=5120)
+exported = torch.export.export(
+    model.eval(),
+    (input_ids, cache_position),
+    dynamic_shapes={
+        "input_ids": {1: seq_len},
+        "cache_position": {0: seq_len},
+    },
+)
+```
+
+Phase B needs no extra arguments: `AscendPartitioner` reads the bounds directly from the `ExportedProgram`'s range constraints.
+
+Constraints:
+
+| Constraint | Description |
+|---|---|
+| Both bounds must be finite | `Dim("n")`, or `min` alone, passes `torch.export` with an infinite upper bound, but CANN needs a finite interval to plan memory and to build `input_shape`; Phase B reports `has no finite upper bound` |
+| Use 2 as the sequence-length lower bound | With `min=1` on a sequence-length dimension both Phase A and Phase B may succeed and the failure is deferred to runtime; the effective lower bound is 2. Qwen3.5 prefill uses 4, set by the minimum valid sequence length of the Linear Attention convolution kernel |
+| State tensors cannot be dynamic | Tensors whose `semantic_role` is `state_current` / `state_next` must have a fixed shape, otherwise `dynamic state tensors are not supported` is raised |
+| The upper bound drives memory and compile time | State capacity such as the KV cache grows linearly with the upper bound; dynamic shapes compile more slowly than static ones, and the first full-network export can take 30–60 minutes |
+
+The example scripts control this range with `--max-seq-len` (the dynamic upper bound, which also sets the state capacity) and `--trace-seq-len`
+(the sample length used to capture the graph); `--dynamic-prefill` / `--no-dynamic-prefill` toggles whether prefill is dynamic:
+
+```bash
+python -m examples.gemma4.export.pt2 --model-path "$MODEL_PATH" \
+  --output-dir "$RUN_DIR/pt2" --max-seq-len 5120 --trace-seq-len 8 --device cpu
+```
+
+The sample length is only used to capture the graph and size the state; it is not a fixed runtime length. For the full commands see
+[`examples/gemma4/README_en.md`](../examples/gemma4/README_en.md) and
+[`examples/qwen3_5/README_en.md`](../examples/qwen3_5/README_en.md).
 
 ## Phase B: Generate PTE/PTD from the PT2
 

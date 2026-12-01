@@ -1,3 +1,11 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
 // RequestHandle 空状态单元测试。关联 docs/ut/SPEC.md §4.6 / docs/ut/DESIGN.md §9（NEW-5..NEW-11）。
 // 全部覆盖默认构造的空句柄（impl_ == nullptr）下的状态查询与控制方法。
 // 关联实现 api/cpp/request_handle.cpp:16-104。

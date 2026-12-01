@@ -7,3 +7,38 @@ googletest:
 makeself:
   version: 2.5.0-patch1
   type: build
+
+# Adapted open source source-code dependencies (see NOTICE for file-level mapping).
+# License texts are provided as local copies under LICENSES/.
+huggingface_transformers:
+  version: ""
+  type: source
+  license: Apache-2.0
+torchair:
+  version: ""
+  type: source
+  license: BSD-3-Clause
+torch_npu:
+  version: ""
+  type: source
+  license: BSD-3-Clause
+nvlabs_eora:
+  version: ""
+  type: source
+  license: NVIDIA Source Code License
+intel_neural_compressor:
+  version: ""
+  type: source
+  license: Apache-2.0
+gptqmodel:
+  version: ""
+  type: source
+  license: Apache-2.0
+autogptq:
+  version: v0.7.0-release
+  type: source
+  license: MIT
+qualcomm_gptvq:
+  version: ""
+  type: source
+  license: BSD-3-Clause

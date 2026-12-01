@@ -1,6 +1,11 @@
  cann-local-lm Third-Party Notices
 ====================================
 
+License texts for the open source licenses referenced below are provided as
+local copies under the LICENSES/ directory (e.g. LICENSES/Apache-2.0.txt,
+LICENSES/MIT.txt, LICENSES/BSD-3-Clause.txt). The project's own license is
+CANN Open Software License Agreement Version 2.0 (see root LICENSE file).
+
 This project includes code adapted from the following open source projects:
 
 1. HuggingFace Transformers

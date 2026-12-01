@@ -1,5 +1,5 @@
 /**
- * Copyright (c) 2025 Huawei Technologies Co., Ltd.
+ * Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * (C3 fill — was an empty placeholder "install package to override".)
  *
  * Licensed under the CANN Open Software License Agreement Version 2.0.

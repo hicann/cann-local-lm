@@ -1,3 +1,11 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
 // TEST-WRITE(GREEN)：TensorManager 单元测试（v0.13 迁移：hiai NDK backend 代理）。
 // 验证 CreateTensor 委托 hiai::CreateNDTensorBuffer（容量 = dims×dtype，desc 无
 // size 字段）+ 单例 + 异常；CreateKvCacheTensor 层参改 layer_ids 向量

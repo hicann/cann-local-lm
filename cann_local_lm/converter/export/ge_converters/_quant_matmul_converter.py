@@ -1,20 +1,21 @@
+# Copyright (c) 2026 Huawei Technologies Co., Ltd.
+# This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+# CANN Open Software License Agreement Version 2.0 (the "License").
+# Please refer to the License for details. You may not use this file except in compliance with the License.
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+# INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+# See LICENSE in the root of the software repository for the full text of the License.
+
 # Copyright (c) 2023-2026 Huawei Technologies Co., Ltd. All rights reserved.
 #
 # Adapted from torchair (Copyright (c) 2023, Huawei Technologies Co., Ltd, BSD License):
 #   - torchair/python/torchair/_ge_concrete_graph/ge_converter/custom/quant_matmul.py
 # and torch_npu (Copyright (c) Huawei Technologies Co., Ltd, BSD License).
 #
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# Upstream torchair/torch_npu code is licensed under the BSD 3-Clause License
+# (full text at LICENSES/BSD-3-Clause.txt). Huawei's adaptations to this file
+# are additionally licensed under the CANN Open Software License Agreement
+# Version 2.0 (see header above and root LICENSE).
 
 """cann_local_lm::quant_matmul GE converter (V4-only, no torch_npu dependency).
 

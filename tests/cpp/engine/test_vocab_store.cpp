@@ -1,3 +1,11 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
 // VocabStore L4 .bincache sidecar UT（perf_optimize.md §5 L4；2026-10-27 实施；
 // 2026-10-30 默认反转：缓存面改 opt-in——env CANN_LM_TOKENIZER_BINCACHE 显式
 // 开启、未设 = JSON 直载，L4①-④ 用例族显式置开以覆盖缓存路径）。

@@ -128,7 +128,7 @@ if not _HAS_TORCH_NPU:
         if transpose_x2:
             w = w.transpose(-1, -2)
             sc = sc.transpose(-1, -2)
-        group = group_sizes[2] if group_sizes else 1
+        group = group_sizes[-1] if group_sizes else 1
         if group > 1 and w.dim() >= 2:
             # sc [K//group, N] -> expand to [K, N]
             sc_exp = sc.repeat_interleave(group, dim=-2)

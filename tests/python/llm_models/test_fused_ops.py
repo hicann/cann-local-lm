@@ -243,6 +243,29 @@ def test_npu_quant_matmul_grouped_scale_and_bias():
     torch.testing.assert_close(out, expected, rtol=1e-4, atol=1e-4)
 
 
+def test_npu_quant_matmul_single_group_size_matches_triplet():
+    x1 = torch.ones((1, 4), dtype=torch.float32)
+    x2 = torch.ones((4, 2), dtype=torch.float32)
+    scale = torch.ones((1, 2), dtype=torch.float32)
+
+    compact = torch.ops.cann_local_lm.quant_matmul(
+        x1,
+        x2,
+        scale,
+        group_sizes=[4],
+        output_dtype=6,
+    )
+    triplet = torch.ops.cann_local_lm.quant_matmul(
+        x1,
+        x2,
+        scale,
+        group_sizes=[1, 1, 4],
+        output_dtype=6,
+    )
+
+    torch.testing.assert_close(_maybe_unwrap(compact), _maybe_unwrap(triplet))
+
+
 def test_npu_quant_matmul_pertoken_scale_dequant():
     torch.manual_seed(0)
     M, K, N = 2, 4, 3

@@ -71,6 +71,7 @@ Gelu
 
 > 本节分析范围：原 6 个融合算子（ChunkGatedDeltaRule / Rmsnorm / FusedInferAttention / l2norm / RotaryPositionEmbedding / ScatterNdUpdate）。
 > DynamicQuant / QuantBatchMatmulV4 用户新归入 fuse_op，对应 `npu_dynamic_quant` / `quant_matmul`，未在本次验证范围内。
+> `quant_matmul` 的非空 `group_sizes` 以末尾值作为 K 维分组数；CPU fallback 与 GE converter 一致，兼容 `[g]` 和 `[1, 1, g]`。
 > 验证版本：torch_npu 2.9.0.post8（系统 Python `$DOPT_PYTHON`）；converter venv（`$TORCH_DELEGATE_HOME/.venv`，torch_npu absent，torchair 源码编译）。
 > 行号为验证时版本快照，升级后可能漂移，以文件路径为准。
 

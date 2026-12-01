@@ -40,15 +40,48 @@ NO_LFS=0
 JOBS="${JOBS:-1}"
 MODELS=()
 
+require_option_value() {
+    if [[ $# -lt 2 || -z "$2" || "$2" == --* || "$2" == -[a-zA-Z]* ]]; then
+        echo "ERROR: $1 需要有效参数值" >&2
+        exit 1
+    fi
+}
+
+validate_positive_int() {
+    local opt="$1"
+    local val="$2"
+    if [[ ! "$val" =~ ^[0-9]+$ ]]; then
+        echo "ERROR: $opt 需为正整数, 得到: $val" >&2
+        exit 1
+    fi
+    while [[ ${#val} -gt 1 && "$val" == 0* ]]; do
+        val="${val#0}"
+    done
+    if [[ ${#val} -gt 10 || "$val" == "0" ]]; then
+        echo "ERROR: $opt 需为 1..2147483647 范围正整数, 得到: $2" >&2
+        exit 1
+    fi
+    if [[ ${#val} -eq 10 ]]; then
+        local head="${val%?}"
+        local tail="${val#${head}}"
+        if [[ "$head" -gt 214748364 ]] || { [[ "$head" -eq 214748364 ]] && [[ "$tail" -gt 7 ]]; }; then
+            echo "ERROR: $opt 需为 1..2147483647 范围正整数, 得到: $2" >&2
+            exit 1
+        fi
+    fi
+    PARSED_POSITIVE_INT="$val"
+}
+
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --output-dir)    OUTPUT_DIR="$2"; shift 2;;
-        --source)        SOURCE="$2"; shift 2;;
-        --jobs)          JOBS="$2"; shift 2;;
+        --output-dir)    require_option_value "$@"; OUTPUT_DIR="$2"; shift 2;;
+        --source)        require_option_value "$@"; SOURCE="$2"; shift 2;;
+        --jobs)          require_option_value "$@"; validate_positive_int "$1" "$2"; JOBS="$PARSED_POSITIVE_INT"; shift 2;;
         --skip-existing) SKIP_EXISTING=1; shift;;
         --no-lfs)        NO_LFS=1; shift;;
         -h|--help)       grep -E '^# ' "$0" | sed 's/^# //'; exit 0;;
         --) shift; while [[ $# -gt 0 ]]; do MODELS+=("$1"); shift; done;;
+        -*)              echo "ERROR: 未知选项: $1" >&2; exit 1;;
         *)               MODELS+=("$1"); shift;;
     esac
 done
@@ -57,9 +90,8 @@ if [[ ${#MODELS[@]} -eq 0 ]]; then
     echo "ERROR: 至少指定一个 model_id (org/name 格式, 如 Qwen/Qwen3-0.6B). 用 --help 查看用法" >&2
     exit 1
 fi
-if ! [[ "$JOBS" =~ ^[0-9]+$ ]] || [[ "$JOBS" -lt 1 ]]; then
-    echo "ERROR: --jobs 需为正整数, 得到: $JOBS" >&2; exit 1
-fi
+validate_positive_int "JOBS" "$JOBS"
+JOBS="$PARSED_POSITIVE_INT"
 if ! git lfs version >/dev/null 2>&1; then
     echo "ERROR: git-lfs 未安装 (apt install git-lfs 或 https://git-lfs.com)" >&2
     exit 1

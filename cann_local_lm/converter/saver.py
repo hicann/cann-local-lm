@@ -135,8 +135,12 @@ def save_epair(
     if use_embeddings:
         _assert_externalized_not_lifted(ep, wrapper.host_side_weight_names())
 
-    config = EpairConfig()
-    config.whitelist_decompositions.update(_EXTRA_DECOMPOSITION_OPS)
+    if whitelist_decompositions is None:
+        merged_whitelist = set(EpairConfig().whitelist_decompositions)
+    else:
+        merged_whitelist = set(whitelist_decompositions)
+    merged_whitelist.update(_EXTRA_DECOMPOSITION_OPS)
+    config = EpairConfig(whitelist_decompositions=merged_whitelist)
     with lite_export_context(lite_config):
         epair = torch_delegate.export_to_epair(ep, config)
 
@@ -266,9 +270,11 @@ def save_epair_prefill_decode(
     if use_embeddings:
         _assert_externalized_not_lifted(prefill_ep, wrapper.host_side_weight_names())
     if whitelist_decompositions is None:
-        whitelist_decompositions = set(EpairConfig().whitelist_decompositions)
-    whitelist_decompositions.update(_EXTRA_DECOMPOSITION_OPS)
-    config = EpairConfig(whitelist_decompositions=whitelist_decompositions)
+        merged_whitelist = set(EpairConfig().whitelist_decompositions)
+    else:
+        merged_whitelist = set(whitelist_decompositions)
+    merged_whitelist.update(_EXTRA_DECOMPOSITION_OPS)
+    config = EpairConfig(whitelist_decompositions=merged_whitelist)
     with lite_export_context(lite_config):
         prefill_epair = torch_delegate.export_to_epair(prefill_ep, config)
     del prefill_ep

@@ -1,10 +1,10 @@
-# CANN Lightweight Tool Usage Manual (vendored GPTQ Weight Quantization Framework)
+# CANN Lightweight Tool Usage Manual (vendored GPTQ/AWQ Weight Quantization Framework)
 
 English | [简体中文](../../../zh/cann_lm_converter/quant/quant_manual.md)
 
 > Introduction and usage parts (architecture analysis / historical debugging archives / converter export details are out of scope for this manual).
 >
-> Status: Currently adopted | Last reviewed: 2026-10-10
+> Status: Currently adopted | Last reviewed: 2026-11-30 (AWQ algorithm sections added)
 
 ## Table of Contents
 
@@ -22,16 +22,16 @@ English | [简体中文](../../../zh/cann_lm_converter/quant/quant_manual.md)
 <a id="what-is-the-cann-lightweight-tool"></a>
 ## What is the CANN Lightweight Tool
 
-The CANN Lightweight Tool (hereafter "lightweight tool") core `dopt_lm/` is Huawei's vendored **GPTQ-style weight PTQ framework** (named `dopt_lm` = "do optimize", Quantization Optimization). It is a self-contained, independently runnable Python package (entry `opt_main.py`, CLI mode) that performs **GPTQ weight quantization** on HuggingFace models on **NPU / GPU / CPU**, producing per-layer `group_scale` (per-channel × per-group symmetric, offset=0) + GPTQ-corrected weights, finally serialized into `trained_quant_weight.pth` (or an HF dir via `--hf_type_save`).
+The CANN Lightweight Tool (hereafter "lightweight tool") core `dopt_lm/` is Huawei's vendored **weight PTQ framework** (named `dopt_lm` = "do optimize", Quantization Optimization) with **two built-in algorithms: GPTQ / AWQ**. It is a self-contained, independently runnable Python package (entry `opt_main.py`, CLI mode) that performs **weight quantization** on HuggingFace models on **NPU / GPU / CPU**, producing per-layer `group_scale` (per-channel × per-group symmetric, offset=0) + quant-corrected weights, finally serialized into `trained_quant_weight.pth` (or an HF dir via `--hf_type_save`).
 
 **Invocation relationship**: dopt_lm is **not `import`ed** in the main repo code; it runs as an independent CLI tool, and its artifacts (.pth/safetensors) are loaded by the converter's `--quant-path` at export time. dopt_lm internally self-references via relative imports `from dopt_lm.xxx import yyy` (requires putting `cann_local_lm/quant` into `PYTHONPATH`).
 
-> **Note**: The algorithm is essentially GPTQ (Frantar et al. ICLR 2023, Hessian-matrix-based PTQ).
+> **Note**: GPTQ (Frantar et al. ICLR 2023, Hessian-weighted column-wise quantization + error compensation, the default); AWQ (Lin et al. MLSys 2024, activation-magnitude-driven scale search + clip search, enabled via `--quant-method awq`, no Cholesky, roughly an order of magnitude faster). Both produce **identical artifact formats** (symmetric grouped + same key layout), consumed by the converter without distinction; AWQ is adapted to this repo's symmetric quantization contract (not official AWQ's asymmetric mode). AWQ's norm-folded params (the activation-side /s) are serialized with the artifact and copied into the exported model at swap time via `_refresh_folded_params` (a numeric no-op for GPTQ artifacts).
 
 <a id="environment-preparation"></a>
 ## Environment Preparation
 
-The lightweight tool GPTQ selects the execution device via `DEVICE=npu|cuda|cpu`. NPU needs `torch_npu`; CUDA needs a working CUDA PyTorch; CPU has no device extension dependency (fp16 config auto-falls-back to FP32, suitable for functional validation and small models, extremely slow for large models).
+The lightweight tool (GPTQ/AWQ) selects the execution device via `DEVICE=npu|cuda|cpu`. NPU needs `torch_npu`; CUDA needs a working CUDA PyTorch; CPU has no device extension dependency (fp16 config auto-falls-back to FP32, suitable for functional validation and small models, extremely slow for large models).
 
 ```bash
 # NPU environment
@@ -84,7 +84,7 @@ Example (`dopt_config.json` snippet):
 }
 ```
 
-### Step 3: Run GPTQ
+### Step 3: Run Quantization (GPTQ / AWQ)
 
 Recommended to use `dopt_wrapper.py` (auto-generates `dopt_config.json` into `--output-dir`, skipping manual Step 1/2):
 
@@ -93,10 +93,12 @@ python cann_local_lm/quant/dopt_wrapper.py \
     --model-path /path/to/hf-model \
     --optimize-config config.yaml \
     --output-dir /path/to/quant_out \
+    --quant-method gptq \      # or awq (default gptq)
+    --weight-bits 4 \          # 4 (W4A8) or 8 (W8A8), default 4
     --hf-type-save
 ```
 
-Or manually `python -m dopt_lm.opt_main` (provide your own `--dopt-config`):
+Or manually `python -m dopt_lm.opt_main` (provide your own `--dopt-config`, GPTQ only; AWQ goes through `dopt_wrapper.py`):
 
 ```bash
 python -m dopt_lm.opt_main \
@@ -117,7 +119,7 @@ python -m dopt_lm.opt_main \
 
 | File | Description |
 |------|------|
-| `model.safetensors` | GPTQ weights + per-layer `quant_op.weight_quantizer.s` (group_scale) + `{bit, unsigned_quant, offset}` meta info (size varies with model/dtype) |
+| `model.safetensors` | Quantized (GPTQ/AWQ) weights + per-layer `quant_op.weight_quantizer.s` (group_scale) + `{bit, unsigned_quant, offset}` meta info (size varies with model/dtype; both algorithms share the exact same key layout) |
 | `config.json` | HF model config copy |
 | `config.yaml` | Training config replay written by the lightweight tool |
 
@@ -136,7 +138,7 @@ model.embed_tokens.quant_op.weight_quantizer.s            (per-channel scale)
 <a id="configurable-parameters"></a>
 ## Configurable Parameters
 
-The lightweight tool's configurable quantization params span 4 levels; **users can actually set only ①②③, ④ GPTQ algorithm params are mostly hardcoded and not exposed**.
+The lightweight tool's configurable quantization params span 5 levels; **users can actually set only ①②③⑤, ④ GPTQ algorithm params are mostly hardcoded and not exposed (⑤ AWQ hyperparams go through `config.yaml`)**.
 
 ### ① Lightweight Tool CLI Params (`opt_main.py`)
 
@@ -174,10 +176,20 @@ The lightweight tool's configurable quantization params span 4 levels; **users c
 
 `percdamp`(0.01) / `act_order`(False) / `static_groups`(False) / `sym`(True) / `blocksize`(128) / `seed`(1234) and other defaults are hardcoded in `QuantArgs` / `fasterquant` / `configure`. To change them you must edit source (`ptq_loop.py`'s `QuantArgs` defaults or `weight_quant_loop` call args); `blocksize` does not support `;` syntax override, changing it requires touching `strategy_dict`.
 
+### ⑤ AWQ Algorithm Hyperparams — `config.yaml`'s `awq` section (all optional)
+
+| Field | Default | Description |
+|------|------|------|
+| `awq.search_grid` | `20` | scale ratio grid points |
+| `awq.maxshrink` | `0.8` | weight clip search range (shrink = 1−(i/n_grid)·maxshrink) |
+| `awq.metric` | `mix` | error metric: `min` / `max` / `mix` (activation-weighted, default) |
+
+> The calibration set (③'s `dataset.*`) and `dopt_config` layer strategy/bit/group_size (①②) are **shared** by GPTQ/AWQ; AWQ's extra behavioral difference: hook-based adjacency discovery automatically folds scales into the preceding Norm (`input_layernorm→q/k/v`, `post_attention_layernorm→gate/up` groups, etc.), o_proj/down_proj/lm_head get clip search only — no configuration needed.
+
 <a id="known-constraints"></a>
 ## Known Constraints
 
-1. **Multimodal `ForConditionalGeneration` checkpoints can run directly**: `train.py`'s `model_define` detects `model.model.language_model` then auto-extracts `text_config` and re-mounts as a text-only ForCausalLM (lm_head/tie_word_embeddings handled together); `ptq_loop` has gemma4/PLE structural support (`unique_layer_types` / `get_per_layer_inputs` / `per_layer_projection` / `embed_tokens_per_layer`). Measured: `gemma-4-E4B-it` multimodal original weights (`Gemma4ForConditionalGeneration`) full GPTQ run on CPU passed (2026-10-12, 42 layers + PLE + lm_head). Prerequisite is that the transformers version supports the model (gemma4 needs a new version like 5.x; Qwen3 4.51.3 suffices).
+1. **Multimodal `ForConditionalGeneration` checkpoints can run directly**: `train.py`'s `model_define` detects `model.model.language_model` then auto-extracts `text_config` and re-mounts as a text-only ForCausalLM (lm_head/tie_word_embeddings handled together); `ptq_loop` has gemma4/PLE structural support (`unique_layer_types` / `get_per_layer_inputs` / `per_layer_projection` / `embed_tokens_per_layer`). Measured: `gemma-4-E4B-it` multimodal original weights (`Gemma4ForConditionalGeneration`) full GPTQ run on CPU passed (2026-10-12, 42 layers + PLE + lm_head). AWQ reuses the same inter-layer loop skeleton, and adjacency discovery auto-adapts to gemma4's `pre_ffn_layernorm→gate/up` (gemma4×AWQ full measurement pending). Prerequisite is that the transformers version supports the model (gemma4 needs a new version like 5.x; Qwen3 4.51.3 suffices).
 2. **CPU mode is for functional validation**: fp32 is slow and memory-heavy; for large models use NPU/GPU.
 3. **Calibration corpus relative paths** are resolved against CWD; must run in the `cann_local_lm/quant/` dir.
 4. **Artifacts have no tokenizer**: when downstream consumers like converter/PPL evaluation use them, use the original HF model dir's tokenizer.

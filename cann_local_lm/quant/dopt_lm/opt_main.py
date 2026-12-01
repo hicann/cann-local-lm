@@ -1,6 +1,6 @@
 # !/usr/bin/env python
 # -*- coding: utf-8 -*-
-# Copyright Huawei Technologies Co., Ltd. 2025-2035. All rights reserved.
+# Copyright Huawei Technologies Co., Ltd. 2026. All rights reserved.
 #
 # Stage1 minimal entry. Only the stage1 (GPTQ weight quant) branch is wired;
 # stage2 / stage3 are intentionally not imported.

@@ -1,10 +1,10 @@
-# CANN 轻量化工具使用手册（vendored GPTQ 权重量化框架）
+# CANN 轻量化工具使用手册（vendored GPTQ/AWQ 权重量化框架）
 
 简体中文 | [English](../../../en/cann_lm_converter/quant/quant_manual.md)
 
 > 介绍与使用部分（架构解析 / 历史调试档案 / converter 导出细节不在本手册范围）。
 >
-> 状态: 当前采用 | 最后核对: 2026-10-10
+> 状态: 当前采用 | 最后核对: 2026-11-30（新增 AWQ 算法说明）
 
 ## 目录
 
@@ -22,16 +22,16 @@
 <a id="cann-轻量化工具是什么"></a>
 ## CANN 轻量化工具是什么
 
-CANN 轻量化工具（以下简称"轻量化工具"）的核心 `dopt_lm/` 是华为 vendored 的 **GPTQ 风格权重 PTQ 框架**（命名 `dopt_lm` = "do optimize"，Quantization Optimization）。它本身是自洽的、可独立运行的 Python 包（入口 `opt_main.py`，CLI 模式），在 **NPU / GPU / CPU** 上对 HuggingFace 模型做 **GPTQ 权重量化**，产出 per-layer `group_scale`（per-channel × per-group 对称，offset=0）+ GPTQ 修正后的权重，最终序列化成 `trained_quant_weight.pth`（或 `--hf_type_save` 的 HF 目录）。
+CANN 轻量化工具（以下简称"轻量化工具"）的核心 `dopt_lm/` 是华为 vendored 的 **权重 PTQ 框架**（命名 `dopt_lm` = "do optimize"，Quantization Optimization），内置 **GPTQ / AWQ 两种算法**。它本身是自洽的、可独立运行的 Python 包（入口 `opt_main.py`，CLI 模式），在 **NPU / GPU / CPU** 上对 HuggingFace 模型做**权重量化**，产出 per-layer `group_scale`（per-channel × per-group 对称，offset=0）+ 量化修正后的权重，最终序列化成 `trained_quant_weight.pth`（或 `--hf_type_save` 的 HF 目录）。
 
 **调用关系**：dopt_lm 在主仓代码中**不被 `import`**，而是作为独立 CLI 工具运行，其产物（.pth/safetensors）由 converter 的 `--quant-path` 在导出时加载。dopt_lm 内部通过相对导入 `from dopt_lm.xxx import yyy` 自引用（需将 `cann_local_lm/quant` 放进 `PYTHONPATH`）。
 
-> **说明**：算法本质是 GPTQ（Frantar et al. ICLR 2023，基于 Hessian 矩阵的 PTQ）。
+> **说明**：GPTQ（Frantar et al. ICLR 2023，Hessian 加权逐列量化 + 误差补偿，默认算法）；AWQ（Lin et al. MLSys 2024，激活幅值驱动的 scale 搜索 + clip 搜索，`--quant-method awq` 启用，无 Cholesky 快约一个量级）。二者产物格式**完全一致**（对称分组 + 相同 key 布局），converter 无差别消费；AWQ 为对齐本仓对称量化契约做了适配（非官方 AWQ 的非对称模式）。AWQ 折叠进 norm 的参数（激活侧 ÷s）随产物序列化，converter swap 时由 `_refresh_folded_params` 刷进导出模型（对 GPTQ 产物数值 no-op）。
 
 <a id="环境准备"></a>
 ## 环境准备
 
-轻量化工具 GPTQ 通过 `DEVICE=npu|cuda|cpu` 选择执行设备。NPU 需要 `torch_npu`，CUDA 需要可用的 CUDA PyTorch；CPU 不依赖设备扩展（fp16 配置自动回退 FP32，适合功能验证和小模型，大模型极慢）。
+轻量化工具（GPTQ/AWQ）通过 `DEVICE=npu|cuda|cpu` 选择执行设备。NPU 需要 `torch_npu`，CUDA 需要可用的 CUDA PyTorch；CPU 不依赖设备扩展（fp16 配置自动回退 FP32，适合功能验证和小模型，大模型极慢）。
 
 ```bash
 # NPU 环境
@@ -84,7 +84,7 @@ python -m dopt_lm.opt_main \
 }
 ```
 
-### Step 3: 运行 GPTQ
+### Step 3: 运行量化（GPTQ / AWQ）
 
 推荐用 `dopt_wrapper.py`（自动生成 `dopt_config.json` 到 `--output-dir`，免手动 Step 1/2）：
 
@@ -93,10 +93,12 @@ python cann_local_lm/quant/dopt_wrapper.py \
     --model-path /path/to/hf-model \
     --optimize-config config.yaml \
     --output-dir /path/to/quant_out \
+    --quant-method gptq \      # 或 awq（默认 gptq）
+    --weight-bits 4 \          # 4 (W4A8) 或 8 (W8A8)，默认 4
     --hf-type-save
 ```
 
-或手动 `python -m dopt_lm.opt_main`（需自备 `--dopt-config`）：
+或手动 `python -m dopt_lm.opt_main`（需自备 `--dopt-config`，仅 GPTQ；AWQ 走 `dopt_wrapper.py`）：
 
 ```bash
 python -m dopt_lm.opt_main \
@@ -117,7 +119,7 @@ python -m dopt_lm.opt_main \
 
 | 文件 | 说明 |
 |------|------|
-| `model.safetensors` | GPTQ 权重 + per-layer `quant_op.weight_quantizer.s`（group_scale）+ `{bit, unsigned_quant, offset}` 元信息（大小随模型/dtype 变化） |
+| `model.safetensors` | 量化（GPTQ/AWQ）权重 + per-layer `quant_op.weight_quantizer.s`（group_scale）+ `{bit, unsigned_quant, offset}` 元信息（大小随模型/dtype 变化；两算法 key 布局完全一致） |
 | `config.json` | HF 模型 config 副本 |
 | `config.yaml` | 轻量化工具写的训练配置回放 |
 
@@ -136,7 +138,7 @@ model.embed_tokens.quant_op.weight_quantizer.s            (per-channel scale)
 <a id="可设置参数"></a>
 ## 可设置参数
 
-轻量化工具可设置的量化参数分布在 4 个层面，**用户实际可设的只有 ①②③，④ GPTQ 算法参数大多硬编码不暴露**。
+轻量化工具可设置的量化参数分布在 5 个层面，**用户实际可设的只有 ①②③⑤，④ GPTQ 算法参数大多硬编码不暴露（⑤ AWQ 超参走 `config.yaml`）**。
 
 ### ① 轻量化工具 CLI 参数（`opt_main.py`）
 
@@ -174,10 +176,20 @@ model.embed_tokens.quant_op.weight_quantizer.s            (per-channel scale)
 
 `percdamp`(0.01) / `act_order`(False) / `static_groups`(False) / `sym`(True) / `blocksize`(128) / `seed`(1234) 等默认值硬编码在 `QuantArgs` / `fasterquant` / `configure` 中。要改需改源码（`ptq_loop.py` 的 `QuantArgs` 默认值或 `weight_quant_loop` 调用参数）；`blocksize` 不支持 `;` 语法覆盖，改它要动 `strategy_dict`。
 
+### ⑤ AWQ 算法超参 — `config.yaml` 的 `awq` 节（均可省略）
+
+| 字段 | 默认 | 说明 |
+|------|------|------|
+| `awq.search_grid` | `20` | scale ratio 网格点数 |
+| `awq.maxshrink` | `0.8` | 权重 clip 搜索范围（shrink = 1−(i/n_grid)·maxshrink） |
+| `awq.metric` | `mix` | 误差度量：`min` / `max` / `mix`（激活加权，默认） |
+
+> 校准集（③ 的 `dataset.*`）、`dopt_config` 层策略/bit/group_size（①②）对 GPTQ/AWQ **通用**；AWQ 额外的行为差异：hook 邻接发现自动把 scale 折叠进前序 Norm（`input_layernorm→q/k/v`、`post_attention_layernorm→gate/up` 等组），o_proj/down_proj/lm_head 只做 clip 搜索，无需任何配置。
+
 <a id="已知约束"></a>
 ## 已知约束
 
-1. **多模态 `ForConditionalGeneration` 检查点可直接跑**：`train.py` 的 `model_define` 检测 `model.model.language_model` 后自动抽取 `text_config` 重挂为文本-only ForCausalLM（lm_head/tie_word_embeddings 一并处理）；`ptq_loop` 带 gemma4/PLE 结构支持（`unique_layer_types` / `get_per_layer_inputs` / `per_layer_projection` / `embed_tokens_per_layer`）。已实测：`gemma-4-E4B-it` 多模态原始权重（`Gemma4ForConditionalGeneration`）在 CPU 上全量 GPTQ 跑通（2026-10-12，42 层 + PLE + lm_head）。前提是 transformers 版本支持该模型（gemma4 需新版如 5.x；Qwen3 4.51.3 即可）。
+1. **多模态 `ForConditionalGeneration` 检查点可直接跑**：`train.py` 的 `model_define` 检测 `model.model.language_model` 后自动抽取 `text_config` 重挂为文本-only ForCausalLM（lm_head/tie_word_embeddings 一并处理）；`ptq_loop` 带 gemma4/PLE 结构支持（`unique_layer_types` / `get_per_layer_inputs` / `per_layer_projection` / `embed_tokens_per_layer`）。已实测：`gemma-4-E4B-it` 多模态原始权重（`Gemma4ForConditionalGeneration`）在 CPU 上全量 GPTQ 跑通（2026-10-12，42 层 + PLE + lm_head）。AWQ 复用同一层间循环骨架，邻接发现对 gemma4 的 `pre_ffn_layernorm→gate/up` 自动适配（gemma4×AWQ 全量实测待补）。前提是 transformers 版本支持该模型（gemma4 需新版如 5.x；Qwen3 4.51.3 即可）。
 2. **CPU 模式为功能验证用途**：fp32 慢且吃主机内存，大模型建议 NPU/GPU。
 3. **校准语料相对路径**基于 CWD 解析，需在 `cann_local_lm/quant/` 目录下运行。
 4. **产物不含 tokenizer**：converter/PPL 评估等下游消费时用原始 HF 模型目录的 tokenizer。

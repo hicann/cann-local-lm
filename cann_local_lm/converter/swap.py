@@ -36,6 +36,32 @@ from cann_local_lm.converter.export.quant_swap.quant_linear import QuantLinear
 DEFAULT_SKIP = ("embed_tokens", "embed_tokens_per_layer")
 
 
+def _refresh_folded_params(model: nn.Module, sd: dict) -> int:
+    """Copy non-Linear/non-Embedding params from the dopt sd into the model.
+
+    AWQ (--quant-method awq) folds per-channel scales into the preceding norm's
+    params (norm.weight /= s, bias /= s), so the artifact's norm params differ
+    from the original HF checkpoint; without this refresh the exported model
+    would run quant(W*diag(s)) on unscaled activations (the activation-side /s
+    would be lost). For GPTQ artifacts the values are identical (norms
+    untouched) -> no-op. Embedding weights are excluded (handled by
+    swap_embeddings_from_dopt); Linear weights/bias are excluded (materialized
+    into QuantLinear by _swap_linear_from_sd).
+
+    Returns the number of params copied.
+    """
+    eligible = set()
+    for name, m in model.named_modules():
+        if isinstance(m, (nn.Linear, nn.Embedding)):
+            continue
+        for pname, _ in m.named_parameters(recurse=False):
+            eligible.add(f"{name}.{pname}" if name else pname)
+    refresh = {k: v for k, v in sd.items() if k in eligible}
+    if refresh:
+        model.load_state_dict(refresh, strict=False)
+    return len(refresh)
+
+
 def swap_embeddings_from_dopt(
     sd: dict, model: nn.Module
 ) -> dict[str, tuple[torch.Tensor, torch.Tensor]]:
@@ -420,12 +446,12 @@ def swap_from_dopt(
     dopt_path: str | Path,
     target_soc: str = "",
 ) -> tuple[dict, dict[str, tuple[torch.Tensor, torch.Tensor]]]:
-    """One dopt sd load -> Linear swap + Embedding extraction.
+    """One dopt sd load -> Linear swap + Embedding extraction + folded-param refresh.
 
     Shared by the main process for scene 1 (--quant-path) and scene 2
-    (--quant-method gptq): one `load_dopt_state_dict` feeds both
-    `_swap_linear_from_sd` (Linear swap) and `swap_embeddings_from_dopt`
-    (Embedding extraction), avoiding double load IO.
+    (--quant-method gptq|awq): one `load_dopt_state_dict` feeds `_swap_linear_from_sd`
+    (Linear swap), `_refresh_folded_params` (AWQ norm-fold params) and
+    `swap_embeddings_from_dopt` (Embedding extraction), avoiding double load IO.
 
     Returns:
         (quant_info, embed_quant):
@@ -434,6 +460,7 @@ def swap_from_dopt(
     """
     sd = load_dopt_state_dict(dopt_path)
     param_map = _read_quant_param_map(dopt_path)
+    n_refreshed = _refresh_folded_params(model, sd)
     info = _swap_linear_from_sd(
         model,
         sd,
@@ -441,6 +468,7 @@ def swap_from_dopt(
         param_map=param_map,
         target_soc=target_soc,
     )
+    info["n_refreshed_params"] = n_refreshed
     info["dopt_path"] = str(dopt_path)
     embed_quant = swap_embeddings_from_dopt(sd, model)
     return info, embed_quant

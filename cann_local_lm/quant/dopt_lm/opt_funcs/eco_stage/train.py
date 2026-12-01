@@ -1,6 +1,6 @@
 # !/usr/bin/env python
 # -*- coding: utf-8 -*-
-# Copyright Huawei Technologies Co., Ltd. 2010-2024. All rights reserved.
+# Copyright Huawei Technologies Co., Ltd. 2026. All rights reserved.
 import os
 import time
 import random
@@ -615,7 +615,10 @@ def weight_quant_pipline(
     if "kd" in config and config["kd"].get("enable", False) is True:
         train(model_path, config, output_dir, hf_type_save, **argv)
     else:
-        quant_method = "gptq"
+        # quant_method 由调用方通过 argv 传入 (dopt_wrapper --quant-method) 或
+        # 从 optimize config 读取, 默认 gptq; 必须在透传前 pop, 避免与
+        # ptq_quant_pipline 的同名形参冲突 (TypeError)
+        quant_method = argv.pop("quant_method", config.get("quant_method", "gptq"))
         ptq_quant_pipline(
             model_path, config, output_dir, hf_type_save, quant_method, **argv
         )
@@ -631,6 +634,17 @@ def ptq_quant_pipline(
         from dopt_lm.opt_funcs.weight_quant_ptq.ptq_algo_hessian.ptq_loop import (
             weight_quant_loop,
         )
+
+        quant_extra = {}
+    elif quant_method == "awq":
+        from dopt_lm.opt_funcs.weight_quant_ptq.ptq_algo_awq.awq_loop import (
+            weight_quant_loop,
+        )
+
+        # awq 超参(search_grid/maxshrink/metric)来自 optimize config 的 awq 节
+        quant_extra = {"awq_config": config.get("awq", {})}
+    else:
+        raise ValueError(f"unsupported quant_method: {quant_method}")
     st = time.time()
     nsamples = config["dataset"].get("ptq_samples", 256)
     fp16_flag = config.get("extra_training_config", dict()).get("fp16", False)
@@ -643,6 +657,7 @@ def ptq_quant_pipline(
         seq_len=config.get("cutoff_len", 2048),
         quant_config=config.get("config_path"),
         torch_dtype=torch_dtype,
+        **quant_extra,
     )
     dopt_model = prepare_model(
         base_model,

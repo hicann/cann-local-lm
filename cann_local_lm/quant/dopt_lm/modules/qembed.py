@@ -1,6 +1,6 @@
 # !/usr/bin/env python
 # -*- coding: utf-8 -*-
-# Copyright Huawei Technologies Co., Ltd. 2010-2026. All rights reserved.
+# Copyright Huawei Technologies Co., Ltd. 2026. All rights reserved.
 #
 # Stage1 minimal: QEmbedding keeps only the torch fakequant forward path.
 # stays None so set_quant_state's guard still works.

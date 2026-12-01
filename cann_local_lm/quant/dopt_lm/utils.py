@@ -1,6 +1,6 @@
 # !/usr/bin/env python
 # -*- coding: utf-8 -*-
-# Copyright Huawei Technologies Co., Ltd. 2010-2026. All rights reserved.
+# Copyright Huawei Technologies Co., Ltd. 2026. All rights reserved.
 #
 # Stage1 minimal: only replace_module_by_names is needed by optimize_model.
 # The input-quantizer sharing helpers (lora / llm) are removed.

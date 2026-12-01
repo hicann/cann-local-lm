@@ -1,6 +1,6 @@
 # !/usr/bin/env python
 # -*- coding: utf-8 -*-
-# Copyright Huawei Technologies Co., Ltd. 2010-2024. All rights reserved.
+# Copyright Huawei Technologies Co., Ltd. 2026. All rights reserved.
 #
 # Stage1 minimal: QLinear keeps only the fakequant torch forward path used to
 # load the GPTQ-quantized weights and save the state_dict. LoRA, the NPU

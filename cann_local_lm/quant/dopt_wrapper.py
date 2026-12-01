@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dopt subprocess wrapper: generate dopt_config + run GPTQ.
+"""dopt subprocess wrapper: generate dopt_config + run weight quant (GPTQ / AWQ).
 
 Invoked by auto_quant._run_dopt_subprocess via ``python <path>/dopt_wrapper.py ...``;
 the subprocess uses system Python (torch_npu + transformers + NPU env), not the
@@ -75,6 +75,12 @@ def parse_args() -> argparse.Namespace:
         choices=[4, 8],
         help="Weight bit width for Linear layers (4 = W4A8/W4A16, 8 = W8A8)",
     )
+    parser.add_argument(
+        "--quant-method",
+        default="gptq",
+        choices=["gptq", "awq"],
+        help="Weight quantization algorithm (GPTQ Hessian or AWQ activation-aware)",
+    )
     return parser.parse_args()
 
 
@@ -84,7 +90,9 @@ def main() -> None:
 
     model_type = _read_model_type(args.model_path)
     print(
-        f"[wrapper] model_type={model_type} weight_bits={args.weight_bits}", flush=True
+        f"[wrapper] model_type={model_type} weight_bits={args.weight_bits} "
+        f"quant_method={args.quant_method}",
+        flush=True,
     )
 
     from dopt_lm.opt_funcs.eco_stage.train import model_define, weight_quant_pipline
@@ -105,13 +113,16 @@ def main() -> None:
     del model
     gc.collect()
 
-    print("[wrapper] running weight_quant_pipline (GPTQ)...", flush=True)
+    print(
+        f"[wrapper] running weight_quant_pipline ({args.quant_method})...", flush=True
+    )
     weight_quant_pipline(
         model_path=args.model_path,
         config_yaml=args.optimize_config,
         dopt_config=dopt_config_path,
         output_dir=args.output_dir,
         hf_type_save=args.hf_type_save,
+        quant_method=args.quant_method,
     )
     print(f"[wrapper] done, output at {args.output_dir}", flush=True)
 

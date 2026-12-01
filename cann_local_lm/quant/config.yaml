@@ -6,4 +6,12 @@ dataset:
 cutoff_len: 1024
 
 extra_training_config:
-  fp16: true   # GPTQ runs/saves fp16 to avoid dopt's default fp32 doubling output size (CPU dispatch auto-falls-back to float32)
+  fp16: true   # GPTQ/AWQ runs/saves fp16 to avoid dopt's default fp32 doubling output size (CPU dispatch auto-falls-back to float32)
+
+# AWQ (--quant-method awq) search hyperparameters; all optional, defaults shown.
+# search_grid: scale ratio grid points; maxshrink: weight clip search range;
+# metric: error metric, min | max | mix (activation-weighted, default).
+awq:
+  search_grid: 20
+  maxshrink: 0.8
+  metric: mix

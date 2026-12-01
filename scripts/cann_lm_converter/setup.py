@@ -55,6 +55,7 @@ setup(
         "dopt_lm.opt_funcs.eco_stage",
         "dopt_lm.opt_funcs.weight_quant_ptq",
         "dopt_lm.opt_funcs.weight_quant_ptq.ptq_algo_hessian",
+        "dopt_lm.opt_funcs.weight_quant_ptq.ptq_algo_awq",
         "dopt_lm.quantizer",
     ],
     package_dir={

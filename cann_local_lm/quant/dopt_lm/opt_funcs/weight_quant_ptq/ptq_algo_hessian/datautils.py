@@ -1,6 +1,6 @@
 # !/usr/bin/env python
 # -*- coding: utf-8 -*-
-# Copyright Huawei Technologies Co., Ltd. 2010-2025. All rights reserved.
+# Copyright Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
 # Stage1 minimal: calibration-data loader for the GPTQ loop.
 # Provides get_json_data / get_pt_data / get_loaders.

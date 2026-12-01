@@ -52,30 +52,33 @@ def convert(
     num_layers: int | None = None,
     quant_path: str | None = None,
     quant_method: str
-    | None = None,  # quant algo, currently only "gptq" (auto-spawns dopt); mutually exclusive with quant_path
+    | None = None,  # quant algo: "gptq" | "awq" (auto-spawns dopt); mutually exclusive with quant_path
     target_soc: str = "KirinX90",
     weight_bits: int = 4,
 ) -> None:
     """Programmatic entry: HF model -> epair.
 
-    load_model is hardwired to CPU (fused_ops only has CPU impls). GPTQ runs in an
-    NPU/GPU/CPU subprocess (--quant-method gptq); --quant-path consumes
+    load_model is hardwired to CPU (fused_ops only has CPU impls). Quantization runs
+    in an NPU/GPU/CPU subprocess (--quant-method gptq|awq); --quant-path consumes
     offline dopt output. See quant_design.md for the scene 1/2 split.
     """
     from cann_local_lm.converter.loader import load_model
     from cann_local_lm.converter.saver import save_epair, save_epair_prefill_decode
 
-    # Scene 2 (--quant-method gptq): spawn dopt subprocess first; don't pre-load cann_local_lm to avoid 2x peak
+    # Scene 2 (--quant-method gptq|awq): spawn dopt subprocess first; don't pre-load cann_local_lm to avoid 2x peak
     # memory (cann_local_lm model + subprocess's transformers model). Scene 1 (--quant-path): consume offline output.
     dopt_out_path = None
     dopt_out_is_temp = False  # True = converter temp dir (scene 2), cleaned after swap; False = user path (scene 1)
-    if quant_method == "gptq":
+    if quant_method in ("gptq", "awq"):
         from cann_local_lm.converter.quant_entry import run_auto_quant
 
         print(
-            f"[1/2] Quant: --quant-method gptq, spawn dopt subprocess (GPTQ, {weight_bits}-bit)"
+            f"[1/2] Quant: --quant-method {quant_method}, spawn dopt subprocess "
+            f"({quant_method.upper()}, {weight_bits}-bit)"
         )
-        dopt_out_path = run_auto_quant(hf_path, weight_bits=weight_bits)
+        dopt_out_path = run_auto_quant(
+            hf_path, weight_bits=weight_bits, quant_method=quant_method
+        )
         dopt_out_is_temp = True
         print(f"      dopt GPTQ done: {dopt_out_path}")
         print(f"      Loading cann_local_lm model from {hf_path}")
@@ -219,21 +222,22 @@ def parse_args() -> argparse.Namespace:
     quant_group.add_argument(
         "--quant-method",
         default=None,
-        choices=["gptq"],
-        help="Quant algo (currently only gptq). Scene 2: converter auto-spawns a tool subprocess to "
-        "run GPTQ (NPU/GPU/CPU env; CPU only for small models). Mutually exclusive with --quant-path.",
+        choices=["gptq", "awq"],
+        help="Quant algo (gptq or awq). Scene 2: converter auto-spawns a tool subprocess to "
+        "run the chosen algo (NPU/GPU/CPU env; CPU only for small models). "
+        "Mutually exclusive with --quant-path.",
     )
     parser.add_argument(
         "--weight-bits",
         type=int,
         choices=[4, 8],
-        help="Quantized weight bit width for --quant-method gptq "
+        help="Quantized weight bit width for --quant-method "
         "(4 = int4 preset, 8 = W8A8). The export scheme is derived from "
         "the product's bit width and --target-soc, not from a CLI switch.",
     )
     args = parser.parse_args()
-    if args.weight_bits is not None and args.quant_method != "gptq":
-        parser.error("--weight-bits requires --quant-method gptq")
+    if args.weight_bits is not None and args.quant_method is None:
+        parser.error("--weight-bits requires --quant-method")
     if args.weight_bits is None:
         args.weight_bits = 4
     return args

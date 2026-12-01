@@ -54,17 +54,17 @@
 
 1. **轻量化工具分步使用（精细调整）**：轻量化工具作为独立 CLI 工具，用户可调整所有量化参数——层策略（`dopt_config.json` 的 `quant_strategy`，由 `build_layer_strategy` 自动生成后可手改）、校准（`config.yaml` 的 `ptq_samples`/`cutoff_len`，`train_files` 指向 `calibrate_sets/`）、group_size（`"name;group_size"` 语法）。产物落 `--output-dir` 指定目录。
 2. **CLI 一键导出（少量重要参数）**：converter CLI 只暴露 **两个互斥** 量化入口，精细参数不暴露（走轻量化工具分步）：
-   - `--quant-path <轻量化工具产物>`：场景 1，轻量化工具已 GPTQ，converter 消费产物
-   - `--quant-method gptq`：场景 2，converter 自动 spawn 轻量化工具 subprocess 跑 GPTQ（已实现 `auto_quant.py`，见 [一键式量化方案选型](#一键式量化方案选型)）
+   - `--quant-path <轻量化工具产物>`：场景 1，轻量化工具已量化，converter 消费产物
+   - `--quant-method gptq|awq`：场景 2，converter 自动 spawn 轻量化工具 subprocess 跑所选算法（已实现 `auto_quant.py`，见 [一键式量化方案选型](#一键式量化方案选型)）
 3. **converter 自动推断**：场景 1 的 `group_size` 从轻量化工具产物 `group_scale` shape 自动反推（`swap.py`），`embed` 量化自动检测（轻量化工具产物含 `embed_tokens.quant_op...s` 即做），无需用户重复传参。
 
 ### 两场景对比
 
-| | 场景 1: `--quant-path` | 场景 2: `--quant-method gptq` |
+| | 场景 1: `--quant-path` | 场景 2: `--quant-method <gptq\|awq>` |
 |---|---|---|
-| 输入 | 轻量化工具 GPTQ 产物（`--output-dir` 指定目录） | HF 原始权重 |
+| 输入 | 轻量化工具量化产物（`--output-dir` 指定目录） | HF 原始权重 |
 | 谁跑轻量化工具 | 用户手动跑轻量化工具（`dopt_wrapper.py`，dopt_config 自动生成） | converter 自动 spawn 轻量化工具 subprocess |
-| 量化算法 | GPTQ（轻量化工具，精度高） | GPTQ（轻量化工具，精度高） |
+| 量化算法 | 产物已定（GPTQ/AWQ 均可离线跑） | `--quant-method` 选择（GPTQ 精度高 / AWQ 快一个量级） |
 | 格式 | 从产物推断 | 由 `Quant_INT8-4_ECO` strategy 决定（W4A8） |
 | group_size | 自动推断（从轻量化工具产物） | dopt_config 自动生成（默认 128） |
 | embed 量化 | 自动检测 | dopt_config 自动生成（Quant_Embed_MinMax） |
@@ -77,7 +77,7 @@
 `--quant-path` 和 `--quant-method` 互斥（argparse `mutually_exclusive_group`），二选一：
 - 都不传 → 不量化（导出 fp 原始权重 epair）
 - 传 `--quant-path <产物>` → 场景 1
-- 传 `--quant-method gptq` → 场景 2
+- 传 `--quant-method <gptq|awq>` → 场景 2
 - 都传 → argparse 报错
 
 位宽由 dopt_config 的 `Quant_INT8-4_ECO` strategy 决定（W4A8），无 CLI 参数；场景 1 从产物推断。
@@ -340,14 +340,14 @@ cann_local_lm/converter/quant_entry.py        ← facade，re-export run_auto_qu
 
 #### 方案 C 设计
 
-converter `--quant-method gptq` 一键触发：主进程 spawn `dopt_wrapper.py` subprocess（NPU/GPU/CPU 环境，由 `_detect_device_type` 自动检测，无加速器回落 `cpu`）跑 GPTQ → 产物到临时盘 → converter swap + export。实现位于 `cann_local_lm/quant/auto_quant.py`（`run_auto_quant`）。
+converter `--quant-method gptq|awq` 一键触发：主进程 spawn `dopt_wrapper.py` subprocess（NPU/GPU/CPU 环境，由 `_detect_device_type` 自动检测，无加速器回落 `cpu`）跑所选量化算法（GPTQ 或 AWQ）→ 产物到临时盘 → converter swap + export。实现位于 `cann_local_lm/quant/auto_quant.py`（`run_auto_quant`）。
 
 ```
 converter 主进程 (CPU stubs)                      subprocess (NPU/GPU/CPU 环境)
 ─────────────────────────────                     ─────────────────────────
-convert(--quant-method gptq)                      python dopt_wrapper.py
+convert(--quant-method gptq|awq)                  python dopt_wrapper.py --quant-method ...
   ├─ run_auto_quant → spawn subprocess ───────→     ├─ build_layer_strategy 自动生成 dopt_config
-  │   (系统 Python + subprocess env + cwd=quant/)  ├─ weight_quant_loop (GPTQ, NPU/GPU/CPU)
+  │   (系统 Python + subprocess env + cwd=quant/)  ├─ weight_quant_loop (GPTQ|AWQ, NPU/GPU/CPU)
   │                                                  └─ 产物 → 临时盘 model.safetensors
   ├─ wait subprocess 完成
   ├─ swap_from_dopt(model, 临时盘)                  # Linear swap + embed 抽取(一次 load sd, 复用 --quant-path 逻辑)
@@ -358,10 +358,27 @@ convert(--quant-method gptq)                      python dopt_wrapper.py
 ```bash
 DEVICE=npu python cann_lm_converter.py \
   --hf-path /path/to/hf --output-dir /path/to/out \
-  --quant-method gptq
-# converter 自动: 检测设备 → spawn 轻量化工具 subprocess (GPTQ) → 临时盘 → swap → export
-# (--quant-method gptq 与 --quant-path 互斥; 设备由 _detect_device_type 自动检测)
+  --quant-method gptq        # 或 --quant-method awq
+# converter 自动: 检测设备 → spawn 轻量化工具 subprocess (GPTQ/AWQ) → 临时盘 → swap → export
+# (--quant-method 与 --quant-path 互斥; 设备由 _detect_device_type 自动检测)
 ```
+
+#### 方案 C 量化算法选择：GPTQ / AWQ
+
+`--quant-method` 选择算法，二者产出**完全相同的 artifact**（fake-quant 权重 + `quant_op.weight_quantizer.{s,bit}`，均为对称分组权重量化），converter swap/export 链路复用（swap 仅一处新增：`_refresh_folded_params` 把产物中折叠后的 norm 参数刷进导出模型，见下，对 GPTQ 数值 no-op）：
+
+| 维度 | GPTQ（`ptq_algo_hessian`） | AWQ（`ptq_algo_awq`） |
+|------|---------------------------|----------------------|
+| 原理 | Hessian 加权逐列量化 + 误差补偿（Cholesky 求 H⁻¹） | 激活幅值驱动的逐通道 scale 网格搜索 + 权重 clip 搜索，scale 折叠进前序 Norm |
+| 计算量 | 高（每层 Hessian 累积 + Cholesky，NPU 上 Cholesky 回落 CPU） | 低（无 Cholesky，约快一个量级） |
+| 对称性 | 对称（`sym=True`） | 对称（与 artifact 契约一致，非官方 AWQ 的非对称模式） |
+| 配置 | dopt_config 层策略（bit/group_size/blocksize） | 同左 + `config.yaml` 的 `awq` 节（search_grid/maxshrink/metric，均可省略） |
+
+AWQ 实现要点（`cann_local_lm/quant/dopt_lm/opt_funcs/weight_quant_ptq/ptq_algo_awq/`）：
+- **邻接发现**（`AdjacencyCollector`）：hook 收集激活时用 tensor 身份匹配自动发现"Norm → 其喂养的 Linear 集合"，模型无关（llama/qwen 的 `input_layernorm→q/k/v`、`post_attention_layernorm→gate/up` 与 gemma4 的 `pre_ffn_layernorm→gate/up` 均自动覆盖）；o_proj（前接 attention）、down_proj（前接激活）匹配不到 Norm → 只做 clip 搜索
+- **scale 折叠护栏**：Norm 输出的全部 tensor 身份消费者必须都在本轮量化集合内，否则整组跳过折叠（防止改动未量化的旁路消费者）；折叠数学上无损：`(W·diag(s)) @ (norm(x)/s) == W @ norm(x)`
+- **激活侧系数的部署传导**：折叠后的 norm 参数（÷s）随产物序列化，converter `swap_from_dopt` 调用 `_refresh_folded_params` 把它们刷进导出模型（GPTQ 产物 norm 未被改动，数值 no-op）——否则导出图会对未缩放的激活跑 `quant(W·diag(s))`，激活侧 ÷s 丢失
+- **lm_head / PLE 投影**：与 GPTQ 循环同款尾段处理（clip 搜索 + 逐组量化，不做 Norm 折叠）
 
 **两阶段实现**：
 1. **阶段 1（临时盘，已实现）**：subprocess 产物到临时盘（`tempfile`），converter 读临时盘 swap。简单，复用 `--quant-path` 逻辑。代价：临时盘 IO。
@@ -379,7 +396,7 @@ DEVICE=npu python cann_lm_converter.py \
 9. **临时盘清理** ⏳ 待实现：当前不清理（保留供调试），7B+ 大文件需 `shutil.rmtree`
 10. **实测验证** ⏳ 待做：cann_local_lm 层名 vs HF 匹配、subprocess 环境跑通、calibration 匹配
 
-> `--quant-path`（消费已存在的轻量化工具磁盘产物）保留作兜底，与 `--quant-method gptq`（自动 spawn 轻量化工具）互斥。subprocess 设备由 `_detect_device_type` 自动检测（无加速器回落 `cpu`）。
+> `--quant-path`（消费已存在的轻量化工具磁盘产物）保留作兜底，与 `--quant-method <gptq|awq>`（自动 spawn 轻量化工具）互斥。subprocess 设备由 `_detect_device_type` 自动检测（无加速器回落 `cpu`）。
 ### `materialize.py` — 权重物化纯函数
 
 纯函数模块，把 fp16/bf16/fp32 的 `nn.Linear` 权重 `[out, in]` 物化成量化 payload + per-group/per-channel scale。**无状态、无副作用、无外部 I/O**。是整个量化链路的"数值核心"。

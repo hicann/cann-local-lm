@@ -1,4 +1,4 @@
-"""One-shot GPTQ: converter spawns a dopt subprocess to run GPTQ, then swaps in the main process.
+"""One-shot weight quant: converter spawns a dopt subprocess (GPTQ / AWQ), then swaps in the main process.
 
 See docs/cann_lm_converter/quant/quant_design.md (one-shot quant plan selection).
 """
@@ -19,11 +19,13 @@ def _dopt_python() -> str:
     return os.environ.get("DOPT_PYTHON") or shutil.which("python3") or "python3"
 
 
-def _run_dopt_subprocess(hf_path: str, device: str, weight_bits: int = 4) -> str:
+def _run_dopt_subprocess(
+    hf_path: str, device: str, weight_bits: int = 4, quant_method: str = "gptq"
+) -> str:
     quant_dir = Path(__file__).resolve().parent
     wrapper_path = quant_dir / "dopt_wrapper.py"
     dopt_python = _dopt_python()
-    tmp_out = tempfile.mkdtemp(prefix="dopt_gptq_", dir=os.environ.get("DOPT_TMP_DIR"))
+    tmp_out = tempfile.mkdtemp(prefix="dopt_quant_", dir=os.environ.get("DOPT_TMP_DIR"))
     cmd = [
         dopt_python,
         str(wrapper_path),
@@ -35,6 +37,8 @@ def _run_dopt_subprocess(hf_path: str, device: str, weight_bits: int = 4) -> str
         tmp_out,
         "--weight-bits",
         str(weight_bits),
+        "--quant-method",
+        quant_method,
         "--hf-type-save",
     ]
     env = os.environ.copy()
@@ -42,11 +46,13 @@ def _run_dopt_subprocess(hf_path: str, device: str, weight_bits: int = 4) -> str
     env.setdefault("DEVICE", device)
     ld = env.get("LD_LIBRARY_PATH", "")
     env["LD_LIBRARY_PATH"] = ":".join(p for p in ld.split(":") if "stubs" not in p)
-    print(f"      dopt subprocess (DEVICE={env.get('DEVICE')} GPTQ): out={tmp_out}")
+    print(
+        f"      dopt subprocess (DEVICE={env.get('DEVICE')} {quant_method.upper()}): out={tmp_out}"
+    )
     result = subprocess.run(cmd, cwd=str(quant_dir), env=env)
     if result.returncode != 0:
         raise RuntimeError(
-            f"dopt GPTQ subprocess failed (exit {result.returncode}), temp output: {tmp_out}"
+            f"dopt {quant_method} subprocess failed (exit {result.returncode}), temp output: {tmp_out}"
         )
     return tmp_out
 
@@ -93,13 +99,17 @@ def _detect_device_type() -> str:
         return "cpu"
 
 
-def run_auto_quant(hf_path: str, weight_bits: int = 4) -> str:
+def run_auto_quant(
+    hf_path: str, weight_bits: int = 4, quant_method: str = "gptq"
+) -> str:
     """Run dopt in a separate process and return its quantized weight directory."""
     dev = _detect_device_type()
     if dev == "cpu":
         print(
-            "      [warn] CPU GPTQ: dopt_lm supports CPU (float32) but 7B+ Hessian is very slow; "
-            "prefer NPU/GPU or --quant-path to consume offline output"
+            "      [warn] CPU quant: dopt_lm supports CPU (float32) but 7B+ calibration "
+            "is very slow; prefer NPU/GPU or --quant-path to consume offline output"
         )
-    print(f"   spawn dopt subprocess (device={dev})")
-    return _run_dopt_subprocess(hf_path, dev, weight_bits=weight_bits)
+    print(f"   spawn dopt subprocess (device={dev}, method={quant_method})")
+    return _run_dopt_subprocess(
+        hf_path, dev, weight_bits=weight_bits, quant_method=quant_method
+    )

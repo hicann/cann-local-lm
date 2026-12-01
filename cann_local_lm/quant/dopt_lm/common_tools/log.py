@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 # Script description:tf_common_utils Script.
-# Copyright Huawei Technologies Co., Ltd. 2010-2022. All rights reserved
+# Copyright Huawei Technologies Co., Ltd. 2026. All rights reserved
 
 import os
 import logging

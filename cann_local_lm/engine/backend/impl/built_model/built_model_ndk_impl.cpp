@@ -23,12 +23,12 @@
 namespace hiai {
 std::atomic<uint64_t> BuiltModelNDKImpl::idGenerator_{0};
 
-BuiltModelNDKImpl::BuiltModelNDKImpl() { builtModelId_ = idGenerator_++; }
+BuiltModelNDKImpl::BuiltModelNDKImpl() { builtModelId_ = idGenerator_.fetch_add(1); }
 
 BuiltModelNDKImpl::BuiltModelNDKImpl(std::shared_ptr<OH_NNCompilation> builtModel, std::shared_ptr<IBuffer> modelBuffer)
     : nnCompilation_(std::move(builtModel)), modelBuffer_(modelBuffer)
 {
-    builtModelId_ = idGenerator_++;
+    builtModelId_ = idGenerator_.fetch_add(1);
 }
 
 BuiltModelNDKImpl::~BuiltModelNDKImpl() {}
@@ -58,19 +58,31 @@ Status NNTensorDescToNDTensorDesc(const NN_TensorDesc* nntensorDesc, NDTensorDes
     int32_t* shape = nullptr;
     size_t shapeLength = 0;
     Status retCode = HIAI_NDK_NNTensorDesc_GetShape(nntensorDesc, &shape, &shapeLength);
-    HIAI_EXPECT_TRUE(retCode == SUCCESS);
+    if (!(retCode == SUCCESS)) {
+        CANN_LLM_LOGE("%s is false, return FAIL.", "retCode == SUCCESS");
+        return hiai::FAILURE;
+    }
 
     OH_NN_DataType dataType;
     retCode = HIAI_NDK_NNTensorDesc_GetDataType(nntensorDesc, &dataType);
-    HIAI_EXPECT_TRUE(retCode == SUCCESS);
+    if (!(retCode == SUCCESS)) {
+        CANN_LLM_LOGE("%s is false, return FAIL.", "retCode == SUCCESS");
+        return hiai::FAILURE;
+    }
 
     OH_NN_Format format;
     retCode = HIAI_NDK_NNTensorDesc_GetFormat(nntensorDesc, &format);
-    HIAI_EXPECT_TRUE(retCode == SUCCESS);
+    if (!(retCode == SUCCESS)) {
+        CANN_LLM_LOGE("%s is false, return FAIL.", "retCode == SUCCESS");
+        return hiai::FAILURE;
+    }
 
     const char* tensorName = nullptr;
     retCode = HIAI_NDK_NNTensorDesc_GetName(nntensorDesc, &tensorName);
-    HIAI_EXPECT_TRUE(retCode == SUCCESS);
+    if (!(retCode == SUCCESS)) {
+        CANN_LLM_LOGE("%s is false, return FAIL.", "retCode == SUCCESS");
+        return hiai::FAILURE;
+    }
 
     for (size_t i = 0; i < shapeLength; i++) {
         ndTensorDesc.dims.push_back(shape[i]);
@@ -85,18 +97,36 @@ Status NNTensorDescToNDTensorDesc(const NN_TensorDesc* nntensorDesc, NDTensorDes
 // buffer需要用户自己释放内存
 Status BuiltModelNDKImpl::RestoreFromBuffer(const std::shared_ptr<IBuffer>& buffer)
 {
-    HIAI_EXPECT_NOT_NULL(buffer);
-    HIAI_EXPECT_NOT_NULL(buffer->GetData());
-    HIAI_EXPECT_TRUE(buffer->GetSize() > 0);
-    HIAI_EXPECT_TRUE(nnCompilation_ == nullptr);
+    if ((buffer) == nullptr) {
+        CANN_LLM_LOGE("buffernull, return FAIL.");
+        return hiai::FAILURE;
+    }
+    if ((buffer->GetData()) == nullptr) {
+        CANN_LLM_LOGE("buffer->GetData()null, return FAIL.");
+        return hiai::FAILURE;
+    }
+    if (!(buffer->GetSize() > 0)) {
+        CANN_LLM_LOGE("%s is false, return FAIL.", "buffer->GetSize() > 0");
+        return hiai::FAILURE;
+    }
+    if (!(nnCompilation_ == nullptr)) {
+        CANN_LLM_LOGE("%s is false, return FAIL.", "nnCompilation_ == nullptr");
+        return hiai::FAILURE;
+    }
 
     const std::shared_ptr<IBuffer> outBuffer = CustomDataUtil::GetModelData(buffer, customModelData_);
-    HIAI_EXPECT_NOT_NULL(outBuffer);
+    if ((outBuffer) == nullptr) {
+        CANN_LLM_LOGE("outBuffernull, return FAIL.");
+        return hiai::FAILURE;
+    }
     modelBuffer_ = outBuffer;
 
     OH_NNCompilation* nnCompilation = HIAI_NDK_NNCompilation_ConstructWithOfflineModelBuffer(
         reinterpret_cast<void*>(reinterpret_cast<char*>(outBuffer->GetData())), outBuffer->GetSize());
-    HIAI_EXPECT_NOT_NULL(nnCompilation);
+    if ((nnCompilation) == nullptr) {
+        CANN_LLM_LOGE("nnCompilationnull, return FAIL.");
+        return hiai::FAILURE;
+    }
 
     if (HIAI_NDK_NNCompilation_Build(nnCompilation) != SUCCESS) {
         HIAI_NDK_NNCompilation_Destroy(&nnCompilation);
@@ -104,7 +134,10 @@ Status BuiltModelNDKImpl::RestoreFromBuffer(const std::shared_ptr<IBuffer>& buff
     }
 
     nnCompilation_.reset(nnCompilation, [](OH_NNCompilation* p) { HIAI_NDK_NNCompilation_Destroy(&p); });
-    HIAI_EXPECT_NOT_NULL(nnCompilation_);
+    if ((nnCompilation_) == nullptr) {
+        CANN_LLM_LOGE("nnCompilation_null, return FAIL.");
+        return hiai::FAILURE;
+    }
 
     modelName_ = GetModelNamefromModel(modelBuffer_);
     return SUCCESS;
@@ -112,12 +145,21 @@ Status BuiltModelNDKImpl::RestoreFromBuffer(const std::shared_ptr<IBuffer>& buff
 
 Status BuiltModelNDKImpl::RestoreFromFile(const char* file)
 {
-    HIAI_EXPECT_TRUE(file != nullptr && std::string(file) != "");
-    HIAI_EXPECT_TRUE(nnCompilation_ == nullptr);
+    if (!(file != nullptr && std::string(file) != "")) {
+        CANN_LLM_LOGE("%s is false, return FAIL.", "file != nullptr && std::string(file) != \"\"");
+        return hiai::FAILURE;
+    }
+    if (!(nnCompilation_ == nullptr)) {
+        CANN_LLM_LOGE("%s is false, return FAIL.", "nnCompilation_ == nullptr");
+        return hiai::FAILURE;
+    }
 
     if (CustomDataUtil::HasCustomData(file)) {
         buffer_ = FileUtil::LoadToBuffer(file);
-        HIAI_EXPECT_NOT_NULL(buffer_);
+        if ((buffer_) == nullptr) {
+            CANN_LLM_LOGE("buffer_null, return FAIL.");
+            return hiai::FAILURE;
+        }
 
         std::shared_ptr<hiai::IBuffer> buffer = CreateLocalBuffer(static_cast<void*>(buffer_->MutableData()),
                                                                   buffer_->GetSize(), false);
@@ -127,7 +169,10 @@ Status BuiltModelNDKImpl::RestoreFromFile(const char* file)
 
     modelPath_ = std::string(file);
     OH_NNCompilation* compilation = HIAI_NDK_NNCompilation_ConstructForCache();
-    HIAI_EXPECT_NOT_NULL(compilation);
+    if ((compilation) == nullptr) {
+        CANN_LLM_LOGE("compilationnull, return FAIL.");
+        return hiai::FAILURE;
+    }
     HIAI_NDK_NNCompilation_SetCache(compilation, modelPath_.c_str(), 0);
     if (HIAI_NDK_NNCompilation_Build(compilation) != SUCCESS) {
         HIAI_NDK_NNCompilation_Destroy(&compilation);
@@ -136,7 +181,10 @@ Status BuiltModelNDKImpl::RestoreFromFile(const char* file)
     }
 
     nnCompilation_.reset(compilation, [](OH_NNCompilation* p) { HIAI_NDK_NNCompilation_Destroy(&p); });
-    HIAI_EXPECT_NOT_NULL(nnCompilation_);
+    if ((nnCompilation_) == nullptr) {
+        CANN_LLM_LOGE("nnCompilation_null, return FAIL.");
+        return hiai::FAILURE;
+    }
     return SUCCESS;
 }
 
@@ -149,12 +197,18 @@ std::shared_ptr<OH_NNExecutor> BuiltModelNDKImpl::GetExecutor() const
 
     OH_NNCompilation* compilation = reinterpret_cast<OH_NNCompilation*>(nnCompilation_.get());
     ExecutorContainer* container = ExecutorContainer::GetInstance();
-    HIAI_EXPECT_NOT_NULL_R(container, nullptr);
+    if ((container) == nullptr) {
+        CANN_LLM_LOGE("containernull, return FAIL.");
+        return nullptr;
+    }
     auto nnExecutor = container->GetExecutor(builtModelId_);
     if (nnExecutor == nullptr) {
         nnExecutor = std::shared_ptr<OH_NNExecutor>(HIAI_NDK_NNExecutor_Construct(compilation),
                                                     [](OH_NNExecutor* p) { HIAI_NDK_NNExecutor_Destroy(&p); });
-        HIAI_EXPECT_NOT_NULL_R(nnExecutor, nullptr);
+        if ((nnExecutor) == nullptr) {
+            CANN_LLM_LOGE("nnExecutornull, return FAIL.");
+            return nullptr;
+        }
         container->AddExecutor(builtModelId_, nnExecutor);
     }
     return nnExecutor;
@@ -164,7 +218,10 @@ std::vector<NDTensorDesc> BuiltModelNDKImpl::GetInputTensorDescs() const
 {
     std::vector<NDTensorDesc> ndTensorDescs;
     auto nnExecutor = GetExecutor();
-    HIAI_EXPECT_NOT_NULL_R(nnExecutor, ndTensorDescs);
+    if ((nnExecutor) == nullptr) {
+        CANN_LLM_LOGE("nnExecutornull, return FAIL.");
+        return ndTensorDescs;
+    }
 
     size_t inputCount = 0;
     Status retCode = HIAI_NDK_NNExecutor_GetInputCount(nnExecutor.get(), &inputCount);
@@ -200,7 +257,10 @@ std::vector<NDTensorDesc> BuiltModelNDKImpl::GetOutputTensorDescs() const
 {
     std::vector<NDTensorDesc> ndTensorDescs;
     auto nnExecutor = GetExecutor();
-    HIAI_EXPECT_NOT_NULL_R(nnExecutor, ndTensorDescs);
+    if ((nnExecutor) == nullptr) {
+        CANN_LLM_LOGE("nnExecutornull, return FAIL.");
+        return ndTensorDescs;
+    }
 
     size_t outputCount = 0;
     Status retCode = HIAI_NDK_NNExecutor_GetOutputCount(nnExecutor.get(), &outputCount);

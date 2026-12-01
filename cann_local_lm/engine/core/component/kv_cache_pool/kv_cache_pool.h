@@ -232,6 +232,8 @@ public:
     int num_hidden_layers() const noexcept { return num_hidden_layers_; }
 
 private:
+    void InitializeLayers(const std::vector<std::string>& layer_types);
+    Status ValidateKvShape(int layer, bool is_value, const TensorDesc& desc, int position) const;
     /// 统一取层 tensor（kv：0=K，1=V）：全局层号经 kv_layer_ids_ 映射到池内下标
     /// （序 [k0,v0,k1,v1,...] 按 kv_layer_ids_ 列表序）。
     std::shared_ptr<ITensorBuffer> TensorAt(int layer, int kv) const noexcept;

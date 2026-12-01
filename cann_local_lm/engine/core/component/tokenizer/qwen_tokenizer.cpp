@@ -28,8 +28,8 @@ const std::regex& PretokRegex()
     static const std::regex re = [] {
         std::regex r;
         r.imbue(std::locale::classic()); // 先钉 locale 再编译
-        r.assign(
-            R"('s|'t|'re|'ve|'m|'ll|'d|[a-zA-Z]ü|[^\r\n[:alpha:][:digit:]]?[[:alpha:]]+|[[:digit:]]| ?[^\s[:alpha:][:digit:]]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+)");
+        r.assign(R"('s|'t|'re|'ve|'m|'ll|'d|[a-zA-Z]ü|[^\r\n[:alpha:][:digit:]]?[[:alpha:]]+|[[:digit:]]|)"
+                 R"( ?[^\s[:alpha:][:digit:]]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+)");
         return r;
     }();
     return re;
@@ -44,7 +44,11 @@ const std::array<unsigned, 256>& ByteEncoder()
         int n = 0;
         for (int b = 0; b < 256; ++b) {
             const bool identity = (b >= 33 && b <= 126) || (b >= 161 && b <= 172) || (b >= 174 && b <= 255);
-            t[static_cast<size_t>(b)] = identity ? static_cast<unsigned>(b) : static_cast<unsigned>(256 + n++);
+            t[static_cast<size_t>(b)] = static_cast<unsigned>(b);
+            if (!identity) {
+                t[static_cast<size_t>(b)] = static_cast<unsigned>(256 + n);
+                ++n;
+            }
         }
         return t;
     }();
@@ -56,8 +60,9 @@ const std::unordered_map<unsigned, unsigned>& ByteDecoder()
     static const std::unordered_map<unsigned, unsigned> tbl = [] {
         std::unordered_map<unsigned, unsigned> t;
         const auto& enc = ByteEncoder();
-        for (int b = 0; b < 256; ++b)
+        for (int b = 0; b < 256; ++b) {
             t.emplace(enc[static_cast<size_t>(b)], static_cast<unsigned>(b));
+        }
         return t;
     }();
     return tbl;
@@ -73,8 +78,9 @@ QwenTokenizer::QwenTokenizer(const TokenizerConfig& cfg, Status* status)
     const Status vocab_st = vocab_.load(src);
     specials_.configure(cfg, vocab_st.ok() ? vocab_.special_strip_ids() : std::vector<int>{});
     if (!vocab_st.ok()) {
-        if (status)
+        if (status) {
             *status = vocab_st;
+        }
         return;
     }
     // 词表 added ∪ meta special_tokens 合并提取表（D-3：meta 优先 + WARN；
@@ -83,8 +89,9 @@ QwenTokenizer::QwenTokenizer(const TokenizerConfig& cfg, Status* status)
     // id 冲突告警：meta id 撞词表已有字面量（decode 查序 meta 在前 = meta 赢；
     // 同字面量冲突已在 merged_added_tokens 内 WARN）
     for (const auto& [lit, tid] : cfg.special_tokens) {
-        if (tid < 0)
+        if (tid < 0) {
             continue;
+        }
         if (auto vl = vocab_.id_to_token(tid); vl && *vl != lit) {
             CANN_LLM_LOGW("tokenizer.special.meta: id conflict, meta wins (id=%d, vocab=%s, meta=%s)", tid,
                           std::string(*vl).c_str(), lit.c_str());
@@ -92,32 +99,70 @@ QwenTokenizer::QwenTokenizer(const TokenizerConfig& cfg, Status* status)
     }
     // merges → wstring 域 rank 表（构造期一次性，用户拍板口径）
     {
-        std::wstring a, b;
+        std::wstring a;
+        std::wstring b;
         for (size_t i = 0; i < vocab_.merges().size(); ++i) {
             const auto& m = vocab_.merges()[i];
             if (!tokenizer_detail::Utf8ToWide(m.first, &a) || !tokenizer_detail::Utf8ToWide(m.second, &b)) {
-                if (status)
+                if (status) {
                     *status = Status::FAILURE; // merges 条目非法 UTF-8
+                }
                 return;
             }
             merge_ranks_.emplace(std::make_pair(a, b), static_cast<int>(i));
         }
     }
-    if (status)
+    if (status) {
         *status = Status::SUCCESS;
+    }
+}
+
+void QwenTokenizer::EncodePlainSegment(std::string_view text, std::optional<int> unk, std::vector<int>* outIds) const
+{
+    // ② D-10 正则预切分（字节级）
+    const char* begin = text.data();
+    const char* end = begin + text.size();
+    for (auto it = std::cregex_iterator(begin, end, PretokRegex()); it != std::cregex_iterator(); ++it) {
+        const std::string piece = it->str();
+        if (piece.empty()) {
+            continue;
+        }
+        // ③ 字节转 Unicode 映射：逐字节 → 码点 → wchar_t wtoken
+        std::vector<std::wstring> word;
+        word.reserve(piece.size());
+        for (const unsigned char byte : piece) {
+            word.emplace_back(1, static_cast<wchar_t>(ByteEncoder()[byte]));
+        }
+        // ④ BPE 合并（wstring 域，按 merges 优先级）
+        tokenizer_detail::BpeMerge(&word, merge_ranks_);
+        // ⑤ subword 转回 UTF-8 查表取 id（miss → unk；unk 未配置则跳过）
+        for (const auto& sub : word) {
+            std::string utf8;
+            tokenizer_detail::WideToUtf8(sub, &utf8);
+            if (auto id = vocab_.token_to_id(utf8)) {
+                outIds->push_back(*id);
+            } else if (unk) {
+                outIds->push_back(*unk);
+            }
+            // OOV 且无 unk：跳过（Qwen 实物 unk=null；ByteLevel 全字节入表，罕见）
+        }
+    }
 }
 
 Status QwenTokenizer::encode(std::string_view text, const EncodeOptions& opts, std::vector<int>* out_ids)
 {
-    if (!out_ids)
+    if (!out_ids) {
         return Status::INVALID_ARGUMENT;
+    }
     out_ids->clear();
-    if (vocab_.vocab_size() == 0)
+    if (vocab_.vocab_size() == 0) {
         return Status::FAILURE; // not-ready
+    }
 
     // UTF-8 校验（非法 → 不产生半截结果）
-    if (!tokenizer_detail::ValidUtf8(text))
+    if (!tokenizer_detail::ValidUtf8(text)) {
         return Status::INVALID_ARGUMENT;
+    }
 
     // ① AddedToken 提取（左最长，先于预切分，作用于原文）；
     //   提取表 = 词表 added ∪ meta special_tokens（meta 命中 → 目标特殊 id，映射）
@@ -131,53 +176,31 @@ Status QwenTokenizer::encode(std::string_view text, const EncodeOptions& opts, s
             out_ids->push_back(seg.added_id);
             continue;
         }
-        // ② D-10 正则预切分（字节级）
-        const char* begin = seg.text.data();
-        const char* end = begin + seg.text.size();
-        for (auto it = std::cregex_iterator(begin, end, PretokRegex()); it != std::cregex_iterator(); ++it) {
-            const std::string piece = it->str();
-            if (piece.empty())
-                continue;
-            // ③ 字节转 Unicode 映射：逐字节 → 码点 → wchar_t wtoken
-            std::vector<std::wstring> word;
-            word.reserve(piece.size());
-            for (const unsigned char byte : piece) {
-                word.emplace_back(1, static_cast<wchar_t>(ByteEncoder()[byte]));
-            }
-            // ④ BPE 合并（wstring 域，按 merges 优先级）
-            tokenizer_detail::BpeMerge(&word, merge_ranks_);
-            // ⑤ subword 转回 UTF-8 查表取 id（miss → unk；unk 未配置则跳过）
-            for (const auto& sub : word) {
-                std::string utf8;
-                tokenizer_detail::WideToUtf8(sub, &utf8);
-                if (auto id = vocab_.token_to_id(utf8)) {
-                    out_ids->push_back(*id);
-                } else if (unk_id) {
-                    out_ids->push_back(*unk_id);
-                }
-                // OOV 且无 unk：跳过（Qwen 实物 unk=null；ByteLevel 全字节入表，罕见）
-            }
-        }
+        EncodePlainSegment(seg.text, unk_id, out_ids);
     }
 
     // ⑥ special 注入/截断/padding（M-06，零注入缺省）
-    if (Status st = specials_.inject(out_ids, opts); !st.ok())
+    if (Status st = specials_.inject(out_ids, opts); !st.ok()) {
         return st;
+    }
     return Status::SUCCESS;
 }
 
 Status QwenTokenizer::decode(const std::vector<int>& ids, const DecodeOptions& opts, std::string* out_text)
 {
-    if (!out_text)
+    if (!out_text) {
         return Status::INVALID_ARGUMENT;
+    }
     out_text->clear();
-    if (vocab_.vocab_size() == 0)
+    if (vocab_.vocab_size() == 0) {
         return Status::FAILURE; // not-ready
+    }
 
     std::vector<int> kept = ids;
     if (opts.skip_special_tokens) {
-        if (Status st = specials_.strip(ids, &kept); !st.ok())
+        if (Status st = specials_.strip(ids, &kept); !st.ok()) {
             return st;
+        }
     }
 
     // id→字面量→ByteLevel 字节还原（映射码点 → 原字节；非映射码点按原样输出）；
@@ -191,8 +214,9 @@ Status QwenTokenizer::decode(const std::vector<int>& ids, const DecodeOptions& o
             continue;
         }
         auto lit = vocab_.id_to_token(id);
-        if (!lit)
+        if (!lit) {
             continue; // 词表外且非 meta 映射 id：跳过（不中断）
+        }
         if (!tokenizer_detail::Utf8ToWide(*lit, &literal)) {
             *out_text += std::string(*lit); // 非法 UTF-8 字面量：原样追加
             continue;

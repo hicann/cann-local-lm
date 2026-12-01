@@ -210,6 +210,10 @@ public:
     bool IdentityLoaded() const;
 
 private:
+    Status FillMainTable(ITensorBuffer& slot, ITensorBuffer* scale, const TokenId* ids, size_t count);
+    Status FillIdentityTable(ITensorBuffer& slot, ITensorBuffer* scale, const TokenId* ids, size_t count);
+    void LogMainInput(ITensorBuffer& slot, ITensorBuffer* scale, const TokenId* ids, size_t count) const;
+    void LogIdentityInput(ITensorBuffer& slot, ITensorBuffer* scale, const TokenId* ids, size_t count) const;
     /// FillInputs 内部 helper（§5.3）：identity 未启用 → SUCCESS（零行为变化）；
     /// 启用则查两工位按 token 落位（scale PerToken）。仅 Embedding 路径分派时
     /// 执行（TokenId 部署形态不查表，identity 由图内自理）；错误原样上抛

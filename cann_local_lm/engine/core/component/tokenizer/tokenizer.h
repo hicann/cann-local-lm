@@ -12,6 +12,7 @@
 // 不提供 mask 查询接口即职责边界实现）。词表产物经 LoadParams 单一 artifact 槽
 // （文件路径或内存内容，H1 裁决）；派生经参数化构造函数在构造内完成加载（H4 裁决）。
 
+#include <iosfwd>
 #include "infra/status.h"
 
 #include <cstddef> // size_t, std::byte
@@ -105,18 +106,19 @@ public:
     using Ctor = std::unique_ptr<TokenizerBase> (*)(const TokenizerConfig&, Status*);
     // 静态初始化期调用；重复注册拒绝 + WARN 日志（无返回值），保留先注册者
     static void register_(Algorithm algo, Ctor ctor);
+
+    template <typename T>
+    static bool Register(Algorithm algo)
+    {
+        register_(algo, [](const TokenizerConfig& cfg, Status* status) -> std::unique_ptr<TokenizerBase> {
+            return std::make_unique<T>(cfg, status);
+        });
+        return true;
+    }
 };
 
-#define REGISTER_TOKENIZER(algo, Class)                                                                          \
-    static const bool _reg_##Class = [] {                                                                        \
-        ::cann_local_lm::engine::Registrar::register_(                                                           \
-            algo,                                                                                                \
-            [](const ::cann_local_lm::engine::TokenizerConfig& cfg,                                              \
-               ::cann_local_lm::engine::Status* st) -> std::unique_ptr<::cann_local_lm::engine::TokenizerBase> { \
-                return std::make_unique<Class>(cfg, st);                                                         \
-            });                                                                                                  \
-        return true;                                                                                             \
-    }()
+#define REGISTER_TOKENIZER(algo, Class) \
+    static const bool CANN_LM_REGISTERED_##Class = ::cann_local_lm::engine::Registrar::Register<Class>(algo)
 
 // ── M-05 VocabStore：tokenizer.json 解析与双向查询（BPE/Qwen 共用）──────────
 struct VocabSource {
@@ -157,6 +159,7 @@ public:
 private:
     // L4：JSON 全量解析（原 load 本体；vocab_store.cpp 实现）——load 分流后
     // path 态走缓存未命中/bytes 态的直通路径
+    bool WriteCacheTables(std::ofstream& out) const;
     Status load_from_json_(const VocabSource& src);
 
     std::unordered_map<std::string, int> tok2id_;
@@ -197,6 +200,7 @@ public:
     const TokenizerConfig& config() const { return cfg_; }
 
 private:
+    Status PadToLength(std::vector<int>* ids, const EncodeOptions& opts) const;
     TokenizerConfig cfg_;
     std::vector<int> strip_ids_; // sorted（产物 special ∪ meta special id）
     // meta special_tokens id→literal（configure 期构建；decode 解映射查表）
@@ -219,6 +223,10 @@ public:
     std::optional<int> special_token_id(std::string_view name) const override;
 
 private:
+    Status EncodePlainSegment(std::string_view text, std::optional<int> unk, std::vector<int>* outIds) const;
+    Status EncodePiece(const std::string& piece, std::optional<int> unk, std::vector<int>* outIds) const;
+    void AppendSubword(const std::string& sub, std::optional<int> unk, std::vector<int>* outIds) const;
+    bool AppendFallbackBytes(const std::string& sub, std::vector<int>* outIds) const;
     VocabStore vocab_;
     SpecialTokenHandler specials_;
     // 词表 added ∪ meta special_tokens 合并提取表（D-3：meta 优先；构造期一次性）
@@ -242,6 +250,7 @@ public:
     std::optional<int> special_token_id(std::string_view name) const override;
 
 private:
+    void EncodePlainSegment(std::string_view text, std::optional<int> unk, std::vector<int>* outIds) const;
     VocabStore vocab_;
     SpecialTokenHandler specials_;
     // 词表 added ∪ meta special_tokens 合并提取表（D-3：meta 优先；构造期一次性）

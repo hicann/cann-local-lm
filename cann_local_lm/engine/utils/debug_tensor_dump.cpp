@@ -17,10 +17,10 @@ namespace cann_local_lm::engine {
 
 namespace {
 
-constexpr const char* kDumpEnv = "CANN_LM_DEBUG_DUMP_TENSORS";
-constexpr const char* kDumpKvEnv = "CANN_LM_DEBUG_DUMP_KV";
-constexpr const char* kDumpDirEnv = "CANN_LM_DEBUG_DUMP_DIR";
-constexpr const char* kDefaultDir = "/data/local/tmp/dump/";
+constexpr const char* DUMP_ENV = "CANN_LM_DEBUG_DUMP_TENSORS";
+constexpr const char* DUMP_KV_ENV = "CANN_LM_DEBUG_DUMP_KV";
+constexpr const char* DUMP_DIR_ENV = "CANN_LM_DEBUG_DUMP_DIR";
+constexpr const char* DEFAULT_DIR = "/data/local/tmp/dump/";
 
 /// 非空 env 取值（返回 nullptr / 空串均视为未设置）。
 const char* EnvVal(const char* name)
@@ -29,13 +29,14 @@ const char* EnvVal(const char* name)
     return (v != nullptr && v[0] != '\0') ? v : nullptr;
 }
 
-/// 目录路径：取 env，缺省 kDefaultDir；确保以 '/' 结尾。
+/// 目录路径：取 env，缺省 DEFAULT_DIR；确保以 '/' 结尾。
 std::string DumpDir()
 {
-    const char* v = EnvVal(kDumpDirEnv);
-    std::string dir = (v != nullptr) ? v : kDefaultDir;
-    if (dir.empty() || dir.back() != '/')
+    const char* v = EnvVal(DUMP_DIR_ENV);
+    std::string dir = (v != nullptr) ? v : DEFAULT_DIR;
+    if (dir.empty() || dir.back() != '/') {
         dir += '/';
+    }
     return dir;
 }
 
@@ -43,8 +44,9 @@ std::string DumpDir()
 void EnsureDir(const std::string& dir)
 {
     struct stat st;
-    if (stat(dir.c_str(), &st) == 0)
+    if (stat(dir.c_str(), &st) == 0) {
         return;
+    }
     if (mkdir(dir.c_str(), 0775) != 0) {
         CANN_LLM_LOGW("debug.dump: mkdir '%s' failed, will try write anyway", dir.c_str());
     }
@@ -54,8 +56,9 @@ std::string DimsStr(const std::vector<int32_t>& dims)
 {
     std::string s = "[";
     for (std::size_t i = 0; i < dims.size(); ++i) {
-        if (i)
+        if (i) {
             s += ",";
+        }
         s += std::to_string(dims[i]);
     }
     s += "]";
@@ -80,16 +83,18 @@ struct KvSlotRef {
 KvSlotRef FindKvSlot(const std::shared_ptr<ITensorBuffer>& t, const std::shared_ptr<KvCachePool>& kv_pool)
 {
     KvSlotRef ref;
-    if (!kv_pool || !t || !t->GetData())
+    if (!kv_pool || !t || !t->GetData()) {
         return ref;
+    }
     void* addr = t->GetData();
     const auto& desc = t->GetTensorDesc();
     const int layers = kv_pool->num_hidden_layers();
     for (int layer = 0; layer < layers; ++layer) {
         for (int kv = 0; kv < 2; ++kv) {
             auto pool_t = kv == 0 ? kv_pool->KTensor(layer) : kv_pool->VTensor(layer);
-            if (!pool_t || pool_t->GetData() != addr)
+            if (!pool_t || pool_t->GetData() != addr) {
                 continue;
+            }
             const auto& pdesc = pool_t->GetTensorDesc();
             if (pdesc.dims == desc.dims && pdesc.dataType == desc.dataType) {
                 ref.found = true;
@@ -105,11 +110,19 @@ KvSlotRef FindKvSlot(const std::shared_ptr<ITensorBuffer>& t, const std::shared_
 /// 写出单个工位。失败只记日志，返回 void（调试件不阻断推理）。
 /// 文件名 {mode}_{side}_{轮次}_{name}.bin；同轮同名工位（输出侧名称常空）由调用方
 /// 追加序号消歧。
-void DumpOne(const std::shared_ptr<ITensorBuffer>& t, const std::string& dir, const char* side, const char* mode,
-             std::size_t step, const std::string& tail)
+struct DumpLocation {
+    const std::string& dir;
+    const char* side;
+    const char* mode;
+    std::size_t step;
+};
+
+void DumpOne(const std::shared_ptr<ITensorBuffer>& t, const DumpLocation& location, const std::string& tail)
 {
-    if (!t)
+    const auto& [dir, side, mode, step] = location;
+    if (!t) {
         return;
+    }
     if (!t->GetData()) {
         CANN_LLM_LOGW("debug.dump: side=%s name=%s data null, skipped", side, tail.c_str());
         return;
@@ -149,7 +162,7 @@ void DumpOne(const std::shared_ptr<ITensorBuffer>& t, const std::string& dir, co
 
 bool DebugDumpEnabled()
 {
-    const char* v = EnvVal(kDumpEnv);
+    const char* v = EnvVal(DUMP_ENV);
     // 取值 "0" 视为关闭，其余非空视为开启（与 CANN_LM_DEBUG_* 其余开关同风格）。
     return v != nullptr && !(v[0] == '0' && v[1] == '\0');
 }
@@ -157,12 +170,14 @@ bool DebugDumpEnabled()
 void DebugDumpTensors(const std::vector<std::shared_ptr<ITensorBuffer>>& tensors, const char* side, const char* mode,
                       std::size_t step, const std::shared_ptr<KvCachePool>& kv_pool)
 {
-    if (!DebugDumpEnabled())
+    if (!DebugDumpEnabled()) {
         return;
-    if (side == nullptr || mode == nullptr)
+    }
+    if (side == nullptr || mode == nullptr) {
         return;
+    }
 
-    const char* kv_env = EnvVal(kDumpKvEnv);
+    const char* kv_env = EnvVal(DUMP_KV_ENV);
     const bool dump_kv = kv_env != nullptr && !(kv_env[0] == '0' && kv_env[1] == '\0');
 
     const std::string dir = DumpDir();
@@ -173,11 +188,13 @@ void DebugDumpTensors(const std::vector<std::shared_ptr<ITensorBuffer>>& tensors
     std::map<std::string, int> used;
     for (std::size_t i = 0; i < tensors.size(); ++i) {
         const auto& t = tensors[i];
-        if (!t)
+        if (!t) {
             continue;
+        }
         const KvSlotRef kv = FindKvSlot(t, kv_pool);
-        if (kv.found && !dump_kv)
+        if (kv.found && !dump_kv) {
             continue; // KV 工位未开开关 → 跳过（每步数 GB）
+        }
         std::string name;
         if (kv.found) {
             name = std::string(kv.is_v ? "kv_v" : "kv_k") + std::to_string(kv.layer);
@@ -185,10 +202,12 @@ void DebugDumpTensors(const std::vector<std::shared_ptr<ITensorBuffer>>& tensors
             name = TensorName(t->GetTensorDesc());
         }
         std::string tail = name;
-        if (++used[name] > 1) {
+        auto& seen = used[name];
+        ++seen;
+        if (seen > 1) {
             tail += "_" + std::to_string(used[name]);
         }
-        DumpOne(t, dir, side, mode, step, tail);
+        DumpOne(t, {dir, side, mode, step}, tail);
     }
 }
 
@@ -207,12 +226,15 @@ void DebugDumpTokenizerIds(const char* mode, const std::vector<int32_t>& ids, co
     // 注意写到 int32：Preprocessor 的 ids 是 int（tokenizer 面），TokenId
     // （engine 面）值域同为 [0, vocab)，窄转无损；decode 路径 token id 由
     // Scheduler 从历史取，不经 Preprocessor，本 dump 只覆盖 prefill encode。
-    if (!DebugDumpEnabled())
+    if (!DebugDumpEnabled()) {
         return;
-    if (mode == nullptr || name == nullptr)
+    }
+    if (mode == nullptr || name == nullptr) {
         return;
-    if (ids.empty())
+    }
+    if (ids.empty()) {
         return; // 空 prompt encode 结果无可比性，不产出空文件
+    }
 
     const std::string dir = DumpDir();
     EnsureDir(dir);

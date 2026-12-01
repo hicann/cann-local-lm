@@ -59,7 +59,7 @@ NDKProxy* NDKProxy::GetInstance()
         }
         return true;
     }();
-    (void)handlesInited;
+    static_cast<void>(handlesInited);
     return &instance;
 }
 

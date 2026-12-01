@@ -11,8 +11,8 @@
  * http://www.apache.org/licenses/LICENSE-2.0
  */
 
-#ifndef UTILS_LOG_H
-#define UTILS_LOG_H
+#ifndef CANN_LM_INFRA_LOG_H
+#define CANN_LM_INFRA_LOG_H
 
 #include <string.h>
 #ifdef __OHOS__

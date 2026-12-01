@@ -42,7 +42,11 @@ void NDTensorBufferNDKImpl::SetCacheStatus(uint8_t status) { HIAI_NDK_HiAITensor
 uint8_t NDTensorBufferNDKImpl::GetCacheStatus()
 {
     uint8_t cacheStatus = 0;
-    HIAI_EXPECT_TRUE_R(HIAI_NDK_HiAITensor_GetCacheStatus(nnTensor_, &cacheStatus) == SUCCESS, 0);
+    if (!(HIAI_NDK_HiAITensor_GetCacheStatus(nnTensor_, &cacheStatus) == SUCCESS)) {
+        CANN_LLM_LOGE("%s is false, return %s.",
+                      "HIAI_NDK_HiAITensor_GetCacheStatus(nnTensor_, &cacheStatus) == SUCCESS", "0");
+        return 0;
+    }
     return cacheStatus;
 }
 
@@ -53,7 +57,10 @@ size_t NDTensorBufferNDKImpl::GetSize() const
     }
 
     size_t size = 0;
-    HIAI_EXPECT_TRUE_R(HIAI_NDK_NNTensor_GetSize(nnTensor_, &size) == SUCCESS, 0);
+    if (!(HIAI_NDK_NNTensor_GetSize(nnTensor_, &size) == SUCCESS)) {
+        CANN_LLM_LOGE("%s is false, return %s.", "HIAI_NDK_NNTensor_GetSize(nnTensor_, &size) == SUCCESS", "0");
+        return 0;
+    }
     return size;
 }
 
@@ -66,18 +73,36 @@ std::shared_ptr<NN_TensorDesc> Convert2NNTensorDesc(const NDTensorDesc& tensorDe
 
     std::shared_ptr<NN_TensorDesc> nnTensorDesc(HIAI_NDK_NNTensorDesc_Create(),
                                                 [](NN_TensorDesc* p) { HIAI_NDK_NNTensorDesc_Destroy(&p); });
-    HIAI_EXPECT_NOT_NULL_R(nnTensorDesc, nullptr);
+    if ((nnTensorDesc) == nullptr) {
+        CANN_LLM_LOGE("nnTensorDescnull, return FAIL.");
+        return nullptr;
+    }
 
-    HIAI_EXPECT_EXEC_R(
-        HIAI_NDK_NNTensorDesc_SetShape(nnTensorDesc.get(), tensorDesc.dims.data(), tensorDesc.dims.size()), nullptr);
+    if (const hiai::Status callStatus = HIAI_NDK_NNTensorDesc_SetShape(nnTensorDesc.get(), tensorDesc.dims.data(),
+                                                                       tensorDesc.dims.size());
+        callStatus != hiai::SUCCESS) {
+        return nullptr;
+    }
 
-    HIAI_EXPECT_TRUE_R(tensorDesc.dataType <= DataType::UINT32, nullptr);
+    if (!(tensorDesc.dataType <= DataType::UINT32)) {
+        CANN_LLM_LOGE("%s is false, return %s.", "tensorDesc.dataType <= DataType::UINT32", "nullptr");
+        return nullptr;
+    }
     OH_NN_DataType dataType = HIAIAlign::ConvertHIAIDataTypeToNN(static_cast<HIAI_DataType>(tensorDesc.dataType));
-    HIAI_EXPECT_EXEC_R(HIAI_NDK_NNTensorDesc_SetDataType(nnTensorDesc.get(), dataType), nullptr);
+    if (const hiai::Status callStatus = HIAI_NDK_NNTensorDesc_SetDataType(nnTensorDesc.get(), dataType);
+        callStatus != hiai::SUCCESS) {
+        return nullptr;
+    }
 
-    HIAI_EXPECT_TRUE_R(tensorDesc.format != Format::RESERVED, nullptr);
+    if (!(tensorDesc.format != Format::RESERVED)) {
+        CANN_LLM_LOGE("%s is false, return %s.", "tensorDesc.format != Format::RESERVED", "nullptr");
+        return nullptr;
+    }
     OH_NN_Format format = HIAIAlign::ConvertHIAIFormatToNN(static_cast<HIAI_Format>(tensorDesc.format));
-    HIAI_EXPECT_EXEC_R(HIAI_NDK_NNTensorDesc_SetFormat(nnTensorDesc.get(), format), nullptr);
+    if (const hiai::Status callStatus = HIAI_NDK_NNTensorDesc_SetFormat(nnTensorDesc.get(), format);
+        callStatus != hiai::SUCCESS) {
+        return nullptr;
+    }
 
     return nnTensorDesc;
 }
@@ -87,27 +112,45 @@ std::shared_ptr<INDTensorBuffer> CreateKVCacheBufferFromNDK(const NDTensorDesc& 
                                                             size_t tileSize)
 {
     auto nnTensorDesc = Convert2NNTensorDesc(tensorDesc);
-    HIAI_EXPECT_NOT_NULL_R(nnTensorDesc, nullptr);
+    if ((nnTensorDesc) == nullptr) {
+        CANN_LLM_LOGE("nnTensorDescnull, return FAIL.");
+        return nullptr;
+    }
     NN_Tensor* nnTensor = HIAI_NDK_HiAITensor_CreateKVCache(nnTensorDesc.get(), kvCacheNum, tileSize);
-    HIAI_EXPECT_NOT_NULL_R(nnTensor, nullptr);
+    if ((nnTensor) == nullptr) {
+        CANN_LLM_LOGE("nnTensornull, return FAIL.");
+        return nullptr;
+    }
     return make_shared_nothrow<NDTensorBufferNDKImpl>(nnTensor, tensorDesc);
 }
 
 Status ResizeKVCacheBufferFromNDK(const std::shared_ptr<INDTensorBuffer>& tensor, size_t size)
 {
-    HIAI_EXPECT_NOT_NULL(tensor);
+    if ((tensor) == nullptr) {
+        CANN_LLM_LOGE("tensornull, return FAIL.");
+        return hiai::FAILURE;
+    }
     auto tensorImpl = std::dynamic_pointer_cast<NDTensorBufferNDKImpl>(tensor);
-    HIAI_EXPECT_NOT_NULL(tensorImpl);
+    if ((tensorImpl) == nullptr) {
+        CANN_LLM_LOGE("tensorImplnull, return FAIL.");
+        return hiai::FAILURE;
+    }
     return HIAI_NDK_HiAITensor_ResizeKVCache(tensorImpl->GetNNTensor(), size);
 }
 
 std::shared_ptr<INDTensorBuffer> CreateNDTensorBufferFromNDK(const NDTensorDesc& tensorDesc)
 {
     auto nnTensorDesc = Convert2NNTensorDesc(tensorDesc);
-    HIAI_EXPECT_NOT_NULL_R(nnTensorDesc, nullptr);
+    if ((nnTensorDesc) == nullptr) {
+        CANN_LLM_LOGE("nnTensorDescnull, return FAIL.");
+        return nullptr;
+    }
 
     NN_Tensor* nnTensor = HIAI_NDK_NNTensor_Create(nnTensorDesc.get());
-    HIAI_EXPECT_NOT_NULL_R(nnTensor, nullptr);
+    if ((nnTensor) == nullptr) {
+        CANN_LLM_LOGE("nnTensornull, return FAIL.");
+        return nullptr;
+    }
 
     return make_shared_nothrow<NDTensorBufferNDKImpl>(nnTensor, tensorDesc);
 }
@@ -116,10 +159,16 @@ std::shared_ptr<INDTensorBuffer> CreateNDTensorBufferFromNDK(const NDTensorDesc&
                                                              size_t dataSize)
 {
     auto nnTensorDesc = Convert2NNTensorDesc(tensorDesc);
-    HIAI_EXPECT_NOT_NULL_R(nnTensorDesc, nullptr);
+    if ((nnTensorDesc) == nullptr) {
+        CANN_LLM_LOGE("nnTensorDescnull, return FAIL.");
+        return nullptr;
+    }
 
     NN_Tensor* nnTensor = HIAI_NDK_NNTensor_Create(nnTensorDesc.get());
-    HIAI_EXPECT_NOT_NULL_R(nnTensor, nullptr);
+    if ((nnTensor) == nullptr) {
+        CANN_LLM_LOGE("nnTensornull, return FAIL.");
+        return nullptr;
+    }
 
     size_t tensorSize = 0;
     Status status = HIAI_NDK_NNTensor_GetSize(nnTensor, &tensorSize);
@@ -141,13 +190,22 @@ std::shared_ptr<INDTensorBuffer> CreateNDTensorBufferFromNDK(const NDTensorDesc&
 std::shared_ptr<INDTensorBuffer> CreateNDTensorBufferFromNDK(const NDTensorDesc& tensorDesc, const NativeHandle& handle)
 {
     auto nnTensorDesc = Convert2NNTensorDesc(tensorDesc);
-    HIAI_EXPECT_NOT_NULL_R(nnTensorDesc, nullptr);
+    if ((nnTensorDesc) == nullptr) {
+        CANN_LLM_LOGE("nnTensorDescnull, return FAIL.");
+        return nullptr;
+    }
 
-    HIAI_EXPECT_TRUE_R(handle.size > 0 && handle.offset >= 0, nullptr);
+    if (!(handle.size > 0 && handle.offset >= 0)) {
+        CANN_LLM_LOGE("%s is false, return %s.", "handle.size > 0 && handle.offset >= 0", "nullptr");
+        return nullptr;
+    }
     size_t size = handle.size;
     size_t offset = handle.offset;
     NN_Tensor* nnTensor = HIAI_NDK_NNTensor_CreateWithFd(nnTensorDesc.get(), handle.fd, size, offset);
-    HIAI_EXPECT_NOT_NULL_R(nnTensor, nullptr);
+    if ((nnTensor) == nullptr) {
+        CANN_LLM_LOGE("nnTensornull, return FAIL.");
+        return nullptr;
+    }
 
     return make_shared_nothrow<NDTensorBufferNDKImpl>(nnTensor, tensorDesc);
 }

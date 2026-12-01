@@ -20,12 +20,21 @@ namespace hiai {
 namespace {
 Status LoadToBufferBySize(FILE* fp, uint64_t size, std::shared_ptr<BaseBuffer>& buffer)
 {
-    HIAI_EXPECT_NOT_NULL(buffer);
+    if ((buffer) == nullptr) {
+        CANN_LLM_LOGE("buffernull, return FAIL.");
+        return hiai::FAILURE;
+    }
     uint8_t* data = new (std::nothrow) uint8_t[size];
-    HIAI_EXPECT_NOT_NULL(data);
+    if ((data) == nullptr) {
+        CANN_LLM_LOGE("datanull, return FAIL.");
+        return hiai::FAILURE;
+    }
     buffer->SetData(data, size, true);
     uint64_t readSize = fread(buffer->MutableData(), sizeof(uint8_t), size, fp);
-    HIAI_EXPECT_TRUE(readSize == size);
+    if (!(readSize == size)) {
+        CANN_LLM_LOGE("%s is false, return FAIL.", "readSize == size");
+        return hiai::FAILURE;
+    }
     return hiai::SUCCESS;
 }
 
@@ -53,8 +62,14 @@ long GetFileSize(FILE* fp)
 
 FILE* OpenFile(const std::string& fileName, const std::string& mode)
 {
-    HIAI_EXPECT_TRUE_R(!fileName.empty(), nullptr);
-    HIAI_EXPECT_TRUE_R(fileName.size() < PATH_MAX, nullptr);
+    if (!(!fileName.empty())) {
+        CANN_LLM_LOGE("%s is false, return %s.", "!fileName.empty()", "nullptr");
+        return nullptr;
+    }
+    if (!(fileName.size() < PATH_MAX)) {
+        CANN_LLM_LOGE("%s is false, return %s.", "fileName.size() < PATH_MAX", "nullptr");
+        return nullptr;
+    }
     char pathTemp[PATH_MAX + 1] = {0x00};
     if (realpath(fileName.c_str(), pathTemp) == nullptr) {
         CANN_LLM_LOGE("fileName: %s is invalid.", fileName.c_str());
@@ -66,45 +81,95 @@ FILE* OpenFile(const std::string& fileName, const std::string& mode)
 
 Status FileUtilImpl::LoadFileToBuffer(const std::string& fileName, std::shared_ptr<BaseBuffer>& buffer)
 {
-    HIAI_EXPECT_TRUE(!fileName.empty());
-    HIAI_EXPECT_NOT_NULL(buffer);
+    if (!(!fileName.empty())) {
+        CANN_LLM_LOGE("%s is false, return FAIL.", "!fileName.empty()");
+        return hiai::FAILURE;
+    }
+    if ((buffer) == nullptr) {
+        CANN_LLM_LOGE("buffernull, return FAIL.");
+        return hiai::FAILURE;
+    }
     std::unique_ptr<FILE, std::function<void(FILE*)>> fp(OpenFile(fileName, "rb"), [](FILE* p) { fclose(p); });
-    HIAI_EXPECT_NOT_NULL(fp);
+    if ((fp) == nullptr) {
+        CANN_LLM_LOGE("fpnull, return FAIL.");
+        return hiai::FAILURE;
+    }
     long fileSize = GetFileSize(fp.get());
-    HIAI_EXPECT_TRUE(fileSize > 0);
-    HIAI_EXPECT_TRUE(fileSize <= MAX_SUPPORTED_FILE_SIZE);
-    HIAI_EXPECT_EXEC(LoadToBufferBySize(fp.get(), static_cast<uint64_t>(fileSize), buffer));
+    if (!(fileSize > 0)) {
+        CANN_LLM_LOGE("%s is false, return FAIL.", "fileSize > 0");
+        return hiai::FAILURE;
+    }
+    if (!(fileSize <= MAX_SUPPORTED_FILE_SIZE)) {
+        CANN_LLM_LOGE("%s is false, return FAIL.", "fileSize <= MAX_SUPPORTED_FILE_SIZE");
+        return hiai::FAILURE;
+    }
+    if (const hiai::Status callStatus = LoadToBufferBySize(fp.get(), static_cast<uint64_t>(fileSize), buffer);
+        callStatus != hiai::SUCCESS) {
+        return callStatus;
+    }
     return hiai::SUCCESS;
 }
 
 Status FileUtilImpl::LoadFileToBuffer(const std::string& fileName, std::shared_ptr<BaseBuffer>& buffer,
                                       const uint64_t size)
 {
-    HIAI_EXPECT_TRUE(!fileName.empty());
-    HIAI_EXPECT_TRUE(size > 0);
-    HIAI_EXPECT_NOT_NULL(buffer);
+    if (!(!fileName.empty())) {
+        CANN_LLM_LOGE("%s is false, return FAIL.", "!fileName.empty()");
+        return hiai::FAILURE;
+    }
+    if (!(size > 0)) {
+        CANN_LLM_LOGE("%s is false, return FAIL.", "size > 0");
+        return hiai::FAILURE;
+    }
+    if ((buffer) == nullptr) {
+        CANN_LLM_LOGE("buffernull, return FAIL.");
+        return hiai::FAILURE;
+    }
     std::unique_ptr<FILE, std::function<void(FILE*)>> fp(OpenFile(fileName, "rb"), [](FILE* p) { fclose(p); });
-    HIAI_EXPECT_NOT_NULL(fp);
+    if ((fp) == nullptr) {
+        CANN_LLM_LOGE("fpnull, return FAIL.");
+        return hiai::FAILURE;
+    }
     long fileSize = GetFileSize(fp.get());
-    HIAI_EXPECT_TRUE(size <= static_cast<uint64_t>(fileSize));
-    HIAI_EXPECT_EXEC(LoadToBufferBySize(fp.get(), size, buffer));
+    if (!(size <= static_cast<uint64_t>(fileSize))) {
+        CANN_LLM_LOGE("%s is false, return FAIL.", "size <= static_cast<uint64_t>(fileSize)");
+        return hiai::FAILURE;
+    }
+    if (const hiai::Status callStatus = LoadToBufferBySize(fp.get(), size, buffer); callStatus != hiai::SUCCESS) {
+        return callStatus;
+    }
     return hiai::SUCCESS;
 }
 
 Status FileUtilImpl::LoadFileAsUint8(const std::string& fileName, uint8_t*& data, uint64_t& size)
 {
-    HIAI_EXPECT_TRUE(!fileName.empty());
+    if (!(!fileName.empty())) {
+        CANN_LLM_LOGE("%s is false, return FAIL.", "!fileName.empty()");
+        return hiai::FAILURE;
+    }
     std::unique_ptr<FILE, std::function<void(FILE*)>> fp(OpenFile(fileName, "rb"), [](FILE* p) { fclose(p); });
-    HIAI_EXPECT_NOT_NULL(fp);
-    HIAI_EXPECT_NOT_NULL(fp.get());
+    if ((fp) == nullptr) {
+        CANN_LLM_LOGE("fpnull, return FAIL.");
+        return hiai::FAILURE;
+    }
+    if ((fp.get()) == nullptr) {
+        CANN_LLM_LOGE("fp.get()null, return FAIL.");
+        return hiai::FAILURE;
+    }
     long fileSize = GetFileSize(fp.get());
-    HIAI_EXPECT_TRUE(fileSize > 0 && fileSize <= MAX_SUPPORTED_FILE_SIZE);
+    if (!(fileSize > 0 && fileSize <= MAX_SUPPORTED_FILE_SIZE)) {
+        CANN_LLM_LOGE("%s is false, return FAIL.", "fileSize > 0 && fileSize <= MAX_SUPPORTED_FILE_SIZE");
+        return hiai::FAILURE;
+    }
     size = static_cast<uint64_t>(fileSize);
 
     // 若传入空指针，在函数内部分配资源
     if (data == nullptr) {
         data = new (std::nothrow) uint8_t[size];
-        HIAI_EXPECT_NOT_NULL(data);
+        if ((data) == nullptr) {
+            CANN_LLM_LOGE("datanull, return FAIL.");
+            return hiai::FAILURE;
+        }
         uint64_t readSize = fread(data, sizeof(uint8_t), size, fp.get());
         if (readSize != size) {
             delete[] data;
@@ -114,7 +179,10 @@ Status FileUtilImpl::LoadFileAsUint8(const std::string& fileName, uint8_t*& data
     } else {
         // 若传入的不是空指针，外部需要保证指针分配的长度不会出现内存越界
         uint64_t readSize = fread(data, sizeof(uint8_t), size, fp.get());
-        HIAI_EXPECT_TRUE(readSize == size);
+        if (!(readSize == size)) {
+            CANN_LLM_LOGE("%s is false, return FAIL.", "readSize == size");
+            return hiai::FAILURE;
+        }
     }
     return hiai::SUCCESS;
 }
@@ -122,31 +190,39 @@ Status FileUtilImpl::LoadFileAsUint8(const std::string& fileName, uint8_t*& data
 Status FileUtilImpl::LoadFileAsUint8ByOffsetAndSize(const std::string& fileName, uint8_t*& data, const uint64_t offset,
                                                     const uint64_t size)
 {
-    HIAI_EXPECT_TRUE(!fileName.empty());
-    HIAI_EXPECT_TRUE(size > 0);
+    if (fileName.empty() || size == 0) {
+        CANN_LLM_LOGE("invalid file name or requested size");
+        return hiai::FAILURE;
+    }
     std::unique_ptr<FILE, std::function<void(FILE*)>> fp(OpenFile(fileName, "rb"), [](FILE* p) { fclose(p); });
-    HIAI_EXPECT_NOT_NULL(fp);
-    HIAI_EXPECT_NOT_NULL(fp.get());
-    long fileSize = GetFileSize(fp.get());
-    HIAI_EXPECT_TRUE(fileSize > 0);
-    HIAI_EXPECT_TRUE(size + offset <= static_cast<uint64_t>(fileSize));
-    HIAI_EXPECT_TRUE(fseek(fp.get(), offset, SEEK_SET) == 0);
-
-    // 若传入空指针，在函数内部分配资源
-    if (data == nullptr) {
+    if (!fp) {
+        CANN_LLM_LOGE("cannot open %s", fileName.c_str());
+        return hiai::FAILURE;
+    }
+    const long fileSize = GetFileSize(fp.get());
+    if (fileSize <= 0 || offset > static_cast<uint64_t>(fileSize) || size > static_cast<uint64_t>(fileSize) - offset) {
+        CANN_LLM_LOGE("file size does not cover requested range");
+        return hiai::FAILURE;
+    }
+    if (fseek(fp.get(), static_cast<long>(offset), SEEK_SET) != 0) {
+        CANN_LLM_LOGE("cannot seek to requested offset");
+        return hiai::FAILURE;
+    }
+    const bool allocate = data == nullptr;
+    if (allocate) {
         data = new (std::nothrow) uint8_t[size];
-        HIAI_EXPECT_NOT_NULL(data);
-        uint64_t readSize = fread(data, sizeof(uint8_t), size, fp.get());
-        if (readSize != size) {
-            delete[] data;
-            data = nullptr;
+        if (!data) {
             return hiai::FAILURE;
         }
-    } else {
-        // 若传入的不是空指针，外部需要保证指针分配的长度不会出现内存越界
-        uint64_t readSize = fread(data, sizeof(uint8_t), size, fp.get());
-        HIAI_EXPECT_TRUE(readSize == size);
     }
-    return hiai::SUCCESS;
+    if (fread(data, sizeof(uint8_t), size, fp.get()) == size) {
+        return hiai::SUCCESS;
+    }
+    if (allocate) {
+        delete[] data;
+        data = nullptr;
+    }
+    CANN_LLM_LOGE("file read returned fewer bytes than requested");
+    return hiai::FAILURE;
 }
 } // namespace hiai

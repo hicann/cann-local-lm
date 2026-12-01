@@ -20,7 +20,10 @@ ExecutorContainer* ExecutorContainer::GetInstance()
         std::lock_guard<std::mutex> lock(intanceMutex);
         if (ptrInstance == nullptr) {
             ptrInstance = make_shared_nothrow<ExecutorContainer>();
-            HIAI_EXPECT_NOT_NULL_R(ptrInstance, nullptr);
+            if ((ptrInstance) == nullptr) {
+                CANN_LLM_LOGE("ptrInstancenull, return FAIL.");
+                return nullptr;
+            }
         }
     }
 

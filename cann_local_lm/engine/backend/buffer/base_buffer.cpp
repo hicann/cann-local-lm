@@ -122,10 +122,16 @@ void BaseBuffer::Clear()
 // 原实现位于 support/buffer/local_buffer.cpp（LocalBuffer 纯适配器已并入 BaseBuffer）
 std::shared_ptr<IBuffer> CreateLocalBuffer(size_t size)
 {
-    HIAI_EXPECT_TRUE_R(size > 0, nullptr);
+    if (!(size > 0)) {
+        CANN_LLM_LOGE("%s is false, return %s.", "size > 0", "nullptr");
+        return nullptr;
+    }
 
     std::shared_ptr<BaseBuffer> buffer = make_shared_nothrow<BaseBuffer>();
-    HIAI_EXPECT_NOT_NULL_R(buffer, nullptr);
+    if ((buffer) == nullptr) {
+        CANN_LLM_LOGE("buffernull, return FAIL.");
+        return nullptr;
+    }
 
     if (!buffer->Init(size)) {
         return nullptr;
@@ -135,10 +141,16 @@ std::shared_ptr<IBuffer> CreateLocalBuffer(size_t size)
 
 std::shared_ptr<IBuffer> CreateLocalBuffer(void* data, size_t size, bool shouldOwn)
 {
-    HIAI_EXPECT_TRUE_R(data != nullptr && size > 0, nullptr);
+    if (!(data != nullptr && size > 0)) {
+        CANN_LLM_LOGE("%s is false, return %s.", "data != nullptr && size > 0", "nullptr");
+        return nullptr;
+    }
 
     std::shared_ptr<BaseBuffer> buffer = make_shared_nothrow<BaseBuffer>();
-    HIAI_EXPECT_NOT_NULL_R(buffer, nullptr);
+    if ((buffer) == nullptr) {
+        CANN_LLM_LOGE("buffernull, return FAIL.");
+        return nullptr;
+    }
 
     buffer->SetData(static_cast<uint8_t*>(data), size, shouldOwn);
     return buffer;

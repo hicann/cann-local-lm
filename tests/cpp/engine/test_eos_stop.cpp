@@ -32,11 +32,8 @@
 // 采样确定性：默认 SamplingParams{}（temperature=1.0/top_k=0/top_p=1.0）→
 // do_sample=false → 贪心 argmax 首下标——mock 行全等时选 0（<pad>）、
 // eos 位独大时选 1（<eos>），零随机。
-// npos 观测：float mask 路径（attention_mask 在场）AssemblePrefill 只写
-// [0, chunk_len) 个值、工位容量 seq_len=8 尾部为残值——HostTensorBuffer 零
-// 初始化 + 本 UT prefill chunk 恒 ≤ 2 长、写位恒在工位前部（无绕回）⇒ 残值
-// 恒零，mock 记录工位全量值 = 真实写位 + 零填充（decode 工位容量 1 恰满，
-// 即纯真实写位）。worker 单线程调 Run，测试线程仅在 handle.Wait 同步点
+// npos 观测：prefill 全量填写，padding 续写到有效行不可见的后续槽。
+// decode 工位只有实际写位。worker 单线程调 Run，测试线程在 handle.Wait 同步点
 // （SetTerminal 锁序）后读，无竞态。
 #include "api/cpp/engine_executor.h"
 #include "model_manager/model_manager.h"
@@ -137,10 +134,8 @@ private:
 // 采样控制（TC_EOS3 关闭）：true → logits[1]（eos 位）独大，贪心 argmax 命中
 // eos；false → 全等行 argmax 取首下标 0（<pad>）
 bool g_emit_eos = false;
-// 每次 Run 的 new_kv_cache_pos 工位全量值（D-4 台账观测通道）。float mask
-// 路径 AssemblePrefill 只写 [0, chunk_len)、工位容量 seq_len 尾部为残值——
-// HostTensorBuffer 零初始化 + 本 UT 写位恒在工位前部（chunk ≤ 2 长、无绕回）
-// ⇒ 残值恒零、全量值即"真实写位 + 零填充"（decode 工位容量 1 恰满无残值）
+// 每次 Run 的 new_kv_cache_pos 工位全量值（D-4 台账观测通道）。
+// prefill 真实写位之后是 padding 写位；decode 只记录一个真实写位。
 std::vector<std::vector<int32_t>> g_npos_log;
 
 // Mock IModelManager：Run 写 logits 行 + 记录 npos；返回值经类级静态
@@ -305,9 +300,9 @@ TEST(EosStopTest, EosHitStopsAtFirstSampledToken_TC_EOS1)
     EXPECT_EQ(result.text, std::string(""));                  // D-2：text 不含 eos 字面量
     EXPECT_EQ(callbacks.load(), 0);                           // stop 分支无回调
     // 前向链：恰 1 次 prefill（首 token 即 eos 于 prefill 末块采样点终止，
-    // 终态请求不入 decode 池）；写位 {0,1} = 全量 prompt（工位容量 8，尾零残值）
+    // 终态请求不入 decode 池）；写位 {0,1} = 全量 prompt（之后是 padding 写位）
     ASSERT_EQ(eos_stop_mock::g_npos_log.size(), 1u);
-    EXPECT_EQ(eos_stop_mock::g_npos_log[0], (std::vector<int32_t>{0, 1, 0, 0, 0, 0, 0, 0}));
+    EXPECT_EQ(eos_stop_mock::g_npos_log[0], (std::vector<int32_t>{0, 1, 2, 3, 4, 5, 6, 7}));
 }
 
 // ── UT-TC-EOS-002：D-4 台账排除 eos（写位判别锚点）──────────────────────────
@@ -353,9 +348,9 @@ TEST(EosStopTest, PromptCacheLedgerExcludesEos_TC_EOS2)
     EXPECT_EQ(r2.token_ids, std::vector<TokenId>({0, 0, 0})); // 全等行 argmax → <pad>
     EXPECT_EQ(r2.text, std::string("<pad><pad><pad>"));
     EXPECT_EQ(callbacks.load(), 3); // 包括达到 max_tokens 的最后一个 token
-    // 写位判别（D-4 锚点）：prefill {1,2}（尾零残值）+ decode {3},{4}
+    // 写位判别（D-4 锚点）：prefill {1,2}（之后是 padding 写位）+ decode {3},{4}
     ASSERT_EQ(eos_stop_mock::g_npos_log.size(), 3u);
-    EXPECT_EQ(eos_stop_mock::g_npos_log[0], (std::vector<int32_t>{1, 2, 0, 0, 0, 0, 0, 0}));
+    EXPECT_EQ(eos_stop_mock::g_npos_log[0], (std::vector<int32_t>{1, 2, 3, 4, 5, 6, 7, 8}));
     EXPECT_EQ(eos_stop_mock::g_npos_log[1], (std::vector<int32_t>{3}));
     EXPECT_EQ(eos_stop_mock::g_npos_log[2], (std::vector<int32_t>{4}));
 }
@@ -391,10 +386,10 @@ TEST(EosStopTest, EosUnconfiguredNoBehaviorChange_TC_EOS3)
     EXPECT_EQ(result.token_ids, std::vector<TokenId>({1, 1, 1}));
     EXPECT_EQ(result.text, std::string("<eos><eos><eos>")); // text 门控不活跃
     EXPECT_EQ(callbacks.load(), 3);                         // 末 token 也回调
-    // 前向链不变：prefill {0}（单 token prompt，位 0 写值 + 尾零残值）+
+    // 前向链不变：prefill {0}（单 token prompt，之后是 padding 写位）+
     // decode {1},{2}（池逐位推进 0→1→2，逐 token 照常入账）
     ASSERT_EQ(eos_stop_mock::g_npos_log.size(), 3u);
-    EXPECT_EQ(eos_stop_mock::g_npos_log[0], (std::vector<int32_t>{0, 0, 0, 0, 0, 0, 0, 0}));
+    EXPECT_EQ(eos_stop_mock::g_npos_log[0], (std::vector<int32_t>{0, 1, 2, 3, 4, 5, 6, 7}));
     EXPECT_EQ(eos_stop_mock::g_npos_log[1], (std::vector<int32_t>{1}));
     EXPECT_EQ(eos_stop_mock::g_npos_log[2], (std::vector<int32_t>{2}));
 }

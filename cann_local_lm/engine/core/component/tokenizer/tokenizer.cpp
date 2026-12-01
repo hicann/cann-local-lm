@@ -1,4 +1,5 @@
 #include "core/component/tokenizer/tokenizer.h"
+#include "core/component/tokenizer/tokenizer_detail.h"
 
 #include "infra/log.h"
 
@@ -11,8 +12,9 @@ namespace cann_local_lm::engine {
 Status TokenizerBase::batch_encode(const std::vector<std::string>& texts, const EncodeOptions& opts,
                                    std::vector<std::vector<int>>* out)
 {
-    if (!out)
+    if (!out) {
         return Status::INVALID_ARGUMENT;
+    }
     out->clear();
     out->reserve(texts.size());
     Status first_err = Status::SUCCESS;
@@ -20,8 +22,9 @@ Status TokenizerBase::batch_encode(const std::vector<std::string>& texts, const 
         std::vector<int> ids;
         const Status e = encode(t, opts, &ids);
         if (!e.ok()) {
-            if (first_err.ok())
+            if (first_err.ok()) {
                 first_err = e;
+            }
             out->push_back({});
         } else {
             out->push_back(std::move(ids));
@@ -29,18 +32,23 @@ Status TokenizerBase::batch_encode(const std::vector<std::string>& texts, const 
     }
     // Longest 批量对齐：补 pad 至批内最长（pad id 经派生 special_token_id 取）。
     // 失败条目保持空向量、不参与 padding（外审 F-11：全 pad 行会掩盖"标记失败"）。
-    if (opts.padding == EncodeOptions::Padding::Longest && !texts.empty()) {
-        const std::optional<int> pad = special_token_id("pad");
-        size_t max_len = 0;
-        for (const auto& v : *out)
-            max_len = std::max(max_len, v.size());
-        if (max_len > 0) {
-            if (!pad.has_value())
-                return Status::INVALID_ARGUMENT; // pad 需求无 pad id
-            for (auto& v : *out) {
-                if (!v.empty() && v.size() < max_len)
-                    v.resize(max_len, *pad);
-            }
+    if (opts.padding != EncodeOptions::Padding::Longest || texts.empty()) {
+        return first_err;
+    }
+    const std::optional<int> pad = special_token_id("pad");
+    size_t max_len = 0;
+    for (const auto& ids : *out) {
+        max_len = std::max(max_len, ids.size());
+    }
+    if (max_len == 0) {
+        return first_err;
+    }
+    if (!pad) {
+        return Status::INVALID_ARGUMENT;
+    }
+    for (auto& ids : *out) {
+        if (!ids.empty() && ids.size() < max_len) {
+            ids.resize(max_len, *pad);
         }
     }
     return first_err;
@@ -73,8 +81,9 @@ void Registrar::register_(Algorithm algo, Ctor ctor)
 
 Status TokenizerFactory::create(Algorithm algo, const TokenizerConfig& cfg, std::unique_ptr<TokenizerBase>* out)
 {
-    if (!out)
+    if (!out) {
         return Status::INVALID_ARGUMENT;
+    }
     const auto& reg = Registry();
     if (reg.empty()) {
         // SIOF / 链接丢弃兜底：注册表空 → FATAL log + INVALID_ARGUMENT（不静默）
@@ -82,12 +91,14 @@ Status TokenizerFactory::create(Algorithm algo, const TokenizerConfig& cfg, std:
         return Status::INVALID_ARGUMENT;
     }
     const auto it = reg.find(algo);
-    if (it == reg.end())
+    if (it == reg.end()) {
         return Status::INVALID_ARGUMENT; // 未注册枚举
+    }
     Status st = Status::SUCCESS;
     std::unique_ptr<TokenizerBase> tok = it->second(cfg, &st);
-    if (!tok || !st.ok())
+    if (!tok || !st.ok()) {
         return st.ok() ? Status::FAILURE : st; // 加载失败：不发布实例
+    }
     *out = std::move(tok);
     return Status::SUCCESS;
 }
@@ -96,8 +107,9 @@ std::vector<Algorithm> TokenizerFactory::list_registered()
 {
     std::vector<Algorithm> algos;
     algos.reserve(Registry().size());
-    for (const auto& [algo, _] : Registry())
+    for (const auto& [algo, _] : Registry()) {
         algos.push_back(algo);
+    }
     return algos;
 }
 
@@ -107,27 +119,30 @@ std::vector<Algorithm> TokenizerFactory::list_registered()
 
 SPMTokenizer::SPMTokenizer(const TokenizerConfig& cfg, Status* status)
 {
-    (void)cfg;
-    if (status)
+    static_cast<void>(cfg);
+    if (status) {
         *status = Status::FAILURE; // 占位：.model 加载未实现
+    }
 }
 
 Status SPMTokenizer::encode(std::string_view text, const EncodeOptions& opts, std::vector<int>* out_ids)
 {
-    (void)text;
-    (void)opts;
-    if (!out_ids)
+    static_cast<void>(text);
+    static_cast<void>(opts);
+    if (!out_ids) {
         return Status::INVALID_ARGUMENT;
+    }
     out_ids->clear();
     return Status::FAILURE; // 占位：not-ready
 }
 
 Status SPMTokenizer::decode(const std::vector<int>& ids, const DecodeOptions& opts, std::string* out_text)
 {
-    (void)ids;
-    (void)opts;
-    if (!out_text)
+    static_cast<void>(ids);
+    static_cast<void>(opts);
+    if (!out_text) {
         return Status::INVALID_ARGUMENT;
+    }
     out_text->clear();
     return Status::FAILURE; // 占位：not-ready
 }
@@ -136,7 +151,7 @@ size_t SPMTokenizer::vocab_size() const { return 0; }
 
 std::optional<int> SPMTokenizer::special_token_id(std::string_view name) const
 {
-    (void)name;
+    static_cast<void>(name);
     return std::nullopt;
 }
 
@@ -144,5 +159,169 @@ std::optional<int> SPMTokenizer::special_token_id(std::string_view name) const
 REGISTER_TOKENIZER(Algorithm::BPE, BPETokenizer);
 REGISTER_TOKENIZER(Algorithm::Qwen, QwenTokenizer);
 REGISTER_TOKENIZER(Algorithm::SPM, SPMTokenizer);
+
+namespace tokenizer_detail {
+
+bool ValidUtf8(std::string_view s)
+{
+    const auto* p = reinterpret_cast<const unsigned char*>(s.data());
+    const auto* end = p + s.size();
+    while (p < end) {
+        const unsigned char c = *p;
+        if (c < 0x80) {
+            ++p;
+            continue;
+        }
+        int len = 0;
+        unsigned cp = 0;
+        if ((c & 0xE0) == 0xC0) {
+            len = 2;
+            cp = c & 0x1F;
+        } else if ((c & 0xF0) == 0xE0) {
+            len = 3;
+            cp = c & 0x0F;
+        } else if ((c & 0xF8) == 0xF0) {
+            len = 4;
+            cp = c & 0x07;
+        } else {
+            return false;
+        } // 0x80-0xBF 孤立续字节 / 0xF8+
+        if (p + len > end) {
+            return false;
+        }
+        for (int i = 1; i < len; ++i) {
+            const unsigned char cc = p[i];
+            if ((cc & 0xC0) != 0x80) {
+                return false; // 非续字节
+            }
+            cp = (cp << 6) | (cc & 0x3F);
+        }
+        constexpr unsigned MIN_CODE_POINT[] = {0, 0, 0x80, 0x800, 0x10000};
+        if (cp < MIN_CODE_POINT[len]) {
+            return false; // 过长
+        }
+        if (cp >= 0xD800 && cp <= 0xDFFF) {
+            return false; // 代理对
+        }
+        if (cp > 0x10FFFF) {
+            return false;
+        }
+        p += len;
+    }
+    return true;
+}
+
+bool Utf8ToWide(std::string_view s, std::wstring* out)
+{
+    out->clear();
+    out->reserve(s.size());
+    const auto* p = reinterpret_cast<const unsigned char*>(s.data());
+    const auto* end = p + s.size();
+    while (p < end) {
+        const unsigned char c = *p;
+        if (c < 0x80) {
+            out->push_back(static_cast<wchar_t>(c));
+            ++p;
+            continue;
+        }
+        int len = 0;
+        unsigned cp = 0;
+        if ((c & 0xE0) == 0xC0) {
+            len = 2;
+            cp = c & 0x1F;
+        } else if ((c & 0xF0) == 0xE0) {
+            len = 3;
+            cp = c & 0x0F;
+        } else if ((c & 0xF8) == 0xF0) {
+            len = 4;
+            cp = c & 0x07;
+        } else {
+            return false;
+        }
+        if (p + len > end) {
+            return false;
+        }
+        for (int i = 1; i < len; ++i) {
+            cp = (cp << 6) | (p[i] & 0x3F);
+        }
+        out->push_back(static_cast<wchar_t>(cp));
+        p += len;
+    }
+    return true;
+}
+
+void WideToUtf8(const std::wstring& ws, std::string* out)
+{
+    out->clear();
+    out->reserve(ws.size());
+    for (const wchar_t wc : ws) {
+        const unsigned cp = static_cast<unsigned>(wc);
+        if (cp < 0x80) {
+            out->push_back(static_cast<char>(cp));
+        } else if (cp < 0x800) {
+            out->push_back(static_cast<char>(0xC0 | (cp >> 6)));
+            out->push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else if (cp < 0x10000) {
+            out->push_back(static_cast<char>(0xE0 | (cp >> 12)));
+            out->push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out->push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else {
+            out->push_back(static_cast<char>(0xF0 | (cp >> 18)));
+            out->push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+            out->push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out->push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        }
+    }
+}
+
+void ExtractAddedTokens(std::string_view text, const std::vector<std::pair<std::string, int>>& added, // (literal, id)
+                        std::vector<AddedSegment>* out)
+{
+    out->clear();
+    // 长度降序索引（added 数量级 ~26，线性扫描足够）
+    std::vector<size_t> order(added.size());
+    for (size_t i = 0; i < added.size(); ++i) {
+        order[i] = i;
+    }
+    std::sort(order.begin(), order.end(),
+              [&added](size_t a, size_t b) { return added[a].first.size() > added[b].first.size(); });
+
+    std::string_view pending; // 当前未 flush 的原文片段
+    size_t pos = 0;
+    const size_t n = text.size();
+    auto flush = [&pending, out]() {
+        if (!pending.empty()) {
+            out->push_back({false, 0, pending});
+            pending = std::string_view();
+        }
+    };
+    while (pos < n) {
+        bool matched = false;
+        for (size_t oi = 0; oi < order.size(); ++oi) {
+            const auto& [lit, id] = added[order[oi]];
+            if (lit.empty() || pos + lit.size() > n) {
+                continue;
+            }
+            if (text.compare(pos, lit.size(), lit) == 0) {
+                flush();
+                out->push_back({true, id, std::string_view()});
+                pos += lit.size();
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) {
+            if (pending.empty()) {
+                pending = text.substr(pos, 1);
+            } else {
+                pending = text.substr(static_cast<size_t>(pending.data() - text.data()), pending.size() + 1);
+            }
+            ++pos;
+        }
+    }
+    flush();
+}
+
+} // namespace tokenizer_detail
 
 } // namespace cann_local_lm::engine

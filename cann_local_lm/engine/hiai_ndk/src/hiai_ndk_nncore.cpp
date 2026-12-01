@@ -38,7 +38,10 @@ Status HIAI_NDK_NNCompilation_SetPerformanceMode(OH_NNCompilation* nnCompilation
 {
     auto setPerformanceModeFunc = reinterpret_cast<decltype(OH_NNCompilation_SetPerformanceMode)*>(
         NDKProxy::GetSymbol("OH_NNCompilation_SetPerformanceMode"));
-    HIAI_EXPECT_NOT_NULL(setPerformanceModeFunc);
+    if ((setPerformanceModeFunc) == nullptr) {
+        CANN_LLM_LOGE("setPerformanceModeFuncnull, return FAIL.");
+        return hiai::FAILURE;
+    }
 
     OH_NN_ReturnCode retCode = setPerformanceModeFunc(nnCompilation, performanceMode);
     return retCode == OH_NN_SUCCESS ? SUCCESS : FAILURE;
@@ -55,7 +58,10 @@ Status HIAI_NDK_NNCompilation_SetCache(OH_NNCompilation* nnCompilation, const ch
 {
     auto setCacheFunc = reinterpret_cast<decltype(OH_NNCompilation_SetCache)*>(
         NDKProxy::GetSymbol("OH_NNCompilation_SetCache"));
-    HIAI_EXPECT_NOT_NULL(setCacheFunc);
+    if ((setCacheFunc) == nullptr) {
+        CANN_LLM_LOGE("setCacheFuncnull, return FAIL.");
+        return hiai::FAILURE;
+    }
 
     OH_NN_ReturnCode retCode = setCacheFunc(nnCompilation, cachePath, version);
     return retCode == OH_NN_SUCCESS ? SUCCESS : FAILURE;
@@ -72,7 +78,10 @@ Status HIAI_NDK_NNExecutor_RunSync(OH_NNExecutor* executor, std::vector<NN_Tenso
                                    std::vector<NN_Tensor*> outputs)
 {
     auto runSyncFunc = reinterpret_cast<decltype(OH_NNExecutor_RunSync)*>(NDKProxy::GetSymbol("OH_NNExecutor_RunSync"));
-    HIAI_EXPECT_NOT_NULL(runSyncFunc);
+    if ((runSyncFunc) == nullptr) {
+        CANN_LLM_LOGE("runSyncFuncnull, return FAIL.");
+        return hiai::FAILURE;
+    }
 
     OH_NN_ReturnCode retCode = runSyncFunc(executor, inputs.data(), inputs.size(), outputs.data(), outputs.size());
     return ConvertOHStatusToHIAI(retCode);
@@ -81,11 +90,17 @@ Status HIAI_NDK_NNExecutor_RunSync(OH_NNExecutor* executor, std::vector<NN_Tenso
 Status HIAI_NDK_NNCompilation_SetDevice(OH_NNCompilation* nnCompilation)
 {
     size_t deviceID = HIAI_NDK_GetDeviceID();
-    HIAI_EXPECT_TRUE(deviceID != 0);
+    if (!(deviceID != 0)) {
+        CANN_LLM_LOGE("%s is false, return FAIL.", "deviceID != 0");
+        return hiai::FAILURE;
+    }
 
     auto setDeviceFunc = reinterpret_cast<decltype(OH_NNCompilation_SetDevice)*>(
         NDKProxy::GetSymbol("OH_NNCompilation_SetDevice"));
-    HIAI_EXPECT_NOT_NULL(setDeviceFunc);
+    if ((setDeviceFunc) == nullptr) {
+        CANN_LLM_LOGE("setDeviceFuncnull, return FAIL.");
+        return hiai::FAILURE;
+    }
 
     OH_NN_ReturnCode ret = setDeviceFunc(nnCompilation, deviceID);
     return ret == OH_NN_SUCCESS ? SUCCESS : FAILURE;
@@ -152,10 +167,15 @@ OH_NNCompilation* HIAI_NDK_NNCompilation_ConstructWithOfflineModelBuffer(const v
 
 Status HIAI_NDK_NNCompilation_Build(OH_NNCompilation* compilation)
 {
-    HIAI_EXPECT_EXEC(HIAI_NDK_NNCompilation_SetDevice(compilation));
+    if (const hiai::Status callStatus = HIAI_NDK_NNCompilation_SetDevice(compilation); callStatus != hiai::SUCCESS) {
+        return callStatus;
+    }
 
     auto buildFunc = reinterpret_cast<decltype(OH_NNCompilation_Build)*>(NDKProxy::GetSymbol("OH_NNCompilation_Build"));
-    HIAI_EXPECT_NOT_NULL(buildFunc);
+    if ((buildFunc) == nullptr) {
+        CANN_LLM_LOGE("buildFuncnull, return FAIL.");
+        return hiai::FAILURE;
+    }
 
     OH_NN_ReturnCode ret = buildFunc(compilation);
     return ret == OH_NN_SUCCESS ? SUCCESS : FAILURE;
@@ -165,7 +185,10 @@ Status HIAI_NDK_NNTensorDesc_GetShape(const NN_TensorDesc* tensorDesc, int32_t**
 {
     auto getShapeFunc = reinterpret_cast<decltype(OH_NNTensorDesc_GetShape)*>(
         NDKProxy::GetSymbol("OH_NNTensorDesc_GetShape"));
-    HIAI_EXPECT_NOT_NULL(getShapeFunc);
+    if ((getShapeFunc) == nullptr) {
+        CANN_LLM_LOGE("getShapeFuncnull, return FAIL.");
+        return hiai::FAILURE;
+    }
     OH_NN_ReturnCode ret = getShapeFunc(tensorDesc, shape, shapeLength);
 
     return ret == OH_NN_SUCCESS ? SUCCESS : FAILURE;
@@ -175,7 +198,10 @@ Status HIAI_NDK_NNTensorDesc_GetDataType(const NN_TensorDesc* tensorDesc, OH_NN_
 {
     auto getDataTypeFunc = reinterpret_cast<decltype(OH_NNTensorDesc_GetDataType)*>(
         NDKProxy::GetSymbol("OH_NNTensorDesc_GetDataType"));
-    HIAI_EXPECT_NOT_NULL(getDataTypeFunc);
+    if ((getDataTypeFunc) == nullptr) {
+        CANN_LLM_LOGE("getDataTypeFuncnull, return FAIL.");
+        return hiai::FAILURE;
+    }
     OH_NN_ReturnCode ret = getDataTypeFunc(tensorDesc, dataType);
 
     return ret == OH_NN_SUCCESS ? SUCCESS : FAILURE;
@@ -185,7 +211,10 @@ Status HIAI_NDK_NNTensorDesc_GetFormat(const NN_TensorDesc* tensorDesc, OH_NN_Fo
 {
     auto getFormatFunc = reinterpret_cast<decltype(OH_NNTensorDesc_GetFormat)*>(
         NDKProxy::GetSymbol("OH_NNTensorDesc_GetFormat"));
-    HIAI_EXPECT_NOT_NULL(getFormatFunc);
+    if ((getFormatFunc) == nullptr) {
+        CANN_LLM_LOGE("getFormatFuncnull, return FAIL.");
+        return hiai::FAILURE;
+    }
     OH_NN_ReturnCode ret = getFormatFunc(tensorDesc, format);
 
     return ret == OH_NN_SUCCESS ? SUCCESS : FAILURE;
@@ -195,7 +224,10 @@ Status HIAI_NDK_NNTensorDesc_GetName(const NN_TensorDesc* tensorDesc, const char
 {
     auto getNameFunc = reinterpret_cast<decltype(OH_NNTensorDesc_GetName)*>(
         NDKProxy::GetSymbol("OH_NNTensorDesc_GetName"));
-    HIAI_EXPECT_NOT_NULL(getNameFunc);
+    if ((getNameFunc) == nullptr) {
+        CANN_LLM_LOGE("getNameFuncnull, return FAIL.");
+        return hiai::FAILURE;
+    }
 
     OH_NN_ReturnCode ret = getNameFunc(tensorDesc, name);
     return ret == OH_NN_SUCCESS ? SUCCESS : FAILURE;
@@ -205,7 +237,10 @@ Status HIAI_NDK_NNExecutor_GetInputCount(const OH_NNExecutor* executor, size_t* 
 {
     auto getInputCountFunc = reinterpret_cast<decltype(OH_NNExecutor_GetInputCount)*>(
         NDKProxy::GetSymbol("OH_NNExecutor_GetInputCount"));
-    HIAI_EXPECT_NOT_NULL(getInputCountFunc);
+    if ((getInputCountFunc) == nullptr) {
+        CANN_LLM_LOGE("getInputCountFuncnull, return FAIL.");
+        return hiai::FAILURE;
+    }
     OH_NN_ReturnCode ret = getInputCountFunc(executor, inputCount);
 
     return ret == OH_NN_SUCCESS ? SUCCESS : FAILURE;
@@ -215,7 +250,10 @@ Status HIAI_NDK_NNExecutor_GetOutputCount(const OH_NNExecutor* executor, size_t*
 {
     auto getOutputCountFunc = reinterpret_cast<decltype(OH_NNExecutor_GetOutputCount)*>(
         NDKProxy::GetSymbol("OH_NNExecutor_GetOutputCount"));
-    HIAI_EXPECT_NOT_NULL(getOutputCountFunc);
+    if ((getOutputCountFunc) == nullptr) {
+        CANN_LLM_LOGE("getOutputCountFuncnull, return FAIL.");
+        return hiai::FAILURE;
+    }
     OH_NN_ReturnCode ret = getOutputCountFunc(executor, outputCount);
 
     return ret == OH_NN_SUCCESS ? SUCCESS : FAILURE;
@@ -263,7 +301,10 @@ NN_TensorDesc* HIAI_NDK_NNTensorDesc_Create()
 {
     auto createTensorDescFunc = reinterpret_cast<decltype(OH_NNTensorDesc_Create)*>(
         NDKProxy::GetSymbol("OH_NNTensorDesc_Create"));
-    HIAI_EXPECT_NOT_NULL_R(createTensorDescFunc, nullptr);
+    if ((createTensorDescFunc) == nullptr) {
+        CANN_LLM_LOGE("createTensorDescFuncnull, return FAIL.");
+        return nullptr;
+    }
     NN_TensorDesc* tensorDesc = createTensorDescFunc();
     return tensorDesc;
 }
@@ -272,7 +313,10 @@ Status HIAI_NDK_NNTensorDesc_SetShape(NN_TensorDesc* tensorDesc, const int32_t* 
 {
     auto setShapeFunc = reinterpret_cast<decltype(OH_NNTensorDesc_SetShape)*>(
         NDKProxy::GetSymbol("OH_NNTensorDesc_SetShape"));
-    HIAI_EXPECT_NOT_NULL(setShapeFunc);
+    if ((setShapeFunc) == nullptr) {
+        CANN_LLM_LOGE("setShapeFuncnull, return FAIL.");
+        return hiai::FAILURE;
+    }
     OH_NN_ReturnCode retCode = setShapeFunc(tensorDesc, shape, shapeLength);
     return retCode == OH_NN_SUCCESS ? SUCCESS : FAILURE;
 }
@@ -281,7 +325,10 @@ Status HIAI_NDK_NNTensorDesc_SetDataType(NN_TensorDesc* tensorDesc, OH_NN_DataTy
 {
     auto setDataTypeFunc = reinterpret_cast<decltype(OH_NNTensorDesc_SetDataType)*>(
         NDKProxy::GetSymbol("OH_NNTensorDesc_SetDataType"));
-    HIAI_EXPECT_NOT_NULL(setDataTypeFunc);
+    if ((setDataTypeFunc) == nullptr) {
+        CANN_LLM_LOGE("setDataTypeFuncnull, return FAIL.");
+        return hiai::FAILURE;
+    }
     OH_NN_ReturnCode retCode = setDataTypeFunc(tensorDesc, dataType);
     return retCode == OH_NN_SUCCESS ? SUCCESS : FAILURE;
 }
@@ -290,7 +337,10 @@ Status HIAI_NDK_NNTensorDesc_SetFormat(NN_TensorDesc* tensorDesc, OH_NN_Format f
 {
     auto setFormatFunc = reinterpret_cast<decltype(OH_NNTensorDesc_SetFormat)*>(
         NDKProxy::GetSymbol("OH_NNTensorDesc_SetFormat"));
-    HIAI_EXPECT_NOT_NULL(setFormatFunc);
+    if ((setFormatFunc) == nullptr) {
+        CANN_LLM_LOGE("setFormatFuncnull, return FAIL.");
+        return hiai::FAILURE;
+    }
     OH_NN_ReturnCode retCode = setFormatFunc(tensorDesc, format);
     return retCode == OH_NN_SUCCESS ? SUCCESS : FAILURE;
 }
@@ -298,7 +348,10 @@ Status HIAI_NDK_NNTensorDesc_SetFormat(NN_TensorDesc* tensorDesc, OH_NN_Format f
 NN_Tensor* HIAI_NDK_NNTensor_Create(NN_TensorDesc* tensorDesc)
 {
     size_t deviceID = HIAI_NDK_GetDeviceID();
-    HIAI_EXPECT_TRUE_R(deviceID != 0, nullptr);
+    if (!(deviceID != 0)) {
+        CANN_LLM_LOGE("%s is false, return %s.", "deviceID != 0", "nullptr");
+        return nullptr;
+    }
 
     auto createNNTensorFunc = reinterpret_cast<decltype(OH_NNTensor_Create)*>(
         NDKProxy::GetSymbol("OH_NNTensor_Create"));
@@ -308,7 +361,10 @@ NN_Tensor* HIAI_NDK_NNTensor_Create(NN_TensorDesc* tensorDesc)
 NN_Tensor* HIAI_NDK_NNTensor_CreateWithFd(NN_TensorDesc* tensorDesc, int fd, size_t size, size_t offset)
 {
     size_t deviceID = HIAI_NDK_GetDeviceID();
-    HIAI_EXPECT_TRUE_R(deviceID != 0, nullptr);
+    if (!(deviceID != 0)) {
+        CANN_LLM_LOGE("%s is false, return %s.", "deviceID != 0", "nullptr");
+        return nullptr;
+    }
 
     auto createNNTensorWithFdFunc = reinterpret_cast<decltype(OH_NNTensor_CreateWithFd)*>(
         NDKProxy::GetSymbol("OH_NNTensor_CreateWithFd"));
@@ -337,7 +393,10 @@ void* HIAI_NDK_NNTensor_GetDataBuffer(NN_Tensor* nnTensor)
 Status HIAI_NDK_NNTensor_GetSize(NN_Tensor* nnTensor, size_t* size)
 {
     auto getSizeFunc = reinterpret_cast<decltype(OH_NNTensor_GetSize)*>(NDKProxy::GetSymbol("OH_NNTensor_GetSize"));
-    HIAI_EXPECT_NOT_NULL(getSizeFunc);
+    if ((getSizeFunc) == nullptr) {
+        CANN_LLM_LOGE("getSizeFuncnull, return FAIL.");
+        return hiai::FAILURE;
+    }
 
     OH_NN_ReturnCode retCode = getSizeFunc(nnTensor, size);
     return retCode == OH_NN_SUCCESS ? SUCCESS : FAILURE;

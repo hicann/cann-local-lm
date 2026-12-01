@@ -17,11 +17,13 @@ Preprocessor::Preprocessor(TokenizerBase* tokenizer, TextEmbedding* text_embeddi
 Status Preprocessor::PreparePrefill(const Prompt& prompt, std::vector<std::vector<TokenId>>* out_chunks,
                                     std::size_t reusable, std::vector<TokenId>* out_ids)
 {
-    if (!out_chunks)
+    if (!out_chunks) {
         return Status::INVALID_ARGUMENT;
+    }
     out_chunks->clear();
-    if (out_ids)
+    if (out_ids) {
         out_ids->clear();
+    }
 
     if (!tokenizer_) {
         CANN_LLM_LOGW("preprocess.prefill: tokenizer unavailable");
@@ -53,8 +55,9 @@ Status Preprocessor::PreparePrefill(const Prompt& prompt, std::vector<std::vecto
     // 值域 [0, vocab)，非负恒成立，窄转无损）
     std::vector<TokenId> token_ids;
     token_ids.reserve(ids.size());
-    for (int id : ids)
+    for (int id : ids) {
         token_ids.push_back(static_cast<TokenId>(id));
+    }
 
     if (out_ids) {
         *out_ids = token_ids;
@@ -72,8 +75,9 @@ Status Preprocessor::PreparePrefill(const Prompt& prompt, std::vector<std::vecto
 Status Preprocessor::SliceChunks(const std::vector<TokenId>& ids, std::size_t reusable,
                                  std::vector<std::vector<TokenId>>* out_chunks)
 {
-    if (!out_chunks)
+    if (!out_chunks) {
         return Status::INVALID_ARGUMENT;
+    }
     out_chunks->clear();
 
     // 防御：reusable > 输入长 = 调用时序 bug（Match 出参恒 ≤ 台账长 ≤ 输入长）
@@ -93,8 +97,9 @@ Status Preprocessor::SliceChunks(const std::vector<TokenId>& ids, std::size_t re
     }
 
     int chunk_size = default_chunk_size_;
-    if (chunk_size <= 0)
+    if (chunk_size <= 0) {
         chunk_size = static_cast<int>(ids.size());
+    }
 
     for (size_t offset = reusable; offset < ids.size(); offset += static_cast<size_t>(chunk_size)) {
         size_t end = std::min(offset + static_cast<size_t>(chunk_size), ids.size());
@@ -107,8 +112,9 @@ Status Preprocessor::SliceChunks(const std::vector<TokenId>& ids, std::size_t re
 
 Status Preprocessor::PrepareDecodeStep(TokenId id, std::vector<TokenId>* out_input)
 {
-    if (!out_input)
+    if (!out_input) {
         return Status::INVALID_ARGUMENT;
+    }
     *out_input = {id};
     return Status::SUCCESS;
 }

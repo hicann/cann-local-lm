@@ -19,46 +19,53 @@ public:
 
     Status CreateContext(Context* out)
     {
-        if (!pipeline_)
+        if (!pipeline_) {
             return Status::FAILURE;
+        }
         return pipeline_->CreateContext(out);
     }
     Status DestroyContext(ContextId cid)
     {
-        if (!pipeline_)
+        if (!pipeline_) {
             return Status::SUCCESS;
+        }
         return pipeline_->DestroyContext(cid);
     }
     Status SetContext(ContextId cid)
     {
-        if (!pipeline_)
+        if (!pipeline_) {
             return Status::SUCCESS;
+        }
         return pipeline_->SetContext(cid);
     }
     Status ConfigureContext(ContextId cid, const ContextOptions& opts)
     {
-        if (!pipeline_)
+        if (!pipeline_) {
             return Status::FAILURE;
+        }
         return pipeline_->ConfigureContext(cid, opts);
     }
     Status CancelContext(ContextId cid)
     {
-        if (!pipeline_)
+        if (!pipeline_) {
             return Status::FAILURE;
+        }
         return pipeline_->CancelContext(cid);
     }
 
     Status Generate(const Prompt& p, const SamplingParams& s, const RequestOptions& ro, Result* out)
     {
-        if (!pipeline_)
+        if (!pipeline_) {
             return Status::FAILURE;
+        }
         return pipeline_->Generate(p, s, ro, out);
     }
     Status GenerateAsync(const Prompt& p, const SamplingParams& s, const RequestOptions& ro, RequestHandle* out,
                          StreamCallback cb)
     {
-        if (!pipeline_)
+        if (!pipeline_) {
             return Status::FAILURE;
+        }
         return pipeline_->GenerateAsync(p, s, ro, out, cb);
     }
 

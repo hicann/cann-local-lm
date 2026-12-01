@@ -7,6 +7,7 @@
 // Unload: model_manager->DeInit()
 // Status: engine Status 不改——边界 map_backend_status() 映射。
 #include "core/component/model_executor/model_executor.h"
+#include "securec.h"
 #include "core/component/text_embedding/text_embedding.h" // 问题 1 方案 b：embed 工位名/别名解析（kEmbedSlotName 等）
 #include "core/tensor_manager.h"
 #include "infra/log.h"
@@ -27,13 +28,13 @@ namespace {
 void ReleaseLocked(std::shared_ptr<IModelManager>& model_manager)
 {
     if (model_manager) {
-        (void)model_manager->DeinitWeights();
+        static_cast<void>(model_manager->DeinitWeights());
         model_manager->DeInit();
     }
     model_manager.reset();
 }
 
-// 原地更新族工位命名常量与解析（kPastKeyPrefix/ParseKvInputLayer/
+// 原地更新族工位命名常量与解析（PAST_KEY_PREFIX/ParseKvInputLayer/
 // IsInPlaceUpdateSlotName 等）已升入 model_executor.h（问题 3 方案 b），
 // 供 CorrectTensorDescs 修正/保护与 UT 直接共用。
 
@@ -82,23 +83,26 @@ const char* FormatName(Format f)
 }
 
 /// 打印 NDTensorDesc 列表（每个 desc 一行，格式统一）
+std::string ShapeString(const std::vector<int32_t>& dims)
+{
+    std::string s = "[";
+    for (std::size_t d = 0; d < dims.size(); ++d) {
+        if (d) {
+            s += ",";
+        }
+        s += std::to_string(dims[d]);
+    }
+    s += "]";
+    return s;
+}
+
 void LogTensorDescs(const char* label, const std::vector<hiai::NDTensorDesc>& descs)
 {
-    auto dimsStr = [](const std::vector<int32_t>& dims) -> std::string {
-        std::string s = "[";
-        for (std::size_t d = 0; d < dims.size(); ++d) {
-            if (d)
-                s += ",";
-            s += std::to_string(dims[d]);
-        }
-        s += "]";
-        return s;
-    };
     CANN_LLM_LOGI("loader.load.%s_descs: count=%zu", label, descs.size());
     for (std::size_t i = 0; i < descs.size(); ++i) {
         const auto& d = descs[i];
         CANN_LLM_LOGD("    [%zu] name=%-24s shape=%-20s dtype=%-8s format=%s", i, d.tensorName.c_str(),
-                      dimsStr(d.dims).c_str(), DataTypeName(d.dataType), FormatName(d.format));
+                      ShapeString(d.dims).c_str(), DataTypeName(d.dataType), FormatName(d.format));
     }
 }
 // ── TensorDesc 维度修正参数（仅 ModelExecutor 内部使用）──
@@ -140,104 +144,55 @@ ShapeCorrectionParams DeriveCorrectionParams(const ModelConfig& config, int seq_
 /// 输出侧 logits 通过 shape 特征识别（4D 且 dims[3] == vocab_align_size），
 /// 修正后恢复为 3D [batch, 1, vocab_align_size]——GatherV2(output_pos) 单位置
 /// 输出，第二维恒 1，不随 seq_len 扩张（decode 同形）。
-void CorrectTensorDescs(std::vector<hiai::NDTensorDesc>& in_descs, std::vector<hiai::NDTensorDesc>& out_descs,
-                        const ShapeCorrectionParams& correction)
+bool CorrectMaskShape(TensorDesc& d, const ShapeCorrectionParams& params)
 {
-    auto dimsStr = [](const std::vector<int32_t>& dims) -> std::string {
-        std::string s = "[";
-        for (std::size_t d = 0; d < dims.size(); ++d) {
-            if (d)
-                s += ",";
-            s += std::to_string(dims[d]);
-        }
-        s += "]";
-        return s;
-    };
-
-    // ── 输入侧修正 ──
-    for (auto& d : in_descs) {
-        // 原地更新族工位跳过（KV 旧约定族 + HF 命名族 + Qwen3.5 线性状态族；
-        // support_qwen3.5.md §4.5-6：池绑定逻辑处理，dims 以 om 图为权威——
-        // 即便不显式跳过也无模式可命中，此处显式化防未来模式误伤）
-        if (IsInPlaceUpdateSlotName(d.tensorName)) {
-            continue;
-        }
-
-        std::vector<int32_t> old_dims = d.dims;
-        if (IsEmbedSlotName(d.tensorName) && correction.hidden_size > 0) {
-            // 问题 1 方案 b：omc 导出名 embeddings 与规范名 input_embed 同口径修正
-            d.dims = {correction.batch_size, correction.seq_len, correction.hidden_size};
-        } else if (d.tensorName == "input_ids") {
-            d.dims = {correction.batch_size, correction.seq_len};
-        } else if (d.tensorName == "attention_mask" && correction.kv_cache_max_len > 0) {
-            d.dims = {correction.batch_size, 1, correction.seq_len, correction.kv_cache_max_len};
-        } else if (d.tensorName == "mask_full" && correction.kv_cache_max_len > 0) {
-            // Gemma4 全因果层 mask（docs/mask_fill.md D8）：BOOL 值域 0=attend/
-            // 1=屏蔽；列轴 = kv_max 锚定环物理槽（MapSlot 语义），恒全 kv_max 宽。
-            d.dims = {correction.batch_size, 1, correction.seq_len, correction.kv_cache_max_len};
-        } else if (d.tensorName == "mask_sliding" && correction.kv_cache_max_len > 0) {
-            // Gemma4 滑窗层 mask（sliding_kv_seq_dim_rebind D5，mask-KV 对偶）：
-            // 列数必须恰等于滑窗层 KV 槽空间宽度。新契（sw_head_dim>0）：
-            // 列宽 = C = W+P（纯模小环，列物理槽 = 逻辑位 j%C，对应
-            // InputAssembler::WriteBoolMask kSliding 环）；旧契：列宽 =
-            // kv_max（滑窗层与 full 层同槽域，kAnchored MapSlot 环，
-            // pre-b688221 语义）。
-            const std::size_t width = (correction.sliding_window_head_dim > 0) ?
-                                          SlidingLayerWidth(correction.sliding_window, correction.prefill_max) :
-                                          static_cast<std::size_t>(correction.kv_cache_max_len);
-            d.dims = {correction.batch_size, 1, correction.seq_len, static_cast<int32_t>(width)};
-        } else if (d.tensorName == "position_ids") {
-            d.dims = {correction.batch_size, correction.seq_len};
-        } else if (d.tensorName == "new_kv_cache_pos") {
-            if (correction.batch_size > 1) {
-                d.dims = {correction.batch_size, 1};
-            } else {
-                d.dims = {correction.seq_len};
-            }
-        } else if (d.tensorName == "sliding_kv_pos") {
-            // 新图滑窗层专用 scatter 写位工位（sliding_kv_pos，与 new_kv_cache_pos
-            // 成对，1027 首图实证）：修形口径与 new_kv_cache_pos 同构——
-            // batch>1 → [batch,1]、单 batch → [seq_len] 一维。旧图不携带该工位
-            // 零行为变化；新契（sw_hd>0）由 meta 侧 SlidingHeadDimComboValid 保证
-            // C=W+P 可算，修形不依赖 sw_hd（SeqLen 工位容量只随图 seq 维走）。
-            if (correction.batch_size > 1) {
-                d.dims = {correction.batch_size, 1};
-            } else {
-                d.dims = {correction.seq_len};
-            }
-        } else if (IsEmbedScaleSlotName(d.tensorName)) {
-            // 工位名匹配：规范名 embed_scales 优先、omc 导出别名 embeddings_scale
-            // 兜底（与上方 embed 工位同口径）。
-            // 参考 SetEmbeddingDequantScalesTensorDims：
-            // PerGroup: {batch, seq, hidden/group_size, 1}
-            // PerToken: {batch, seq, 1}（int4 未支持，U-3）
-            if (correction.embedding_per_group && correction.embedding_group_size > 0 && correction.hidden_size > 0) {
-                d.dims = {correction.batch_size, correction.seq_len,
-                          correction.hidden_size / correction.embedding_group_size, 1};
-            } else {
-                d.dims = {correction.batch_size, correction.seq_len, 1};
-            }
-        } else if (d.tensorName == "enable_llm_config" || d.tensorName == "indices" || d.tensorName == "topk") {
-            // 标量/配置类输入：修正为 1D，值取原始 dims[0]
-            if (!d.dims.empty()) {
-                d.dims = {d.dims[0]};
-            }
-        } else if (d.tensorName == "output_pos") {
-            // gemma4 logits 裁剪行号（可选工位，InputAssembler 每步填 prefill
-            // chunk_len-1 / decode 0；dtype 以 om 读出为准 INT32/INT64）：恒 1 维
-            // 标量索引，归一为 [dims[0]]（om 导出 [1]，防 omc 输出 [1,1] 等广播形）
-            if (!d.dims.empty()) {
-                d.dims = {d.dims[0]};
-            }
-        } else {
-            continue;
-        }
-        if (old_dims != d.dims) {
-            CANN_LLM_LOGD("loader.load.correct_input: '%s' shape %s → %s", d.tensorName.c_str(),
-                          dimsStr(old_dims).c_str(), dimsStr(d.dims).c_str());
-        }
+    if (params.kv_cache_max_len <= 0) {
+        return false;
     }
+    if (d.tensorName == "attention_mask" || d.tensorName == "mask_full") {
+        d.dims = {params.batch_size, 1, params.seq_len, params.kv_cache_max_len};
+        return true;
+    }
+    if (d.tensorName != "mask_sliding") {
+        return false;
+    }
+    const auto width = params.sliding_window_head_dim > 0 ?
+                           SlidingLayerWidth(params.sliding_window, params.prefill_max) :
+                           static_cast<size_t>(params.kv_cache_max_len);
+    d.dims = {params.batch_size, 1, params.seq_len, static_cast<int32_t>(width)};
+    return true;
+}
 
+void CorrectInputShape(TensorDesc& d, const ShapeCorrectionParams& params)
+{
+    const auto& name = d.tensorName;
+    if (IsEmbedSlotName(name) && params.hidden_size > 0) {
+        d.dims = {params.batch_size, params.seq_len, params.hidden_size};
+    } else if (name == "input_ids" || name == "position_ids") {
+        d.dims = {params.batch_size, params.seq_len};
+    } else if (name == "new_kv_cache_pos" || name == "sliding_kv_pos") {
+        if (params.batch_size > 1) {
+            d.dims = {params.batch_size, 1};
+        } else {
+            d.dims = {params.seq_len};
+        }
+    } else if (IsEmbedScaleSlotName(name)) {
+        if (params.embedding_per_group && params.embedding_group_size > 0 && params.hidden_size > 0) {
+            d.dims = {params.batch_size, params.seq_len, params.hidden_size / params.embedding_group_size, 1};
+        } else {
+            d.dims = {params.batch_size, params.seq_len, 1};
+        }
+    } else if (!d.dims.empty() &&
+               (name == "enable_llm_config" || name == "indices" || name == "topk" || name == "output_pos")) {
+        d.dims = {d.dims[0]};
+    } else {
+        static_cast<void>(CorrectMaskShape(d, params));
+    }
+}
+
+void CorrectOutputShapes(const std::vector<TensorDesc>& in_descs, std::vector<TensorDesc>& out_descs,
+                         const ShapeCorrectionParams& correction)
+{
     // ── 输出侧修正 ──
     // 输出 tensor 没有名称，logits 通过 shape 特征识别：
     // om 图错误地将所有 tensor 描述为 4D，但 vocab 维度的值保留在 dims[3] 中。
@@ -249,8 +204,8 @@ void CorrectTensorDescs(std::vector<hiai::NDTensorDesc>& in_descs, std::vector<h
         if (correction.vocab_align_size > 0 && d.dims.size() == 4 && d.dims[3] == correction.vocab_align_size) {
             std::vector<int32_t> old_dims = d.dims;
             d.dims = {correction.batch_size, 1, correction.vocab_align_size};
-            CANN_LLM_LOGD("loader.load.correct_output: logits shape %s → %s", dimsStr(old_dims).c_str(),
-                          dimsStr(d.dims).c_str());
+            CANN_LLM_LOGD("loader.load.correct_output: logits shape %s → %s", ShapeString(old_dims).c_str(),
+                          ShapeString(d.dims).c_str());
         }
     }
     // 最后一个输出 tensor：修正为 2D，保留原始 dims[0] 和 dims[1]。
@@ -264,24 +219,35 @@ void CorrectTensorDescs(std::vector<hiai::NDTensorDesc>& in_descs, std::vector<h
     // ——Load 期一致性校验兜底）。
     if (!out_descs.empty()) {
         auto& last = out_descs.back();
-        bool stateful_shaped = false;
-        for (const auto& d : in_descs) {
-            if (!IsInPlaceUpdateSlotName(d.tensorName)) {
-                continue; // 非原地更新族输入
-            }
-            if (last.dims == d.dims && last.dataType == d.dataType) {
-                stateful_shaped = true;
-                break;
-            }
-        }
+        const bool stateful_shaped = std::any_of(in_descs.begin(), in_descs.end(), [&last](const TensorDesc& d) {
+            return IsInPlaceUpdateSlotName(d.tensorName) && last.dims == d.dims && last.dataType == d.dataType;
+        });
         if (last.dims.size() > 2 && !stateful_shaped) {
             std::vector<int32_t> old_dims = last.dims;
             last.dims = {last.dims[0], last.dims[1]};
-            CANN_LLM_LOGD("loader.load.correct_output: last output shape %s → %s", dimsStr(old_dims).c_str(),
-                          dimsStr(last.dims).c_str());
+            CANN_LLM_LOGD("loader.load.correct_output: last output shape %s → %s", ShapeString(old_dims).c_str(),
+                          ShapeString(last.dims).c_str());
         }
     }
 }
+
+void CorrectTensorDescs(std::vector<hiai::NDTensorDesc>& in_descs, std::vector<hiai::NDTensorDesc>& out_descs,
+                        const ShapeCorrectionParams& correction)
+{
+    for (auto& desc : in_descs) {
+        if (IsInPlaceUpdateSlotName(desc.tensorName)) {
+            continue;
+        }
+        const auto old_dims = desc.dims;
+        CorrectInputShape(desc, correction);
+        if (old_dims != desc.dims) {
+            CANN_LLM_LOGD("loader.load.correct_input: '%s' shape %s → %s", desc.tensorName.c_str(),
+                          ShapeString(old_dims).c_str(), ShapeString(desc.dims).c_str());
+        }
+    }
+    CorrectOutputShapes(in_descs, out_descs, correction);
+}
+
 } // namespace
 
 ModelExecutor::ModelExecutor(std::shared_ptr<KvCachePool> pool, std::shared_ptr<InputAssembler> assembler,
@@ -325,11 +291,44 @@ Status ModelExecutor::DetachKvPool()
     return Status::SUCCESS;
 }
 
+Status ModelExecutor::RebindKvSlots(KvCachePool& pool, const std::vector<std::array<std::size_t, 3>>& slots,
+                                    std::vector<std::shared_ptr<ITensorBuffer>>& tensors, bool output)
+{
+    // KV 族工位条目逐个替换（SetContext 工位刷新原语，ADR-0002：Load 期记的
+    // kv_*_slots_ 下标 + 空占位，O(工位数) 指针替换）。新池 tensor 必须已
+    // Ensure（CreateContext 按模板池 desc 账本实建，同源等形；空 = 半建池 =
+    // all-or-nothing 已否决，此为二次防御）：取 tensor 时顺带复验其 desc 与
+    // Load 期账本镜像 kv_slot_descs_ 一致（execution 侧第二道把关联）。
+    for (std::size_t si = 0; si < slots.size(); ++si) {
+        const auto& slot_entry = slots[si];
+        auto t = slot_entry[2] ? pool.VTensor(static_cast<int>(slot_entry[1])) :
+                                 pool.KTensor(static_cast<int>(slot_entry[1]));
+        if (!t) {
+            CANN_LLM_LOGE("executor.rebind: new pool %s tensor missing (layer=%zu)", slot_entry[2] ? "V" : "K",
+                          slot_entry[1]);
+            return Status::FAILURE;
+        }
+        if (si < kv_slot_descs_.size()) {
+            const auto& cur = t->GetTensorDesc();
+            const auto& ledger_desc = kv_slot_descs_[si];
+            if (cur.dims != ledger_desc.dims || cur.dataType != ledger_desc.dataType) {
+                CANN_LLM_LOGE("executor.rebind: new pool %s %stensor desc mismatch "
+                              "(layer=%zu, dims/dtype differs from Load ledger)",
+                              slot_entry[2] ? "V" : "K", output ? "output " : "", slot_entry[1]);
+                return Status::INVALID_ARGUMENT;
+            }
+        }
+        tensors[slot_entry[0]] = std::move(t);
+    }
+    return Status::SUCCESS;
+}
+
 Status ModelExecutor::RebindKvPool(std::shared_ptr<KvCachePool> new_pool)
 {
     std::lock_guard<std::mutex> lk(lifecycle_mutex_);
-    if (!new_pool)
+    if (!new_pool) {
         return Status::INVALID_ARGUMENT;
+    }
     // 未 Load / 非 KV 型图：无 KV 工位可换绑——Attach 口径即可（无 tensor 面）。
     if (kv_input_slots_.empty() && kv_output_slots_.empty()) {
         pool_ = std::move(new_pool);
@@ -345,99 +344,23 @@ Status ModelExecutor::RebindKvPool(std::shared_ptr<KvCachePool> new_pool)
                       new_pool->NumKvLayers());
         return Status::INVALID_ARGUMENT;
     }
-    // KV 族工位条目逐个替换（SetContext 工位刷新原语，ADR-0002：Load 期记的
-    // kv_*_slots_ 下标 + 空占位，O(工位数) 指针替换）。新池 tensor 必须已
-    // Ensure（CreateContext 按模板池 desc 账本实建，同源等形；空 = 半建池 =
-    // all-or-nothing 已否决，此为二次防御）：取 tensor 时顺带复验其 desc 与
-    // Load 期账本镜像 kv_slot_descs_ 一致（execution 侧第二道把关联）。
-    for (std::size_t si = 0; si < kv_input_slots_.size(); ++si) {
-        const auto& slot_entry = kv_input_slots_[si];
-        auto t = slot_entry[2] ? new_pool->VTensor(static_cast<int>(slot_entry[1])) :
-                                 new_pool->KTensor(static_cast<int>(slot_entry[1]));
-        if (!t) {
-            CANN_LLM_LOGE("executor.rebind: new pool %s tensor missing (layer=%zu)", slot_entry[2] ? "V" : "K",
-                          slot_entry[1]);
-            return Status::FAILURE;
-        }
-        if (si < kv_slot_descs_.size()) {
-            const auto& cur = t->GetTensorDesc();
-            const auto& ledger_desc = kv_slot_descs_[si];
-            if (cur.dims != ledger_desc.dims || cur.dataType != ledger_desc.dataType) {
-                CANN_LLM_LOGE("executor.rebind: new pool %s tensor desc mismatch "
-                              "(layer=%zu, dims/dtype differs from Load ledger)",
-                              slot_entry[2] ? "V" : "K", slot_entry[1]);
-                return Status::INVALID_ARGUMENT;
-            }
-        }
-        input_tensors_[slot_entry[0]] = std::move(t);
+    if (const auto status = RebindKvSlots(*new_pool, kv_input_slots_, input_tensors_, false); !status.ok()) {
+        return status;
     }
-    for (std::size_t si = 0; si < kv_output_slots_.size(); ++si) {
-        const auto& slot_entry = kv_output_slots_[si];
-        auto t = slot_entry[2] ? new_pool->VTensor(static_cast<int>(slot_entry[1])) :
-                                 new_pool->KTensor(static_cast<int>(slot_entry[1]));
-        if (!t) {
-            CANN_LLM_LOGE("executor.rebind: new pool %s tensor missing (layer=%zu)", slot_entry[2] ? "V" : "K",
-                          slot_entry[1]);
-            return Status::FAILURE;
-        }
-        // 输出与输入同对象（同一 Context 池同层 tensor），复验共用同序镜像
-        // （kv_output_slots_ 与 kv_input_slots_ 同层同 is_value 序，
-        // 下标 si 与账本镜像一一对应）。
-        if (si < kv_slot_descs_.size()) {
-            const auto& cur = t->GetTensorDesc();
-            const auto& ledger_desc = kv_slot_descs_[si];
-            if (cur.dims != ledger_desc.dims || cur.dataType != ledger_desc.dataType) {
-                CANN_LLM_LOGE("executor.rebind: new pool %s output tensor desc mismatch "
-                              "(layer=%zu, dims/dtype differs from Load ledger)",
-                              slot_entry[2] ? "V" : "K", slot_entry[1]);
-                return Status::INVALID_ARGUMENT;
-            }
-        }
-        output_tensors_[slot_entry[0]] = std::move(t);
+    if (const auto status = RebindKvSlots(*new_pool, kv_output_slots_, output_tensors_, true); !status.ok()) {
+        return status;
     }
     pool_ = std::move(new_pool);
     return Status::SUCCESS;
 }
 
-Status ModelExecutor::Load(const ArtifactSource& omc, const std::string& weight, const ModelConfig& config, int seq_len,
-                           uint32_t share_weights_model_id)
+Status ModelExecutor::RestoreGraph(const ArtifactSource& omc, std::shared_ptr<IBuiltModel>& built)
 {
-    std::lock_guard<std::mutex> lk(lifecycle_mutex_);
-    ReleaseLocked(model_manager_);
-    input_tensors_.clear();
-    output_tensors_.clear();
-    input_name_index_.clear();
-    kv_input_slots_.clear();
-    kv_output_slots_.clear();
-    kv_slot_descs_.clear();
-    logits_index_ = 0;
-    model_id_ = 0;
-
-    // 容量校验（加载层，TC_106；解析层降级后回退的桩默认值须通过本域）
-    if (config.kv_cache_max_len <= 0 || config.num_hidden_layers <= 0) {
-        CANN_LLM_LOGW("loader.load: invalid config (kv_cache_max_len=%d, num_hidden_layers=%d)",
-                      config.kv_cache_max_len, config.num_hidden_layers);
-        return Status::INVALID_ARGUMENT;
-    }
-
-    // 加载耗时观测：graph 段 = 自此起至工位建立完毕（含
-    // restore/init/descs/修正/tensor 申请/池绑定）；weights 段 = InitWeights。
-    // 仅成功路径输出（失败路径的信息不完整、无观测价值，log.h 无级联抑制）。
-    const std::int64_t graph_start = NowUs();
-
-    // 1) CreateModelManager（backend 工厂，NDK 通路；无参——设备路由在 backend
-    //    内部经 NDK compilation 构建时处理）。
-    model_manager_ = hiai::CreateModelManager();
-    if (!model_manager_) {
-        CANN_LLM_LOGE("loader.load.model_manager: CreateModelManager returned null");
-        return Status::FAILURE;
-    }
-
     // 2) CreateBuiltModel + Restore（图位双态：buffer 优先（D-15））。
     //    参考 model_executor_for_generation.cpp：buffer 态经 CreateLocalBuffer
     //    包装后 RestoreFromBuffer；path 态 RestoreFromFile。
     //    失败路径须 ReleaseLocked(model_manager_) 维持"model_manager_ 非空 ⇒ 已加载"不变量。
-    std::shared_ptr<IBuiltModel> built = hiai::CreateBuiltModel();
+    built = hiai::CreateBuiltModel();
     if (!built) {
         CANN_LLM_LOGE("loader.load.built_model: CreateBuiltModel returned null");
         ReleaseLocked(model_manager_);
@@ -478,11 +401,30 @@ Status ModelExecutor::Load(const ArtifactSource& omc, const std::string& weight,
     if (!omc.path.empty()) {
         const std::size_t slash = omc.path.find_last_of('/');
         model_name = (slash == std::string::npos) ? omc.path : omc.path.substr(slash + 1);
-        if (model_name.empty())
+        if (model_name.empty()) {
             model_name = "llm_model";
+        }
     }
     built->SetName(model_name);
 
+    return Status::SUCCESS;
+}
+
+Status ModelExecutor::InitializeGraph(const ArtifactSource& omc, const std::string& weight,
+                                      uint32_t share_weights_model_id, std::shared_ptr<IBuiltModel>& built)
+{
+    // 1) CreateModelManager（backend 工厂，NDK 通路；无参——设备路由在 backend
+    //    内部经 NDK compilation 构建时处理）。
+    model_manager_ = hiai::CreateModelManager();
+    if (!model_manager_) {
+        CANN_LLM_LOGE("loader.load.model_manager: CreateModelManager returned null");
+        return Status::FAILURE;
+    }
+
+    const auto restoreStatus = RestoreGraph(omc, built);
+    if (!restoreStatus.ok()) {
+        return restoreStatus;
+    }
     // 3) Init（backend：绑定 model+device；perfMode/bandMode 显式设置
     //    （EXTREME_HIGH/HIGH——perf 优先拉满；bandMode 仅支持 UNSET/HIGH），
     //    cache 策略仍留默认）。
@@ -505,6 +447,375 @@ Status ModelExecutor::Load(const ArtifactSource& omc, const std::string& weight,
         return Status::FAILURE;
     }
 
+    return Status::SUCCESS;
+}
+
+Status ModelExecutor::RegisterKvInput(const TensorDesc& d, const ModelConfig& config, int layer, bool is_value)
+{
+    // 层型↔图一致（Qwen3.5，§4.5-4）：KV 工位层号须为建池层
+    // （linear_attention 层无 KV 工位；layer_types 空 = 未声明层型，
+    // 全层建池，现状行为）
+    if (!config.layer_types.empty() && (layer >= static_cast<int>(config.layer_types.size()) ||
+                                        config.layer_types[static_cast<std::size_t>(layer)] == "linear_attention")) {
+        CANN_LLM_LOGE("loader.load.kv_input: layer %d is linear_attention per "
+                      "layer_types - no KV slot (slot '%s')",
+                      layer, d.tensorName.c_str());
+        ReleaseLocked(model_manager_);
+        return Status::INVALID_ARGUMENT;
+    }
+    // KV desc 按图记账/复验（ADR-0002 + Cache_pool_simplify.md R1/R2/R3）——
+    // EnsureKvDesc：首图 Load 记 desc 账本（不建 tensor 不开显存；om 图
+    // 工位 desc 为形状唯一权威），次图复验 dims+dtype 严格一致（失配
+    // INVALID_ARGUMENT）；附加 HF 期望分档校验在池内（kv_len/batch 维
+    // 失配致命终止，heads/末维/dims≠4 告警一次后继续）。
+    // 失败 → Load 失败 ⇒ pipeline 终止初始化。
+    if (pool_) {
+        Status ensured = pool_->EnsureKvDesc(layer, is_value, d);
+        if (!ensured.ok()) {
+            CANN_LLM_LOGE("loader.load.kv_input: EnsureKvDesc failed for '%s' "
+                          "(layer=%d, st=%d)",
+                          d.tensorName.c_str(), layer, ensured.code);
+            ReleaseLocked(model_manager_);
+            return ensured;
+        }
+    }
+    // 空占位 + 记账（ADR-0002）：tensor 建点在 CreateContext；SetContext
+    // 经 RebindKvPool 按本下标填实。无池（host/stub 无 KV 工位面）→
+    // 同样只记空占位。
+    input_tensors_.push_back(nullptr);
+    kv_input_slots_.push_back({input_tensors_.size() - 1, static_cast<std::size_t>(layer),
+                               is_value ? 1u : 0u}); // SetContext 换绑记账（R9 沿用）
+    kv_slot_descs_.push_back(d);                     // Load 期 desc 账本镜像（换绑时复验）
+    return Status::SUCCESS;
+}
+
+Status ModelExecutor::RegisterStateInput(const TensorDesc& d, const ModelConfig& config, int state_layer,
+                                         int state_kind)
+{
+    // 图带状态工位而配置未声明 Qwen3.5（layer_types 空 → 未建状态池）
+    // → 显式报错，不静默兼容（§4.5-4）
+    if (!state_pool_) {
+        if (config.layer_types.empty()) {
+            CANN_LLM_LOGE("loader.load.state_input: state slot '%s' but layer_types "
+                          "absent (Qwen3.5 config not declared)",
+                          d.tensorName.c_str());
+            ReleaseLocked(model_manager_);
+            return Status::INVALID_ARGUMENT;
+        }
+        CANN_LLM_LOGE("loader.load.state_input: state pool missing (slot '%s')", d.tensorName.c_str());
+        ReleaseLocked(model_manager_);
+        return Status::FAILURE; // 接线缺失（同 KV 池缺失口径）
+    }
+    const auto kind = state_kind == 0 ? LinearStatePool::StateKind::Conv : LinearStatePool::StateKind::R;
+    // Ensure：无则按图 desc 惰性创建（创建即整体清零），有则校验双图
+    // dims/dtype 一致（失配 INVALID_ARGUMENT）
+    Status es = state_pool_->EnsureStateTensor(state_layer, kind, d);
+    if (!es.ok()) {
+        ReleaseLocked(model_manager_);
+        return es;
+    }
+    auto t = state_kind == 0 ? state_pool_->ConvTensor(state_layer) : state_pool_->RTensor(state_layer);
+    if (!t) { // 防御（Ensure 成功 ⇒ tensor 就绪）
+        ReleaseLocked(model_manager_);
+        return Status::FAILURE;
+    }
+    input_tensors_.push_back(t);
+    return Status::SUCCESS;
+}
+
+Status ModelExecutor::RegisterGraphInput(const TensorDesc& d, const ModelConfig& config, SlotCounts& counts)
+{
+    bool is_value = false;
+    const int layer = ParseKvInputLayer(d.tensorName, &is_value);
+    if (layer == -2) {
+        CANN_LLM_LOGE("loader.load.kv_input: malformed KV slot name '%s' "
+                      "(expect past_key_in<layer> / past_key_values_<layer>_<0|1>)",
+                      d.tensorName.c_str());
+        ReleaseLocked(model_manager_);
+        return Status::INVALID_ARGUMENT;
+    }
+    if (layer >= 0) {
+        if (auto status = RegisterKvInput(d, config, layer, is_value); !status.ok()) {
+            return status;
+        }
+        ++counts.kv;
+        return Status::SUCCESS;
+    }
+    // ── Qwen3.5 线性状态工位（§4.5-3）：conv_state_in_layer_<x> /
+    //    rstate_in_layer_<x> → EnsureStateTensor（惰性创建/跨图校验）后绑池 tensor
+    int state_kind = -1;
+    const int state_layer = ParseStateInputLayer(d.tensorName, &state_kind);
+    if (state_layer == -2) {
+        CANN_LLM_LOGE("loader.load.state_input: malformed state slot name '%s' "
+                      "(expect conv_state_in_layer_<layer> / rstate_in_layer_<layer>)",
+                      d.tensorName.c_str());
+        ReleaseLocked(model_manager_);
+        return Status::INVALID_ARGUMENT;
+    }
+    if (state_layer >= 0) {
+        if (auto status = RegisterStateInput(d, config, state_layer, state_kind); !status.ok()) {
+            return status;
+        }
+        auto& count = state_kind == 0 ? counts.conv : counts.recurrent;
+        ++count;
+        return Status::SUCCESS;
+    }
+    std::shared_ptr<ITensorBuffer> t;
+    Status t_st = TensorManager::Instance().CreateTensor(d, static_cast<int>(model_id_), &t);
+    if (!t_st.ok()) {
+        CANN_LLM_LOGE("loader.load.create_tensor: input '%s' create failed (st=%d)", d.tensorName.c_str(), t_st.code);
+        ReleaseLocked(model_manager_);
+        return Status::FAILURE;
+    }
+    input_tensors_.push_back(t);
+    return Status::SUCCESS;
+}
+
+Status ModelExecutor::RegisterGraphInputs(const std::vector<TensorDesc>& in_descs, const ModelConfig& config,
+                                          SlotCounts& counts)
+{
+    for (const auto& d : in_descs) {
+        if (auto status = RegisterGraphInput(d, config, counts); !status.ok()) {
+            return status;
+        }
+    }
+    return Status::SUCCESS;
+}
+
+Status ModelExecutor::ValidateGraphInputs(const std::vector<TensorDesc>& in_descs, const SlotCounts& counts)
+{
+    // KV 型 om：输入工位数须与池建池层数一致（meta_json ↔ om 图；
+    // Qwen3.5 稀疏口径：NumKvLayers = 建池层数（full+sliding；linear 不建），
+    // 空 layer_types 时
+    // == num_hidden_layers，与旧稠密校验逐值一致，§4.5-4）
+    if (counts.kv > 0 && (!pool_ || counts.kv != 2 * pool_->NumKvLayers())) {
+        CANN_LLM_LOGE("loader.load.kv_input: KV slot count mismatch (om=%d, expect=2x%d)", counts.kv,
+                      pool_ ? pool_->NumKvLayers() : -1);
+        ReleaseLocked(model_manager_);
+        return Status::INVALID_ARGUMENT;
+    }
+    // Qwen3.5 状态工位数校验（§4.5-4）：状态池在场 → conv/r 输入工位数须与
+    // linear 层数一致（prefill/decode 双图均须声明全部 linear 层状态工位）。
+    // 池不在场但有状态工位已在输入循环显式 INVALID_ARGUMENT。
+    if (state_pool_ && 2 * state_pool_->NumLinearLayers() != counts.conv + counts.recurrent) {
+        CANN_LLM_LOGE("loader.load.state_input: state slot count mismatch "
+                      "(om conv=%d r=%d, expect=2x%d)",
+                      counts.conv, counts.recurrent, state_pool_->NumLinearLayers());
+        ReleaseLocked(model_manager_);
+        return Status::INVALID_ARGUMENT;
+    }
+    // 建立 name→index 映射（InputAssembler 按名查工位）
+    for (std::size_t i = 0; i < in_descs.size(); ++i) {
+        input_name_index_[in_descs[i].tensorName] = i;
+    }
+    return Status::SUCCESS;
+}
+
+bool ModelExecutor::MatchesKvShape(const TensorDesc& d) const
+{
+    for (std::size_t i = 0; i < kv_slot_descs_.size(); i += 2) {
+        // 只比 K 位（is_value=0.desc 镜像序 = kv_input_slots_ 序 [k0,v0,...]）
+        const auto& ledger_desc = kv_slot_descs_[i];
+        if (d.dims == ledger_desc.dims && d.dataType == ledger_desc.dataType) {
+            return true;
+        }
+    }
+    return false;
+}
+
+ModelExecutor::StateShapes ModelExecutor::FindStateShapes() const
+{
+    StateShapes shapes;
+    if (!state_pool_) {
+        return shapes;
+    }
+    for (int layer : state_pool_->LinearLayerIds()) {
+        if (!shapes.conv) {
+            const auto tensor = state_pool_->ConvTensor(layer);
+            shapes.conv = tensor ? &tensor->GetTensorDesc() : nullptr;
+        }
+        if (!shapes.recurrent) {
+            const auto tensor = state_pool_->RTensor(layer);
+            shapes.recurrent = tensor ? &tensor->GetTensorDesc() : nullptr;
+        }
+        if (shapes.conv && shapes.recurrent) {
+            break;
+        }
+    }
+    return shapes;
+}
+
+Status ModelExecutor::RegisterKvOutput(const TensorDesc& d, int index)
+{
+    const int nth = index / 2;
+    if (!pool_ || nth >= pool_->NumKvLayers() || index >= static_cast<int>(kv_slot_descs_.size())) {
+        CANN_LLM_LOGE("loader.load.kv_output: layer index out of range "
+                      "(nth=%d, kv_layers=%d, ledger=%zu)",
+                      nth, pool_ ? pool_->NumKvLayers() : -1, kv_slot_descs_.size());
+        ReleaseLocked(model_manager_);
+        return Status::INVALID_ARGUMENT;
+    }
+    // 账本镜像第 index 位 = 输出序位应绑的 K/V desc
+    // （kv_input_slots_ 记账序 [k0,v0,k1,v1,...]，输出按同序消歧——
+    // 本校验兼防撞形：族形命中但序位 desc 不全等 → 显式报错）
+    const auto& ledger_desc = kv_slot_descs_[static_cast<std::size_t>(index)];
+    const bool is_v = index % 2 == 1;
+    const int layer = static_cast<int>(kv_input_slots_[static_cast<std::size_t>(index)][1]);
+    if (d.dims != ledger_desc.dims || d.dataType != ledger_desc.dataType) {
+        CANN_LLM_LOGE("loader.load.kv_output: KV output shape mismatch at nth=%d "
+                      "(layer=%d, slot '%s') - expect ledger dims on this slot",
+                      nth, layer, d.tensorName.c_str());
+        ReleaseLocked(model_manager_);
+        return Status::INVALID_ARGUMENT;
+    }
+    // 空占位 + 记账（ADR-0002）：SetContext 经 RebindKvPool 填实同层
+    // K/V（与输入同 tensor 对象 = om 原地更新语义不变）
+    output_tensors_.push_back(nullptr);
+    kv_output_slots_.push_back({output_tensors_.size() - 1, static_cast<std::size_t>(layer),
+                                is_v ? 1u : 0u}); // SetContext 换绑记账（R9 沿用）
+    return Status::SUCCESS;
+}
+
+Status ModelExecutor::RegisterStateOutput(const TensorDesc& d, const StateShapes& shapes, bool state_same_shape,
+                                          SlotCounts& counts, bool& bound)
+{
+    int idx = -1;
+    LinearStatePool::StateKind kind = LinearStatePool::StateKind::Conv;
+    bool hit = false;
+    if (shapes.conv && d.dims == shapes.conv->dims && d.dataType == shapes.conv->dataType) {
+        if (state_same_shape) {
+            const int seq = counts.conv + counts.recurrent;
+            idx = seq / 2;
+            kind = (seq % 2 == 0) ? LinearStatePool::StateKind::Conv : LinearStatePool::StateKind::R;
+        } else {
+            idx = counts.conv;
+            kind = LinearStatePool::StateKind::Conv;
+        }
+        hit = true;
+    } else if (shapes.recurrent && d.dims == shapes.recurrent->dims && d.dataType == shapes.recurrent->dataType) {
+        idx = counts.recurrent;
+        kind = LinearStatePool::StateKind::R;
+        hit = true;
+    }
+    if (!hit) {
+        return Status::SUCCESS;
+    }
+    const auto& ids = state_pool_->LinearLayerIds();
+    if (idx < 0 || idx >= static_cast<int>(ids.size())) {
+        CANN_LLM_LOGE("loader.load.state_output: layer index out of range "
+                      "(idx=%d, linear_layers=%zu)",
+                      idx, ids.size());
+        ReleaseLocked(model_manager_);
+        return Status::INVALID_ARGUMENT;
+    }
+    const int layer = ids[static_cast<std::size_t>(idx)];
+    std::shared_ptr<ITensorBuffer> t = kind == LinearStatePool::StateKind::Conv ? state_pool_->ConvTensor(layer) :
+                                                                                  state_pool_->RTensor(layer);
+    if (!t) {
+        CANN_LLM_LOGE("loader.load.state_output: pool tensor missing (layer=%d)", layer);
+        ReleaseLocked(model_manager_);
+        return Status::FAILURE;
+    }
+    output_tensors_.push_back(t);
+    if (kind == LinearStatePool::StateKind::Conv) {
+        ++counts.conv;
+    } else {
+        ++counts.recurrent;
+    }
+    bound = true;
+    return Status::SUCCESS;
+}
+
+Status ModelExecutor::RegisterGraphOutputs(const std::vector<TensorDesc>& out_descs, const SlotCounts& inputs,
+                                           SlotCounts& counts)
+{
+    const bool kv_om = inputs.kv > 0;
+    const bool state_om = inputs.conv + inputs.recurrent > 0;
+    const auto shapes = state_om ? FindStateShapes() : StateShapes{};
+    const bool same_shape = shapes.conv && shapes.recurrent && shapes.conv->dims == shapes.recurrent->dims &&
+                            shapes.conv->dataType == shapes.recurrent->dataType;
+    for (const auto& d : out_descs) {
+        if (kv_om && pool_ && MatchesKvShape(d)) {
+            if (auto status = RegisterKvOutput(d, counts.kv); !status.ok()) {
+                return status;
+            }
+            ++counts.kv;
+            continue;
+        }
+        bool bound = false;
+        if (state_om && (shapes.conv || shapes.recurrent)) {
+            if (auto status = RegisterStateOutput(d, shapes, same_shape, counts, bound); !status.ok()) {
+                return status;
+            }
+        }
+        if (bound) {
+            continue;
+        }
+        std::shared_ptr<ITensorBuffer> t;
+        Status t_st = TensorManager::Instance().CreateTensor(d, static_cast<int>(model_id_), &t);
+        if (!t_st.ok()) {
+            CANN_LLM_LOGE("loader.load.create_tensor: output '%s' create failed (st=%d)", d.tensorName.c_str(),
+                          t_st.code);
+            ReleaseLocked(model_manager_);
+            return Status::FAILURE;
+        }
+        output_tensors_.push_back(t);
+    }
+    return Status::SUCCESS;
+}
+
+Status ModelExecutor::ValidateGraphOutputs(const SlotCounts& input, const SlotCounts& output)
+{
+    // 输出侧 KV 形工位数须与输入侧一致
+    if (input.kv > 0 && output.kv != input.kv) {
+        CANN_LLM_LOGE("loader.load.kv_output: KV-shaped output count mismatch (out=%d, in=%d)", output.kv, input.kv);
+        ReleaseLocked(model_manager_);
+        return Status::INVALID_ARGUMENT;
+    }
+    // Qwen3.5 状态形输出族内计数校验（§4.5-5）：conv/r 各自 输出 == 输入
+    if (input.conv + input.recurrent > 0 && (output.conv != input.conv || output.recurrent != input.recurrent)) {
+        CANN_LLM_LOGE("loader.load.state_output: state-shaped output count mismatch "
+                      "(conv out=%d/in=%d, r out=%d/in=%d)",
+                      output.conv, input.conv, output.recurrent, input.recurrent);
+        ReleaseLocked(model_manager_);
+        return Status::INVALID_ARGUMENT;
+    }
+    // 5b) logits 工位定位（Q13 裁定：恒钉 output[0] 为 logits 工位。
+    //    真机 gemma4-quant 已以 debug dump 对账确认 0 号位即 logits；若实测
+    //    非 logits（图布局变化），回退 shape 扫描并向用户回报（design §8.2 开放项）。
+    logits_index_ = 0;
+
+    return Status::SUCCESS;
+}
+
+Status ModelExecutor::LoadWeights(const std::string& weight, int seq_len, std::int64_t graph_start)
+{
+    // 6) 加载权重（图与权重分离模型；Init 只加载图结构，权重经 InitWeights 单独加载）
+    if (!weight.empty()) {
+        const std::int64_t weights_start = NowUs();
+        CANN_LLM_LOGI("perf.load.graph: phase=%s elapsed=%.3f ms", seq_len > 1 ? "prefill" : "decode",
+                      UsToMs(weights_start - graph_start));
+        auto w_st = model_manager_->InitWeights(weight);
+        if (w_st != hiai::SUCCESS) {
+            CANN_LLM_LOGE("loader.load.init_weights: backend InitWeights failed (st=%d, weight=%s)",
+                          static_cast<int>(w_st), weight.c_str());
+            ReleaseLocked(model_manager_);
+            return Status::FAILURE;
+        }
+        CANN_LLM_LOGI("perf.load.weights: phase=%s elapsed=%.3f ms", seq_len > 1 ? "prefill" : "decode",
+                      UsToMs(NowUs() - weights_start));
+    } else {
+        // 无权重路径（图权重合一/测试形态）：graph 段耗时在此收口
+        CANN_LLM_LOGI("perf.load.graph: phase=%s elapsed=%.3f ms", seq_len > 1 ? "prefill" : "decode",
+                      UsToMs(NowUs() - graph_start));
+    }
+
+    return Status::SUCCESS;
+}
+
+Status ModelExecutor::RegisterGraphTensors(const std::shared_ptr<IBuiltModel>& built, const ModelConfig& config,
+                                           int seq_len)
+{
     // 4) GetInput/OutputTensorDescs（Init 后；空 → FAILURE——参考实现同）。
     auto in_descs = built->GetInputTensorDescs();
     auto out_descs = built->GetOutputTensorDescs();
@@ -527,325 +838,57 @@ Status ModelExecutor::Load(const ArtifactSource& omc, const std::string& weight,
         CANN_LLM_LOGW("loader.load: seq_len=%d, skipping tensorDesc correction", seq_len);
     }
 
-    // 5) GetModelID（model_manager Init 之后；存成员供权重共享绑定消费——decode 执行器
-    //    Load 时绑定为 shareWeightsModelId）+ 经 TensorManager 代理申请 input/output tensor。
-    //    KV 工位（past_key_in<层>/past_value_in<层>，HF 命名族
-    //    past_key_values_<层>_<0|1> 同口径——问题 3 方案 b）例外（ADR-0002）：
-    //    不申请 tensor、不建池显存——经 EnsureKvDesc 只记 desc 账本（模板池），
-    //    input_tensors_ 对应槽位 push 空占位 + kv_input_slots_ 记账 +
-    //    kv_slot_descs_ 账本镜像；KV tensor 实建延后到 CreateContext，SetContext
-    //    经 RebindKvPool 把空占位填实（om 原地更新 KV；形状/dtype 权威 = om 图
-    //    工位 desc，meta 仅作 HF 期望比对——R1-R3 校验整体留在 Load，Q7 裁定）。
     model_id_ = model_manager_->GetModelID();
-    const uint32_t model_id = model_id_;
-    auto& tm = TensorManager::Instance();
-    int kv_input_slots = 0;
-    int conv_input_slots = 0; // Qwen3.5 状态工位族内计数（support_qwen3.5.md §4.5）
-    int r_input_slots = 0;
-    for (const auto& d : in_descs) {
-        bool is_value = false;
-        const int layer = ParseKvInputLayer(d.tensorName, &is_value);
-        if (layer == -2) {
-            CANN_LLM_LOGE("loader.load.kv_input: malformed KV slot name '%s' "
-                          "(expect past_key_in<layer> / past_key_values_<layer>_<0|1>)",
-                          d.tensorName.c_str());
-            ReleaseLocked(model_manager_);
-            return Status::INVALID_ARGUMENT;
-        }
-        if (layer >= 0) {
-            // 层型↔图一致（Qwen3.5，§4.5-4）：KV 工位层号须为建池层
-            // （linear_attention 层无 KV 工位；layer_types 空 = 未声明层型，
-            // 全层建池，现状行为）
-            if (!config.layer_types.empty() &&
-                (layer >= static_cast<int>(config.layer_types.size()) ||
-                 config.layer_types[static_cast<std::size_t>(layer)] == "linear_attention")) {
-                CANN_LLM_LOGE("loader.load.kv_input: layer %d is linear_attention per "
-                              "layer_types - no KV slot (slot '%s')",
-                              layer, d.tensorName.c_str());
-                ReleaseLocked(model_manager_);
-                return Status::INVALID_ARGUMENT;
-            }
-            // KV desc 按图记账/复验（ADR-0002 + Cache_pool_simplify.md R1/R2/R3）——
-            // EnsureKvDesc：首图 Load 记 desc 账本（不建 tensor 不开显存；om 图
-            // 工位 desc 为形状唯一权威），次图复验 dims+dtype 严格一致（失配
-            // INVALID_ARGUMENT）；附加 HF 期望分档校验在池内（kv_len/batch 维
-            // 失配致命终止，heads/末维/dims≠4 告警一次后继续）。
-            // 失败 → Load 失败 ⇒ pipeline 终止初始化。
-            if (pool_) {
-                Status ensured = pool_->EnsureKvDesc(layer, is_value, d);
-                if (!ensured.ok()) {
-                    CANN_LLM_LOGE("loader.load.kv_input: EnsureKvDesc failed for '%s' "
-                                  "(layer=%d, st=%d)",
-                                  d.tensorName.c_str(), layer, ensured.code);
-                    ReleaseLocked(model_manager_);
-                    return ensured;
-                }
-            }
-            // 空占位 + 记账（ADR-0002）：tensor 建点在 CreateContext；SetContext
-            // 经 RebindKvPool 按本下标填实。无池（host/stub 无 KV 工位面）→
-            // 同样只记空占位。
-            input_tensors_.push_back(nullptr);
-            kv_input_slots_.push_back({input_tensors_.size() - 1, static_cast<std::size_t>(layer),
-                                       is_value ? 1u : 0u}); // SetContext 换绑记账（R9 沿用）
-            kv_slot_descs_.push_back(d);                     // Load 期 desc 账本镜像（换绑时复验）
-            ++kv_input_slots;
-            continue;
-        }
-        // ── Qwen3.5 线性状态工位（§4.5-3）：conv_state_in_layer_<x> /
-        //    rstate_in_layer_<x> → EnsureStateTensor（惰性创建/跨图校验）后绑池 tensor
-        int state_kind = -1;
-        const int state_layer = ParseStateInputLayer(d.tensorName, &state_kind);
-        if (state_layer == -2) {
-            CANN_LLM_LOGE("loader.load.state_input: malformed state slot name '%s' "
-                          "(expect conv_state_in_layer_<layer> / rstate_in_layer_<layer>)",
-                          d.tensorName.c_str());
-            ReleaseLocked(model_manager_);
-            return Status::INVALID_ARGUMENT;
-        }
-        if (state_layer >= 0) {
-            // 图带状态工位而配置未声明 Qwen3.5（layer_types 空 → 未建状态池）
-            // → 显式报错，不静默兼容（§4.5-4）
-            if (!state_pool_) {
-                if (config.layer_types.empty()) {
-                    CANN_LLM_LOGE("loader.load.state_input: state slot '%s' but layer_types "
-                                  "absent (Qwen3.5 config not declared)",
-                                  d.tensorName.c_str());
-                    ReleaseLocked(model_manager_);
-                    return Status::INVALID_ARGUMENT;
-                }
-                CANN_LLM_LOGE("loader.load.state_input: state pool missing (slot '%s')", d.tensorName.c_str());
-                ReleaseLocked(model_manager_);
-                return Status::FAILURE; // 接线缺失（同 KV 池缺失口径）
-            }
-            const auto kind = state_kind == 0 ? LinearStatePool::StateKind::Conv : LinearStatePool::StateKind::R;
-            // Ensure：无则按图 desc 惰性创建（创建即整体清零），有则校验双图
-            // dims/dtype 一致（失配 INVALID_ARGUMENT）
-            Status es = state_pool_->EnsureStateTensor(state_layer, kind, d);
-            if (!es.ok()) {
-                ReleaseLocked(model_manager_);
-                return es;
-            }
-            auto t = state_kind == 0 ? state_pool_->ConvTensor(state_layer) : state_pool_->RTensor(state_layer);
-            if (!t) { // 防御（Ensure 成功 ⇒ tensor 就绪）
-                ReleaseLocked(model_manager_);
-                return Status::FAILURE;
-            }
-            input_tensors_.push_back(t);
-            (state_kind == 0) ? ++conv_input_slots : ++r_input_slots;
-            continue;
-        }
-        std::shared_ptr<ITensorBuffer> t;
-        Status t_st = tm.CreateTensor(d, static_cast<int>(model_id), &t);
-        if (!t_st.ok()) {
-            CANN_LLM_LOGE("loader.load.create_tensor: input '%s' create failed (st=%d)", d.tensorName.c_str(),
-                          t_st.code);
-            ReleaseLocked(model_manager_);
-            return Status::FAILURE;
-        }
-        input_tensors_.push_back(t);
+    SlotCounts counts;
+    if (auto status = RegisterGraphInputs(in_descs, config, counts); !status.ok()) {
+        return status;
     }
-    // KV 型 om：输入工位数须与池建池层数一致（meta_json ↔ om 图；
-    // Qwen3.5 稀疏口径：NumKvLayers = 建池层数（full+sliding；linear 不建），
-    // 空 layer_types 时
-    // == num_hidden_layers，与旧稠密校验逐值一致，§4.5-4）
-    if (kv_input_slots > 0 && (!pool_ || kv_input_slots != 2 * pool_->NumKvLayers())) {
-        CANN_LLM_LOGE("loader.load.kv_input: KV slot count mismatch (om=%d, expect=2x%d)", kv_input_slots,
-                      pool_ ? pool_->NumKvLayers() : -1);
-        ReleaseLocked(model_manager_);
-        return Status::INVALID_ARGUMENT;
+    if (auto status = ValidateGraphInputs(in_descs, counts); !status.ok()) {
+        return status;
     }
-    // Qwen3.5 状态工位数校验（§4.5-4）：状态池在场 → conv/r 输入工位数须与
-    // linear 层数一致（prefill/decode 双图均须声明全部 linear 层状态工位）。
-    // 池不在场但有状态工位已在输入循环显式 INVALID_ARGUMENT。
-    if (state_pool_ && 2 * state_pool_->NumLinearLayers() != conv_input_slots + r_input_slots) {
-        CANN_LLM_LOGE("loader.load.state_input: state slot count mismatch "
-                      "(om conv=%d r=%d, expect=2x%d)",
-                      conv_input_slots, r_input_slots, state_pool_->NumLinearLayers());
-        ReleaseLocked(model_manager_);
-        return Status::INVALID_ARGUMENT;
+    SlotCounts outputs;
+    if (auto status = RegisterGraphOutputs(out_descs, counts, outputs); !status.ok()) {
+        return status;
     }
-    // 建立 name→index 映射（InputAssembler 按名查工位）
-    for (std::size_t i = 0; i < in_descs.size(); ++i) {
-        input_name_index_[in_descs[i].tensorName] = i;
-    }
-    // 输出侧 KV 工位：名称未知，按 dims+dtype 识别（仅 KV 型 om）。ADR-0002
-    // 改造（F4/Q13 落地难关）：模板池 Load 期无活体 tensor——原"按池 K tensor
-    // 形状识别"恒不命中且计数守恒必挂；比对源改为 **Load 期已记账 desc 账本**
-    // （kv_slot_descs_ 镜像 = 输入侧 EnsureKvDesc 首记族，输出循环在输入循环
-    // 之后，账本已就绪；dims+dataType 全等语义不变）。命中后按层序
-    // [k0,v0,k1,v1,...] push 空占位 + kv_output_slots_ 记账 + 账本镜像校验
-    // （第 nth 位输出 desc 与账本第 nth 位全等——防撞形错绑，语义照旧严格；
-    // 真绑定同 tensor 在 SetContext 的 RebindKvPool 完成——输出与输入同
-    // Context 池同层 K/V，om 原地更新 KV 语义不变）。
-    // 稀疏池（§4.5-5）：层序经 kv_input_slots_ 记账序隐含
-    // （[k(l0),v(l0),k(l1),v(l1),...]，li = 建池层全局层号升序）。
-    // gemma4 滑窗异构 KV：各层 dims 可不同（sliding_kv_seq_dim_rebind 新契
-    // sliding 层 = [b,h,W+P,sw_head_dim]、旧契与 full 层同形 [b,h,kv_max,
-    // head_dim]）——族形 = 命中账本内任一 K desc 形状。
-    const bool kv_om = kv_input_slots > 0;
-    auto is_kv_family_shape = [&](const hiai::NDTensorDesc& d) -> bool {
-        for (std::size_t i = 0; i < kv_slot_descs_.size(); i += 2) {
-            // 只比 K 位（is_value=0.desc 镜像序 = kv_input_slots_ 序 [k0,v0,...]）
-            const auto& ledger_desc = kv_slot_descs_[i];
-            if (d.dims == ledger_desc.dims && d.dataType == ledger_desc.dataType) {
-                return true;
-            }
-        }
-        return false;
-    };
-    // Qwen3.5 状态形输出识别参考（§4.5-5）：状态池首个已就绪层的 Conv/RTensor
-    // desc（输出绑定在输入循环之后——本图声明的层已 Ensure 就绪）。conv 与 r
-    // 撞形（dims+dtype 相同）时族间不可按形区分，按层内 conv 先 r 交替消歧
-    // （与 KV k/v 同形消歧同构；层内顺序假设 [conv_x, r_x]，族间顺序无关）。
-    const bool state_om = (conv_input_slots + r_input_slots) > 0;
-    const TensorDesc* conv_ref = nullptr;
-    const TensorDesc* r_ref = nullptr;
-    if (state_om && state_pool_) {
-        for (int layer : state_pool_->LinearLayerIds()) {
-            if (!conv_ref) {
-                if (auto t = state_pool_->ConvTensor(layer)) {
-                    conv_ref = &t->GetTensorDesc();
-                }
-            }
-            if (!r_ref) {
-                if (auto t = state_pool_->RTensor(layer)) {
-                    r_ref = &t->GetTensorDesc();
-                }
-            }
-            if (conv_ref && r_ref)
-                break;
-        }
-    }
-    const bool state_same_shape = conv_ref && r_ref && conv_ref->dims == r_ref->dims &&
-                                  conv_ref->dataType == r_ref->dataType;
-    int kv_output_slots = 0;
-    int conv_output_slots = 0;
-    int r_output_slots = 0;
-    for (const auto& d : out_descs) {
-        if (kv_om && pool_ && is_kv_family_shape(d)) {
-            const int nth = kv_output_slots / 2;
-            if (!pool_ || nth >= pool_->NumKvLayers() || kv_output_slots >= static_cast<int>(kv_slot_descs_.size())) {
-                CANN_LLM_LOGE("loader.load.kv_output: layer index out of range "
-                              "(nth=%d, kv_layers=%d, ledger=%zu)",
-                              nth, pool_ ? pool_->NumKvLayers() : -1, kv_slot_descs_.size());
-                ReleaseLocked(model_manager_);
-                return Status::INVALID_ARGUMENT;
-            }
-            // 账本镜像第 kv_output_slots 位 = 输出序位应绑的 K/V desc
-            // （kv_input_slots_ 记账序 [k0,v0,k1,v1,...]，输出按同序消歧——
-            // 本校验兼防撞形：族形命中但序位 desc 不全等 → 显式报错）
-            const auto& ledger_desc = kv_slot_descs_[static_cast<std::size_t>(kv_output_slots)];
-            const bool is_v = kv_output_slots % 2 == 1;
-            const int layer = static_cast<int>(kv_input_slots_[static_cast<std::size_t>(kv_output_slots)][1]);
-            if (d.dims != ledger_desc.dims || d.dataType != ledger_desc.dataType) {
-                CANN_LLM_LOGE("loader.load.kv_output: KV output shape mismatch at nth=%d "
-                              "(layer=%d, slot '%s') - expect ledger dims on this slot",
-                              nth, layer, d.tensorName.c_str());
-                ReleaseLocked(model_manager_);
-                return Status::INVALID_ARGUMENT;
-            }
-            // 空占位 + 记账（ADR-0002）：SetContext 经 RebindKvPool 填实同层
-            // K/V（与输入同 tensor 对象 = om 原地更新语义不变）
-            output_tensors_.push_back(nullptr);
-            kv_output_slots_.push_back({output_tensors_.size() - 1, static_cast<std::size_t>(layer),
-                                        is_v ? 1u : 0u}); // SetContext 换绑记账（R9 沿用）
-            ++kv_output_slots;
-            continue;
-        }
-        // Qwen3.5 状态形输出：dims+dtype 与 conv/r 参考全等 → 绑池 tensor
-        // （与输入同 buffer，om 原地更新状态；无光标无回绕）
-        if (state_om && (conv_ref || r_ref)) {
-            int idx = -1;
-            LinearStatePool::StateKind kind = LinearStatePool::StateKind::Conv;
-            bool hit = false;
-            if (conv_ref && d.dims == conv_ref->dims && d.dataType == conv_ref->dataType) {
-                if (state_same_shape) {
-                    const int seq = conv_output_slots + r_output_slots;
-                    idx = seq / 2;
-                    kind = (seq % 2 == 0) ? LinearStatePool::StateKind::Conv : LinearStatePool::StateKind::R;
-                } else {
-                    idx = conv_output_slots;
-                    kind = LinearStatePool::StateKind::Conv;
-                }
-                hit = true;
-            } else if (r_ref && d.dims == r_ref->dims && d.dataType == r_ref->dataType) {
-                idx = r_output_slots;
-                kind = LinearStatePool::StateKind::R;
-                hit = true;
-            }
-            if (hit) {
-                const auto& ids = state_pool_->LinearLayerIds();
-                if (idx < 0 || idx >= static_cast<int>(ids.size())) {
-                    CANN_LLM_LOGE("loader.load.state_output: layer index out of range "
-                                  "(idx=%d, linear_layers=%zu)",
-                                  idx, ids.size());
-                    ReleaseLocked(model_manager_);
-                    return Status::INVALID_ARGUMENT;
-                }
-                const int layer = ids[static_cast<std::size_t>(idx)];
-                std::shared_ptr<ITensorBuffer> t = kind == LinearStatePool::StateKind::Conv ?
-                                                       state_pool_->ConvTensor(layer) :
-                                                       state_pool_->RTensor(layer);
-                if (!t) {
-                    CANN_LLM_LOGE("loader.load.state_output: pool tensor missing (layer=%d)", layer);
-                    ReleaseLocked(model_manager_);
-                    return Status::FAILURE;
-                }
-                output_tensors_.push_back(t);
-                (kind == LinearStatePool::StateKind::Conv) ? ++conv_output_slots : ++r_output_slots;
-                continue;
-            }
-        }
-        std::shared_ptr<ITensorBuffer> t;
-        Status t_st = tm.CreateTensor(d, static_cast<int>(model_id), &t);
-        if (!t_st.ok()) {
-            CANN_LLM_LOGE("loader.load.create_tensor: output '%s' create failed (st=%d)", d.tensorName.c_str(),
-                          t_st.code);
-            ReleaseLocked(model_manager_);
-            return Status::FAILURE;
-        }
-        output_tensors_.push_back(t);
-    }
-    // 输出侧 KV 形工位数须与输入侧一致
-    if (kv_om && kv_output_slots != kv_input_slots) {
-        CANN_LLM_LOGE("loader.load.kv_output: KV-shaped output count mismatch (out=%d, in=%d)", kv_output_slots,
-                      kv_input_slots);
-        ReleaseLocked(model_manager_);
-        return Status::INVALID_ARGUMENT;
-    }
-    // Qwen3.5 状态形输出族内计数校验（§4.5-5）：conv/r 各自 输出 == 输入
-    if (state_om && (conv_output_slots != conv_input_slots || r_output_slots != r_input_slots)) {
-        CANN_LLM_LOGE("loader.load.state_output: state-shaped output count mismatch "
-                      "(conv out=%d/in=%d, r out=%d/in=%d)",
-                      conv_output_slots, conv_input_slots, r_output_slots, r_input_slots);
-        ReleaseLocked(model_manager_);
-        return Status::INVALID_ARGUMENT;
-    }
-    // 5b) logits 工位定位（Q13 裁定：恒钉 output[0] 为 logits 工位。
-    //    真机 gemma4-quant 已以 debug dump 对账确认 0 号位即 logits；若实测
-    //    非 logits（图布局变化），回退 shape 扫描并向用户回报（design §8.2 开放项）。
+    return ValidateGraphOutputs(counts, outputs);
+}
+
+Status ModelExecutor::Load(const ArtifactSource& omc, const std::string& weight, const ModelConfig& config, int seq_len,
+                           uint32_t share_weights_model_id)
+{
+    std::lock_guard<std::mutex> lk(lifecycle_mutex_);
+    ReleaseLocked(model_manager_);
+    input_tensors_.clear();
+    output_tensors_.clear();
+    input_name_index_.clear();
+    kv_input_slots_.clear();
+    kv_output_slots_.clear();
+    kv_slot_descs_.clear();
     logits_index_ = 0;
+    model_id_ = 0;
 
-    // 6) 加载权重（图与权重分离模型；Init 只加载图结构，权重经 InitWeights 单独加载）
-    if (!weight.empty()) {
-        const std::int64_t weights_start = NowUs();
-        CANN_LLM_LOGI("perf.load.graph: phase=%s elapsed=%.3f ms", seq_len > 1 ? "prefill" : "decode",
-                      UsToMs(weights_start - graph_start));
-        auto w_st = model_manager_->InitWeights(weight);
-        if (w_st != hiai::SUCCESS) {
-            CANN_LLM_LOGE("loader.load.init_weights: backend InitWeights failed (st=%d, weight=%s)",
-                          static_cast<int>(w_st), weight.c_str());
-            ReleaseLocked(model_manager_);
-            return Status::FAILURE;
-        }
-        CANN_LLM_LOGI("perf.load.weights: phase=%s elapsed=%.3f ms", seq_len > 1 ? "prefill" : "decode",
-                      UsToMs(NowUs() - weights_start));
-    } else {
-        // 无权重路径（图权重合一/测试形态）：graph 段耗时在此收口
-        CANN_LLM_LOGI("perf.load.graph: phase=%s elapsed=%.3f ms", seq_len > 1 ? "prefill" : "decode",
-                      UsToMs(NowUs() - graph_start));
+    // 容量校验（加载层，TC_106；解析层降级后回退的桩默认值须通过本域）
+    if (config.kv_cache_max_len <= 0 || config.num_hidden_layers <= 0) {
+        CANN_LLM_LOGW("loader.load: invalid config (kv_cache_max_len=%d, num_hidden_layers=%d)",
+                      config.kv_cache_max_len, config.num_hidden_layers);
+        return Status::INVALID_ARGUMENT;
     }
 
+    // 加载耗时观测：graph 段 = 自此起至工位建立完毕（含
+    // restore/init/descs/修正/tensor 申请/池绑定）；weights 段 = InitWeights。
+    // 仅成功路径输出（失败路径的信息不完整、无观测价值，log.h 无级联抑制）。
+    const std::int64_t graph_start = NowUs();
+
+    std::shared_ptr<IBuiltModel> built;
+    if (auto status = InitializeGraph(omc, weight, share_weights_model_id, built); !status.ok()) {
+        return status;
+    }
+    if (auto status = RegisterGraphTensors(built, config, seq_len); !status.ok()) {
+        return status;
+    }
+    if (auto status = LoadWeights(weight, seq_len, graph_start); !status.ok()) {
+        return status;
+    }
     config_ = config;
     return Status::SUCCESS;
 }
@@ -867,8 +910,9 @@ Status ModelExecutor::Unload()
 
 Status ModelExecutor::GetConfig(ModelConfig* out) const
 {
-    if (!out)
+    if (!out) {
         return Status::INVALID_ARGUMENT;
+    }
     if (!model_manager_) {
         CANN_LLM_LOGW("executor.config: not loaded");
         return Status::INVALID_STATE;
@@ -879,8 +923,9 @@ Status ModelExecutor::GetConfig(ModelConfig* out) const
 
 Status ModelExecutor::SetInputData(const std::shared_ptr<ITensorBuffer>& data)
 {
-    if (!data)
+    if (!data) {
         return Status::INVALID_ARGUMENT;
+    }
     // v0.13：按 name→index 查 input_embed 工位（不硬编码下标）；
     // 问题 1 方案 b：omc 导出别名 embeddings 兜底（FindEmbedSlot）
     auto it = FindEmbedSlot(input_name_index_);
@@ -893,12 +938,29 @@ Status ModelExecutor::SetInputData(const std::shared_ptr<ITensorBuffer>& data)
     void* dst = buf->GetData();
     const void* src = data->GetData();
     std::size_t n = std::min(data->GetSize(), buf->GetSize());
-    if (n && dst && src)
-        std::memcpy(dst, src, n);
+    if (n != 0 && dst && src && memcpy_s(dst, buf->GetSize(), src, n) != EOK) {
+        return Status::FAILURE;
+    }
     return Status::SUCCESS;
 }
 
-Status ModelExecutor::Forward(const ForwardOptions& opts)
+namespace {
+void LogForwardTensors(const char* group, const char* label, const std::vector<std::shared_ptr<ITensorBuffer>>& tensors)
+{
+    CANN_LLM_LOGD("executor.forward.%s:", group);
+    for (std::size_t i = 0; i < tensors.size(); ++i) {
+        const auto& desc = tensors[i]->GetTensorDesc();
+        CANN_LLM_LOGD("    %s[%zu] name=%-24s shape=%-20s dtype=%s", label, i, desc.tensorName.c_str(),
+                      ShapeString(desc.dims).c_str(), DataTypeName(desc.dataType));
+    }
+}
+} // namespace
+
+Status ModelExecutor::Forward(const ForwardOptions& opts) { return ForwardImpl(opts, opts.chunk_len > 1); }
+
+Status ModelExecutor::ForwardPrefill(const ForwardOptions& opts) { return ForwardImpl(opts, true); }
+
+Status ModelExecutor::ForwardImpl(const ForwardOptions& opts, bool isPrefill)
 {
     if (!static_cast<bool>(*this)) {
         CANN_LLM_LOGW("executor.forward: executor not ready (model not loaded or pool/assembler missing)");
@@ -916,7 +978,7 @@ Status ModelExecutor::Forward(const ForwardOptions& opts)
     std::lock_guard<std::mutex> lk(forward_mutex_);
 
     Status st;
-    if (opts.chunk_len > 1) {
+    if (isPrefill) {
         if (opts.slots.size() != 1) {
             CANN_LLM_LOGW("executor.forward: prefill chunk requires exactly 1 slot");
             return Status::INVALID_ARGUMENT;
@@ -926,64 +988,30 @@ Status ModelExecutor::Forward(const ForwardOptions& opts)
         st = assembler_->AssembleDecode(opts.slots, input_tensors_, input_name_index_);
     }
     // assemble 失败细节由 InputAssembler 记录（缺工位名/KV 光标越界），此处不重复记。
-    if (!st.ok())
+    if (!st.ok()) {
         return st;
+    }
 
-    if (dfx_)
-        (void)dfx_->OnForwardStart(input_tensors_, opts.slots, opts.dump);
-    // model_manager->Run(input_tensors_, output_tensors_) — model manager 填 output buffer 内容
-    // 打印输入 tensor 名字 + shape + dtype（每个 tensor 一行）
-    {
-        auto dimsStr = [](const std::vector<int32_t>& dims) -> std::string {
-            std::string s = "[";
-            for (std::size_t d = 0; d < dims.size(); ++d) {
-                if (d)
-                    s += ",";
-                s += std::to_string(dims[d]);
-            }
-            s += "]";
-            return s;
-        };
-        CANN_LLM_LOGD("executor.forward.inputs:");
-        for (const auto& t : input_tensors_) {
-            const auto& desc = t->GetTensorDesc();
-            CANN_LLM_LOGD("    input[%zu] name=%-24s shape=%-20s dtype=%s", &t - input_tensors_.data(),
-                          desc.tensorName.c_str(), dimsStr(desc.dims).c_str(), DataTypeName(desc.dataType));
-        }
+    if (dfx_) {
+        static_cast<void>(dfx_->OnForwardStart(input_tensors_, opts.slots, opts.dump));
     }
-    // 打印输出 tensor 名字 + shape + dtype（每个 tensor 一行）
-    {
-        auto dimsStr = [](const std::vector<int32_t>& dims) -> std::string {
-            std::string s = "[";
-            for (std::size_t d = 0; d < dims.size(); ++d) {
-                if (d)
-                    s += ",";
-                s += std::to_string(dims[d]);
-            }
-            s += "]";
-            return s;
-        };
-        CANN_LLM_LOGD("executor.forward.outputs:");
-        for (const auto& t : output_tensors_) {
-            const auto& desc = t->GetTensorDesc();
-            CANN_LLM_LOGD("    output[%zu] name=%-24s shape=%-20s dtype=%s", &t - output_tensors_.data(),
-                          desc.tensorName.c_str(), dimsStr(desc.dims).c_str(), DataTypeName(desc.dataType));
-        }
-    }
+    LogForwardTensors("inputs", "input", input_tensors_);
+    LogForwardTensors("outputs", "output", output_tensors_);
     // 推理前后 dump 输入/输出工位（CANN_LM_DEBUG_DUMP_TENSORS 开关，env 未设
     // 零行为变化；KV 工位需额外开 CANN_LM_DEBUG_DUMP_KV）。放在 Run 前/后：
     // 前 = 送进模型的输入（assembler 已填完），后 = 模型吐出的结果。轮次：每次
     // Forward 自增（未开 dump 不递增）；同一轮 in/out dump 同号，便于逐轮精度
     // 对比成套比对 dump_prefill_in_{r}_x.bin ↔ dump_prefill_out_{r}_y.bin。
-    const char* dump_mode = (opts.chunk_len > 1) ? "prefill" : "decode";
+    const char* dump_mode = isPrefill ? "prefill" : "decode";
     const std::size_t dump_round = NextDumpRound();
     DebugDumpTensors(input_tensors_, "in", dump_mode, dump_round, pool_);
 
     auto be_st = model_manager_->Run(input_tensors_, output_tensors_);
 
     DebugDumpTensors(output_tensors_, "out", dump_mode, dump_round, pool_);
-    if (dfx_)
-        (void)dfx_->OnForwardEnd(output_tensors_.empty() ? nullptr : output_tensors_[0], 0.0);
+    if (dfx_) {
+        static_cast<void>(dfx_->OnForwardEnd(output_tensors_.empty() ? nullptr : output_tensors_[0], 0.0));
+    }
     Status mapped = map_backend_status(be_st);
     if (!mapped.ok()) {
         CANN_LLM_LOGE("executor.forward: backend Run failed (st=%d)", static_cast<int>(be_st));
@@ -1026,16 +1054,18 @@ std::size_t ModelExecutor::NextDumpRound()
 {
     // 仅 dump 开启时递增（未开开关零行为变化）；调用点在 forward_mutex_
     // 持有区内，无并发。
-    if (!DebugDumpEnabled())
+    if (!DebugDumpEnabled()) {
         return dump_round_;
+    }
     ++dump_round_;
     return dump_round_ - 1;
 }
 
 std::shared_ptr<ITensorBuffer> ModelExecutor::Logits() const
 {
-    if (output_tensors_.empty())
+    if (output_tensors_.empty()) {
         return nullptr;
+    }
     return logits_index_ < output_tensors_.size() ? output_tensors_[logits_index_] : output_tensors_[0];
 }
 
@@ -1125,6 +1155,85 @@ ModelExecutor& ModelExecutor::operator=(ModelExecutor&& other) noexcept
         other.dump_round_ = 0;
     }
     return *this;
+}
+
+int ParseKvInputLayer(const std::string& name, bool* is_value)
+{
+    *is_value = false;
+    const std::array<std::pair<const char*, bool>, 2> prefixes{std::pair{PAST_KEY_PREFIX, false},
+                                                               std::pair{PAST_VALUE_PREFIX, true}};
+    for (const auto& [prefix, val] : prefixes) {
+        const std::size_t n = std::strlen(prefix);
+        if (name.compare(0, n, prefix) != 0) {
+            continue;
+        }
+        *is_value = val;
+        const std::string suffix = name.substr(n);
+        if (suffix.empty() ||
+            !std::all_of(suffix.begin(), suffix.end(), [](unsigned char c) { return std::isdigit(c) != 0; })) {
+            return -2; // 前缀命中但层数后缀非纯数字
+        }
+        return std::atoi(suffix.c_str());
+    }
+    const std::size_t n = std::strlen(PAST_KEY_VALUES_PREFIX);
+    if (name.compare(0, n, PAST_KEY_VALUES_PREFIX) == 0) {
+        const std::string suffix = name.substr(n);
+        const std::size_t sep = suffix.rfind('_');
+        if (sep == std::string::npos || sep == 0) {
+            return -2; // 后缀缺 <层>_<0|1> 双段结构
+        }
+        const std::string layer = suffix.substr(0, sep);
+        const std::string kv = suffix.substr(sep + 1);
+        if (!std::all_of(layer.begin(), layer.end(), [](unsigned char c) { return std::isdigit(c) != 0; }) ||
+            (kv != "0" && kv != "1")) {
+            return -2; // 层号非纯数字 / k-v 末位非 0|1
+        }
+        *is_value = (kv == "1");
+        return std::atoi(layer.c_str());
+    }
+    return -1;
+}
+
+int ParseStateInputLayer(const std::string& name, int* kind)
+{
+    const std::array<std::pair<const char*, int>, 2> prefixes{std::pair{CONV_STATE_IN_PREFIX, 0},
+                                                              std::pair{R_STATE_IN_PREFIX, 1}};
+    for (const auto& [prefix, k] : prefixes) {
+        const std::size_t n = std::strlen(prefix);
+        if (name.compare(0, n, prefix) != 0) {
+            continue;
+        }
+        *kind = k;
+        const std::string suffix = name.substr(n);
+        if (suffix.empty() ||
+            !std::all_of(suffix.begin(), suffix.end(), [](unsigned char c) { return std::isdigit(c) != 0; })) {
+            return -2; // 前缀命中但层数后缀非纯数字
+        }
+        return std::atoi(suffix.c_str());
+    }
+    return -1;
+}
+
+bool SlidingHeadDimComboValid(int sliding_window, int sw_head_dim, const std::vector<int>& prefill_len) noexcept
+{
+    if (sw_head_dim < 0 || sliding_window < 0) {
+        return false;
+    }
+    if (sw_head_dim == 0) {
+        return true; // 旧契：无组合约束
+    }
+    if (sliding_window <= 0) {
+        return false;
+    }
+    if (prefill_len.empty()) {
+        return false;
+    }
+    for (const int p : prefill_len) {
+        if (p <= 0) {
+            return false;
+        }
+    }
+    return true;
 }
 
 } // namespace cann_local_lm::engine

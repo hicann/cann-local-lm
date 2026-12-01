@@ -112,7 +112,7 @@ The following projects have upstream/downstream dependencies or collaborative re
 - [Security Statement](SECURITY_en.md)
 - [License](LICENSE)
 - [Build Guide](docs/en/build_guide.md)
-- [Affiliated SIG](https://gitcode.com/cann/community/tree/master/CANN/sigs/device-ai)
+- [Affiliated SIG](https://gitcode.com/cann/community/tree/master/CANN/sigs/local-ai)
 
 ## 💬 Feedback and Communication
 

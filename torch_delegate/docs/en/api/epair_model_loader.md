@@ -270,7 +270,7 @@ Status GetGEGraph(ge::Graph *graph) const
 - The constructor must have completed successfully (model initialization succeeded)
 - The `graph` pointer must be non-null and must be a valid Graph object
 - The returned Graph is a copy; the caller owns it
-- **Input shapes may differ from the EP JSON**: after the internal GE Graph is built, the SymPack optimization pass runs (merging redundant Pack nodes, removing dead Data, and reordering Data indices). At this point the number, index, and shape of Data nodes in the graph may all differ from the original input definitions in the EP JSON. To obtain the actual input specifications after optimization (Data node count, index, shape, dtype, placement), iterate over nodes with `type == "Data"` via `ge::Graph::GetAllNodes()` and read their `index` attribute and `TensorDesc`, or export the graph structure with the GE Dump tool. **Do not construct `RunGraph` inputs directly from the input signature in the EP JSON.** For details on how the SymPack optimization pass affects input structure and on the runtime input adaptation mechanism, see [SymPack merge optimization and AssertTensorMetadata filtering](../features/sympack_merge_20260710.md)
+- **Inputs are consistent with the EP JSON**: after the internal GE Graph is built, no additional graph optimization pass runs. The number, index, and shape of Data nodes in the graph are consistent with the input definitions in the EP JSON, and `RunGraph` inputs can be constructed directly from the input signature in the EP JSON
 
 ---
 

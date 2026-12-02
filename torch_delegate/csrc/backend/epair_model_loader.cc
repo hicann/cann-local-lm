@@ -14,7 +14,6 @@
 #include <map>
 #include <memory>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include <ge/ge_api_v2.h>
@@ -22,7 +21,6 @@
 
 #include "backend/epair_archive.h"
 #include "backend/ge_graph_builder.h"
-#include "backend/ge_graph_optimizer.h"
 #include "common/logging/assert_macros.h"
 #include "common/logging/logging.h"
 #include "common/memory_utils.h"
@@ -35,74 +33,6 @@ Status ToTdStatus(const ge::Status status) {
 }
 
 std::atomic<uint32_t> g_next_graph_id{0};
-
-int64_t ReadInt64Scalar(const gert::Tensor &tensor) {
-  const void *addr = tensor.GetAddr();
-  if (addr == nullptr) {
-    TDLOGE("ReadInt64Scalar failed: tensor addr is null");
-    return 0;
-  }
-  return *static_cast<const int64_t *>(addr);
-}
-
-gert::Tensor MakeInt64HostTensor(const std::vector<int64_t> &values) {
-  gert::StorageShape shape;
-  shape.MutableOriginShape().AppendDim(static_cast<int64_t>(values.size()));
-  shape.MutableStorageShape().AppendDim(static_cast<int64_t>(values.size()));
-
-  gert::Tensor tensor;
-  tensor.GetShape() = shape;
-  tensor.SetDataType(ge::DT_INT64);
-  tensor.MutableFormat() = gert::StorageFormat(ge::FORMAT_ND, ge::FORMAT_ND, {});
-
-  const size_t byte_size = values.size() * sizeof(int64_t);
-  gert::TensorData tensor_data(const_cast<int64_t *>(values.data()), nullptr, byte_size, gert::kOnHost);
-  tensor.SetData(std::move(tensor_data));
-  return tensor;
-}
-
-gert::Tensor CloneTensorView(const gert::Tensor &src) {
-  gert::Tensor dst;
-  dst.GetShape() = src.GetShape();
-  dst.SetDataType(src.GetDataType());
-  dst.MutableFormat() = src.GetFormat();
-  dst.MutableTensorData().ShareFrom(src.GetTensorData());
-  return dst;
-}
-
-Status BuildGeInputs(const std::vector<gert::Tensor> &user_inputs, const InputBindingMap &binding_map,
-                     std::vector<gert::Tensor> &ge_inputs, std::vector<std::vector<int64_t>> &packed_storage) {
-  if (binding_map.empty()) {
-    return SUCCESS;
-  }
-
-  ge_inputs.reserve(binding_map.size());
-  for (const auto &binding : binding_map) {
-    if (binding.source_user_indices.size() == 1) {
-      int64_t idx = binding.source_user_indices[0];
-      if (idx < 0 || static_cast<size_t>(idx) >= user_inputs.size()) {
-        TDLOGE("BuildGeInputs failed: user input index %ld out of range (size=%zu)", static_cast<long>(idx),
-               user_inputs.size());
-        return INVALID_PARAM;
-      }
-      ge_inputs.push_back(CloneTensorView(user_inputs[idx]));
-    } else {
-      packed_storage.emplace_back();
-      auto &values = packed_storage.back();
-      values.reserve(binding.source_user_indices.size());
-      for (int64_t idx : binding.source_user_indices) {
-        if (idx < 0 || static_cast<size_t>(idx) >= user_inputs.size()) {
-          TDLOGE("BuildGeInputs failed: user input index %ld in multi-index binding out of range (size=%zu)",
-                 static_cast<long>(idx), user_inputs.size());
-          return INVALID_PARAM;
-        }
-        values.push_back(ReadInt64Scalar(user_inputs[idx]));
-      }
-      ge_inputs.push_back(MakeInt64HostTensor(values));
-    }
-  }
-  return SUCCESS;
-}
 
 // sym 输入（SymInt/SymFloat/SymBool）在图中为 host placement 的 Data 节点，
 // 用户传入的对应 tensor 必须位于 Host 侧；device tensor 会导致 host 侧误读 device 指针。
@@ -227,29 +157,10 @@ class EpairModelLoader::Impl {
 
     TD_CHK_STATUS(ValidateSymInputPlacements(inputs, sym_user_indices_));
 
-    if (input_binding_map_.empty()) {
-      const ge::Status ge_status = session_->RunGraphWithStreamAsync(graph_id_, stream, inputs, outputs);
-      if (ge_status != ge::SUCCESS) {
-        TDLOGE(
-            "RunModelWithStreamAsync failed: RunGraphWithStreamAsync error (input_binding_map_ empty, direct user "
-            "inputs), return ge_status=%u, graph_id=%u",
-            ge_status, graph_id_);
-        return ToTdStatus(ge_status);
-      }
-      run_mode_ = RunMode::kAsync;
-      return SUCCESS;
-    }
-
-    std::vector<gert::Tensor> ge_inputs;
-    std::vector<std::vector<int64_t>> packed_storage;
-    TD_CHK_STATUS(BuildGeInputs(inputs, input_binding_map_, ge_inputs, packed_storage));
-
-    const ge::Status ge_status = session_->RunGraphWithStreamAsync(graph_id_, stream, ge_inputs, outputs);
+    const ge::Status ge_status = session_->RunGraphWithStreamAsync(graph_id_, stream, inputs, outputs);
     if (ge_status != ge::SUCCESS) {
-      TDLOGE(
-          "RunModelWithStreamAsync failed: RunGraphWithStreamAsync error (with input binding map), return "
-          "ge_status=%u, graph_id=%u",
-          ge_status, graph_id_);
+      TDLOGE("RunModelWithStreamAsync failed: RunGraphWithStreamAsync error, return ge_status=%u, graph_id=%u",
+             ge_status, graph_id_);
       return ToTdStatus(ge_status);
     }
     run_mode_ = RunMode::kAsync;
@@ -273,27 +184,9 @@ class EpairModelLoader::Impl {
 
     TD_CHK_STATUS(ValidateSymInputPlacements(inputs, sym_user_indices_));
 
-    if (input_binding_map_.empty()) {
-      const ge::Status ge_status = session_->RunGraph(graph_id_, inputs, outputs);
-      if (ge_status != ge::SUCCESS) {
-        TDLOGE(
-            "RunModel failed: RunGraph error (input_binding_map_ empty, direct user inputs), return ge_status=%u, "
-            "graph_id=%u",
-            ge_status, graph_id_);
-        return ToTdStatus(ge_status);
-      }
-      run_mode_ = RunMode::kSync;
-      return SUCCESS;
-    }
-
-    std::vector<gert::Tensor> ge_inputs;
-    std::vector<std::vector<int64_t>> packed_storage;
-    TD_CHK_STATUS(BuildGeInputs(inputs, input_binding_map_, ge_inputs, packed_storage));
-
-    const ge::Status ge_status = session_->RunGraph(graph_id_, ge_inputs, outputs);
+    const ge::Status ge_status = session_->RunGraph(graph_id_, inputs, outputs);
     if (ge_status != ge::SUCCESS) {
-      TDLOGE("RunModel failed: RunGraph error (with input binding map), return ge_status=%u, graph_id=%u", ge_status,
-             graph_id_);
+      TDLOGE("RunModel failed: RunGraph error, return ge_status=%u, graph_id=%u", ge_status, graph_id_);
       return ToTdStatus(ge_status);
     }
     run_mode_ = RunMode::kSync;
@@ -358,7 +251,7 @@ class EpairModelLoader::Impl {
       return;
     }
 
-    graph_ = builder.Build(input_binding_map_, &sym_user_indices_);
+    graph_ = builder.Build(&sym_user_indices_);
     if (graph_ == nullptr) {
       TDLOGE("Initialize failed: graph build failed");
       init_status_ = FAILED;
@@ -376,7 +269,6 @@ class EpairModelLoader::Impl {
   bool compiled_flag_ = false;
   bool loaded_flag_ = false;
   RunMode run_mode_ = RunMode::kIdle;
-  InputBindingMap input_binding_map_;
   std::vector<int64_t> sym_user_indices_;
   std::shared_ptr<ge::Graph> graph_;
   std::shared_ptr<ge::GeSession> session_;

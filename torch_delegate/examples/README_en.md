@@ -11,7 +11,6 @@ This directory contains end-to-end validation examples for TorchDelegate, coveri
 | [`export_and_load_example`](./export_and_load_example/) | Minimal C++ integration: load an `.epair`, build a GE Graph, run inference, and compare accuracy against eager |
 | [`inplace_input`](./inplace_input/) | Inplace input behavior consistency check: compares the `torch.export` / `AOTI` / `torch.compile` / `torch_delegate epair` paths |
 | [`sym_int_case`](./sym_int_case/) | Fallback mechanism support for dynamic/static non-tensor inputs (`int scale`, dynamic `batch_size`) |
-| [`sym_pack_optimization_case`](./sym_pack_optimization_case/) | Sym Pack optimization check: compares torchair `optimize_sym_pack` (removes redundant Packs) with epair export + C++ loading and inference |
 | [`assert_tensor_metadata_demo`](./assert_tensor_metadata_demo/) | Demonstrates how to remove the `aten._assert_tensor_metadata` nodes that `torch.export` inserts automatically, then export an epair and load and run it on the C++ side |
 | [`accuracy_compare`](./accuracy_compare/) | End-to-end accuracy comparison (Reference vs Delegate) using the BeamSearch model to verify numerical consistency on the NPU |
 | [`inplace_return_case`](./inplace_return_case/) | Fallback codegen correctness for the combination of inplace inputs and tensor return values |
@@ -66,7 +65,6 @@ CASES=(
   "export_and_load_example|run.sh|enabled"
   "inplace_input|run.sh|enabled"
   "sym_int_case|run.sh|enabled"
-  "sym_pack_optimization_case|run.sh|enabled"
   "assert_tensor_metadata_demo|run.sh|enabled"
   "accuracy_compare|run.sh|ignored"
   "fallback_inplace_optional_case|run.sh|enabled"

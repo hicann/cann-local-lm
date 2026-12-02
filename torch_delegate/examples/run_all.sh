@@ -40,7 +40,6 @@ CASES=(
   "export_and_load_example|run.sh|enabled"
   "inplace_input|run.sh|enabled"
   "sym_int_case|run.sh|enabled"
-  "sym_pack_optimization_case|run.sh|enabled"
   "assert_tensor_metadata_demo|run.sh|enabled"
   "accuracy_compare|run.sh|ignored"
   "fallback_inplace_optional_case|run.sh|enabled"

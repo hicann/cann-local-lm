@@ -47,7 +47,6 @@ Status RunModel(const std::vector<gert::Tensor> &inputs, std::vector<gert::Tenso
 
 - **ABI boundary**: `epair_model_loader.h` is an external ABI boundary. `RunModel` uses only already-exposed types (`std::vector<gert::Tensor>`, `Status`) and is a new non-virtual member function (a PIMPL class), so it does not break the existing ABI
 - **Precondition state checks**: Consistent with the asynchronous interface — when `init_status_ != SUCCESS`, the initialization error code is passed through; when the model is not loaded (`CompileAndLoad` not called or failed), `FAILED` is returned and an ERROR log is printed
-- **SymPack input adaptation reuse**: When `input_binding_map_` is non-empty, `BuildGeInputs` is reused to bind/pack user inputs into GE inputs, with behavior identical to the asynchronous interface
 - **No stream parameter**: Aligned with the GE `RunGraph` semantics, no additional stream parameter or synchronization combination logic is introduced, avoiding over-design
 - **Mutual exclusion constraint**: Aligned with GE `RunGraph`, `RunModel` and `RunModelWithStreamAsync` are mutually exclusive; the same model cannot mix synchronous and asynchronous interfaces. GE `GeSession` has an internal execution mode check (`CheckRunMode`), but its error is hard to diagnose; therefore a defensive check is added at the `EpairModelLoader` layer — `Impl` records the interface mode (synchronous/asynchronous) of the first successful execution, after which a call to the other interface is intercepted before reaching GE, returning `FAILED` and printing a clear log explaining that the two interfaces are mutually exclusive, with UT cases added
 - **Concurrency constraint**: This interface wraps GE's synchronous `RunGraph`; multi-instance concurrency behavior is governed by that GE interface; the same instance does not support multi-threaded concurrent calls
@@ -64,10 +63,7 @@ Status RunModel(const std::vector<gert::Tensor> &inputs, std::vector<gert::Tenso
 RunModel(inputs, outputs)
     │ Check init_status_ / loaded_flag_ / run_mode_ (mutually exclusive with the async interface; mixing them is rejected with an error)
     ▼
-input_binding_map_ empty?
-    ├─ Yes → session_->RunGraph(graph_id_, inputs, outputs)
-    └─ No  → BuildGeInputs() constructs ge_inputs
-            → session_->RunGraph(graph_id_, ge_inputs, outputs)
+session_->RunGraph(graph_id_, inputs, outputs)
     ▼
 ge::Status → td::Status mapping (print TDLOGE on failure)
 ```
@@ -84,14 +80,13 @@ ge::Status → td::Status mapping (print TDLOGE on failure)
 |------|--------|------|
 | Construction failure (archive parsing / Graph construction failure) | Pass through `init_status_` (`INVALID_PARAM` / `FAILED`) | Consistent with existing interfaces |
 | Model not loaded | `FAILED` | `TDLOGE` prints "model is not loaded" |
-| `BuildGeInputs` input index out of range | `INVALID_PARAM` | `TDLOGE` prints the out-of-range index |
 | `ge::GeSession::RunGraph` failure | `ToTdStatus(ge_status)` | `TDLOGE` prints ge_status and graph_id |
 
 ---
 
 ## Non-Functional Requirements
 
-- **Maintainability**: `RunModel` and `RunModelWithStreamAsync` share the state checks, input adaptation (`BuildGeInputs`), and error mapping (`ToTdStatus`) logic, with no new abstraction layer
+- **Maintainability**: `RunModel` and `RunModelWithStreamAsync` share the state checks and error mapping (`ToTdStatus`) logic, with no new abstraction layer
 - **Testability**: The GE stub adds a `RunGraph` stub implementation, reusing the existing `SetRunGraphStatus` fault injection entry
 - **Compatibility**: Only adds an interface; it does not modify the `.epair` format, existing interface signatures, or behavior; existing user code requires no changes
 
@@ -114,7 +109,6 @@ ge::Status → td::Status mapping (print TDLOGE on failure)
 | Functional | Execution failure propagation | Call `SetRunGraphStatus(ge::FAILED)` then execute → returns `FAILED` | UT |
 | Functional | Mutual exclusion with async interface (defensive) | On the same instance, call `RunModelWithStreamAsync` successfully first, then call `RunModel` → returns `FAILED` and prints the mutual-exclusion log | UT |
 | Functional | Reverse mutual exclusion of async interface (defensive) | On the same instance, call `RunModel` successfully first, then call `RunModelWithStreamAsync` → returns `FAILED` and prints the mutual-exclusion log | UT |
-| Functional | SymPack input adaptation | An epair containing `InputBindingMap` goes through the `BuildGeInputs` path, with output consistent with the async interface | ST (`examples/sym_pack_optimization_case`) |
 | Functional | Host/Device-side input | Execute with Host-side and Device-side data as input respectively → both succeed with consistent results | ST (real device) |
 | Functional | Automatic output memory allocation | Pass an empty vector for `outputs` → GE allocates Host memory and assigns and returns it, directly readable | ST (real device) |
 | End-to-end | Sync/async output consistency | On a real device, load the same model into two instances, one executing `RunModel` and the other `RunModelWithStreamAsync` + `aclrtSynchronizeStream` (the two interfaces are mutually exclusive and cannot be mixed on the same instance); max‖diff‖=0 | ST |

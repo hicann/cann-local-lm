@@ -11,7 +11,6 @@
 | [`export_and_load_example`](./export_and_load_example/) | 最小C++接入示例：加载 `.epair`、构建GE Graph、执行推理并与eager精度对比 |
 | [`inplace_input`](./inplace_input/) | Inplace输入操作行为一致性验证：对比 `torch.export` / `AOTI` / `torch.compile` / `torch_delegate epair` 四种路径 |
 | [`sym_int_case`](./sym_int_case/) | Fallback机制对动态/静态非Tensor输入的支持验证（`int scale`、动态 `batch_size`） |
-| [`sym_pack_optimization_case`](./sym_pack_optimization_case/) | Sym Pack优化验证：对比torchair `optimize_sym_pack` 消除冗余Pack与epair导出+ C++加载推理两条路径 |
 | [`assert_tensor_metadata_demo`](./assert_tensor_metadata_demo/) | 演示 `torch.export` 自动插入的 `aten._assert_tensor_metadata` 节点的移除方法，并导出epair在C++侧加载执行 |
 | [`accuracy_compare`](./accuracy_compare/) | 端到端精度对比（Reference vs Delegate），使用BeamSearch模型验证NPU上的数值一致性 |
 | [`inplace_return_case`](./inplace_return_case/) | Inplace输入+ Tensor返回值组合场景的Fallback codegen正确性验证 |
@@ -66,7 +65,6 @@ CASES=(
   "export_and_load_example|run.sh|enabled"
   "inplace_input|run.sh|enabled"
   "sym_int_case|run.sh|enabled"
-  "sym_pack_optimization_case|run.sh|enabled"
   "assert_tensor_metadata_demo|run.sh|enabled"
   "accuracy_compare|run.sh|ignored"
   "fallback_inplace_optional_case|run.sh|enabled"

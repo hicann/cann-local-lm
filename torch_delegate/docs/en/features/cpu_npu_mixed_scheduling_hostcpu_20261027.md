@@ -688,7 +688,7 @@ So one HostCpu implementation is generated per operator type (dedup by op type);
 **Phase B · Load and graph build (C++)**
 
 5. `EpairModelLoader` construction: read archive → `FallbackCodegen::GenerateFromModelJson` (generate HostCpu variants, one g++ compile, dlopen registration) → `ParsedModel::Parse` → weight loading;
-6. `GeGraphBuilder::Build()`: ownership recap (logged only when CPU nodes exist) → `PreparePlaceholders` → `PlanNodes` (three-way dispatch) → `BindDeferredOutputs` → `BindDeferredEdges` → `FinalizeGraph` → `NormalizeGraph` → `GeGraphOptimizer::Optimize`;
+6. `GeGraphBuilder::Build()`: ownership recap (logged only when CPU nodes exist) → `PreparePlaceholders` → `PlanNodes` (three-way dispatch) → `BindDeferredOutputs` → `BindDeferredEdges` → `FinalizeGraph` → `NormalizeGraph`;
 7. `CompileAndLoad`: `GeSession::AddGraph` → `CompileGraph` → `LoadGraph`.
 
 **Phase C · Compile (GE)**

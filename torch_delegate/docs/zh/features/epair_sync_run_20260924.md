@@ -47,7 +47,6 @@ Status RunModel(const std::vector<gert::Tensor> &inputs, std::vector<gert::Tenso
 
 - **ABI边界**：`epair_model_loader.h` 为对外ABI边界，`RunModel` 仅使用已暴露类型（`std::vector<gert::Tensor>`、`Status`），且为新增非虚成员函数（PIMPL类），不破坏既有ABI
 - **前置状态检查**：与异步接口一致——`init_status_ != SUCCESS` 时透传初始化错误码；模型未加载（`CompileAndLoad` 未调用或失败）时返回 `FAILED` 并打印ERROR日志
-- **SymPack输入适配复用**：`input_binding_map_` 非空时，复用 `BuildGeInputs` 完成用户输入到GE输入的绑定/打包，行为与异步接口完全一致
 - **无stream参数**：对齐GE `RunGraph` 语义，不引入额外stream参数与同步组合逻辑，避免过度设计
 - **互斥约束**：对齐GE `RunGraph`，`RunModel` 与 `RunModelWithStreamAsync` 互斥，同一模型不可混用同步与异步接口执行。GE `GeSession` 内部有执行模式检查（`CheckRunMode`），但其报错不易定位；为此 `EpairModelLoader` 层增加防呆校验——`Impl` 内记录首次成功执行的接口模式（同步/异步），此后另一接口的调用在进入GE前即被拦截，返回 `FAILED` 并打印明确日志提示两接口互斥，并为其补充UT用例
 - **并发约束**：本接口封装GE同步 `RunGraph`，多实例并发行为受GE该接口约束；同一实例不支持多线程并发调用
@@ -64,10 +63,7 @@ Status RunModel(const std::vector<gert::Tensor> &inputs, std::vector<gert::Tenso
 RunModel(inputs, outputs)
     │ 检查 init_status_ / loaded_flag_ / run_mode_（与异步接口互斥，混用直接报错拒绝）
     ▼
-input_binding_map_ 为空？
-    ├─ 是 → session_->RunGraph(graph_id_, inputs, outputs)
-    └─ 否 → BuildGeInputs() 构造 ge_inputs
-            → session_->RunGraph(graph_id_, ge_inputs, outputs)
+session_->RunGraph(graph_id_, inputs, outputs)
     ▼
 ge::Status → td::Status 映射（失败打印 TDLOGE）
 ```
@@ -84,14 +80,13 @@ ge::Status → td::Status 映射（失败打印 TDLOGE）
 |------|--------|------|
 | 构造失败（归档解析 / Graph构建失败） | 透传 `init_status_`（`INVALID_PARAM` / `FAILED`） | 与既有接口一致 |
 | 模型未加载 | `FAILED` | `TDLOGE` 打印 "model is not loaded" |
-| `BuildGeInputs` 输入索引越界 | `INVALID_PARAM` | `TDLOGE` 打印越界索引 |
 | `ge::GeSession::RunGraph` 失败 | `ToTdStatus(ge_status)` | `TDLOGE` 打印ge_status与graph_id |
 
 ---
 
 ## 非功能需求
 
-- **可维护性**：`RunModel` 与 `RunModelWithStreamAsync` 共享状态检查、输入适配（`BuildGeInputs`）和错误映射（`ToTdStatus`）逻辑，无新增抽象层
+- **可维护性**：`RunModel` 与 `RunModelWithStreamAsync` 共享状态检查和错误映射（`ToTdStatus`）逻辑，无新增抽象层
 - **可测试性**：GE stub补充 `RunGraph` 桩实现，复用既有 `SetRunGraphStatus` 注错入口
 - **兼容性**：仅新增接口，不修改 `.epair` 格式、既有接口签名与行为；老用户代码无需任何改动
 
@@ -114,7 +109,6 @@ ge::Status → td::Status 映射（失败打印 TDLOGE）
 | 功能 | 执行失败传播 | `SetRunGraphStatus(ge::FAILED)` 后执行 → 返回 `FAILED` | UT |
 | 功能 | 与异步接口互斥（防呆） | 同一实例先 `RunModelWithStreamAsync` 成功后再调 `RunModel` → 返回 `FAILED` 并打印互斥日志 | UT |
 | 功能 | 异步接口反向互斥（防呆） | 同一实例先 `RunModel` 成功后再调 `RunModelWithStreamAsync` → 返回 `FAILED` 并打印互斥日志 | UT |
-| 功能 | SymPack输入适配 | 含 `InputBindingMap` 的epair走 `BuildGeInputs` 路径，输出与异步接口一致 | ST（`examples/sym_pack_optimization_case`） |
 | 功能 | Host/Device侧输入 | 分别以Host侧、Device侧数据作为输入执行 → 均成功且结果一致 | ST（真机） |
 | 功能 | 输出内存自动分配 | `outputs` 传空vector → GE分配Host内存赋值返回，可直接读取 | ST（真机） |
 | 端到端 | 同步/异步输出一致性 | 真机同一模型分别加载两个实例，一个执行 `RunModel`、另一个执行 `RunModelWithStreamAsync` + `aclrtSynchronizeStream`（两接口互斥，不可在同一实例混用），输出max‖diff‖=0 | ST |

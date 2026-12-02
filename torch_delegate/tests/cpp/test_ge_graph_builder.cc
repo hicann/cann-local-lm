@@ -18,7 +18,6 @@
 
 #include "backend/epair_archive.h"
 #include "backend/ge_graph_builder.h"
-#include "backend/ge_graph_optimizer.h"
 #include "backend/host_cpu_capability.h"
 #include "cann_stub/cann_stub_control.h"
 #include "common/logging/assert_macros.h"
@@ -191,8 +190,7 @@ TEST_F(GeGraphBuilderTest, BuildsSimpleAnnotatedGraph) {
   td::GeGraphBuilder builder(archive, builder_status);
   ASSERT_EQ(builder_status, td::SUCCESS);
 
-  td::InputBindingMap binding_map;
-  auto graph = builder.Build(binding_map);
+  auto graph = builder.Build();
   ASSERT_NE(graph, nullptr);
 }
 
@@ -202,8 +200,7 @@ TEST_F(GeGraphBuilderTest, BuildsAnnotatedMixedGraphWithFallbackNode) {
   td::GeGraphBuilder builder(archive, builder_status);
   ASSERT_EQ(builder_status, td::SUCCESS);
 
-  td::InputBindingMap binding_map;
-  auto graph = builder.Build(binding_map);
+  auto graph = builder.Build();
   ASSERT_EQ(graph, nullptr);
 }
 
@@ -213,8 +210,7 @@ TEST_F(GeGraphBuilderTest, BuildsAnnotatedGraphWithConverterNoOp) {
   td::GeGraphBuilder builder(archive, builder_status);
   ASSERT_EQ(builder_status, td::SUCCESS);
 
-  td::InputBindingMap binding_map;
-  auto graph = builder.Build(binding_map);
+  auto graph = builder.Build();
   ASSERT_NE(graph, nullptr);
 }
 
@@ -224,8 +220,7 @@ TEST_F(GeGraphBuilderTest, BuildsAnnotatedGraphWithMultiInputConverterNoOp) {
   td::GeGraphBuilder builder(archive, builder_status);
   ASSERT_EQ(builder_status, td::SUCCESS);
 
-  td::InputBindingMap binding_map;
-  auto graph = builder.Build(binding_map);
+  auto graph = builder.Build();
   ASSERT_NE(graph, nullptr);
 }
 
@@ -235,8 +230,7 @@ TEST_F(GeGraphBuilderTest, BuildsAnnotatedGraphWithSupportedAttrTypes) {
   td::GeGraphBuilder builder(archive, builder_status);
   ASSERT_EQ(builder_status, td::SUCCESS);
 
-  td::InputBindingMap binding_map;
-  auto graph = builder.Build(binding_map);
+  auto graph = builder.Build();
   ASSERT_NE(graph, nullptr);
 }
 
@@ -249,8 +243,7 @@ TEST_F(GeGraphBuilderTest, DISABLED_BuildsAnnotatedFallbackGraphWithAttrPayload)
   td::GeGraphBuilder builder(archive, builder_status);
   ASSERT_EQ(builder_status, td::SUCCESS);
 
-  td::InputBindingMap binding_map;
-  auto graph = builder.Build(binding_map);
+  auto graph = builder.Build();
   ASSERT_NE(graph, nullptr);
 }
 
@@ -260,8 +253,7 @@ TEST_F(GeGraphBuilderTest, BuildsAnnotatedGraphWithDynamicConcatPrefixInference)
   td::GeGraphBuilder builder(archive, builder_status);
   ASSERT_EQ(builder_status, td::SUCCESS);
 
-  td::InputBindingMap binding_map;
-  auto graph = builder.Build(binding_map);
+  auto graph = builder.Build();
   ASSERT_NE(graph, nullptr);
 }
 
@@ -271,8 +263,7 @@ TEST_F(GeGraphBuilderTest, SkipsAssertTensorMetadataNodes) {
   td::GeGraphBuilder builder(archive, builder_status);
   ASSERT_EQ(builder_status, td::SUCCESS);
 
-  td::InputBindingMap binding_map;
-  auto graph = builder.Build(binding_map);
+  auto graph = builder.Build();
   ASSERT_NE(graph, nullptr);
 }
 
@@ -282,8 +273,7 @@ TEST_F(GeGraphBuilderTest, RejectsAnnotatedGraphWithInvalidDynamicConcatPrefix) 
   td::GeGraphBuilder builder(archive, builder_status);
   ASSERT_EQ(builder_status, td::SUCCESS);
 
-  td::InputBindingMap binding_map;
-  auto graph = builder.Build(binding_map);
+  auto graph = builder.Build();
   EXPECT_EQ(graph, nullptr);
 }
 
@@ -296,8 +286,7 @@ TEST_F(GeGraphBuilderTest, DISABLED_BuildsAnnotatedAutoFunctionalizedGraph) {
   td::GeGraphBuilder builder(archive, builder_status);
   ASSERT_EQ(builder_status, td::SUCCESS);
 
-  td::InputBindingMap binding_map;
-  auto graph = builder.Build(binding_map);
+  auto graph = builder.Build();
   ASSERT_NE(graph, nullptr);
 }
 
@@ -317,8 +306,7 @@ TEST_F(GeGraphBuilderTest, DISABLED_RejectsFallbackNodeWithNonTensorInput) {
   td::GeGraphBuilder builder(archive, builder_status);
   ASSERT_EQ(builder_status, td::SUCCESS);
 
-  td::InputBindingMap binding_map;
-  auto graph = builder.Build(binding_map);
+  auto graph = builder.Build();
   EXPECT_EQ(graph, nullptr);
 }
 
@@ -328,8 +316,7 @@ TEST_F(GeGraphBuilderTest, RejectsConverterNoOpWithMetaMismatch) {
   td::GeGraphBuilder builder(archive, builder_status);
   ASSERT_EQ(builder_status, td::SUCCESS);
 
-  td::InputBindingMap binding_map;
-  auto graph = builder.Build(binding_map);
+  auto graph = builder.Build();
   EXPECT_EQ(graph, nullptr);
 }
 
@@ -339,8 +326,7 @@ TEST_F(GeGraphBuilderTest, BuildsAnnotatedGraphWithInlineConst) {
   td::GeGraphBuilder builder(archive, builder_status);
   ASSERT_EQ(builder_status, td::SUCCESS);
 
-  td::InputBindingMap binding_map;
-  auto graph = builder.Build(binding_map);
+  auto graph = builder.Build();
   ASSERT_NE(graph, nullptr);
 }
 
@@ -351,8 +337,7 @@ TEST_F(GeGraphBuilderTest, BuildsAnnotatedGraphWithInlineScalarConst) {
   td::GeGraphBuilder builder(archive, builder_status);
   ASSERT_EQ(builder_status, td::SUCCESS);
 
-  td::InputBindingMap binding_map;
-  auto graph = builder.Build(binding_map);
+  auto graph = builder.Build();
   ASSERT_NE(graph, nullptr);
 }
 
@@ -362,8 +347,7 @@ TEST_F(GeGraphBuilderTest, RejectsInlineConstWithMalformedPayload) {
   td::GeGraphBuilder builder(archive, builder_status);
   ASSERT_EQ(builder_status, td::SUCCESS);
 
-  td::InputBindingMap binding_map;
-  auto graph = builder.Build(binding_map);
+  auto graph = builder.Build();
   EXPECT_EQ(graph, nullptr);
 }
 
@@ -373,8 +357,7 @@ TEST_F(GeGraphBuilderTest, RejectsInlineConstWithOutputDescMismatch) {
   td::GeGraphBuilder builder(archive, builder_status);
   ASSERT_EQ(builder_status, td::SUCCESS);
 
-  td::InputBindingMap binding_map;
-  auto graph = builder.Build(binding_map);
+  auto graph = builder.Build();
   EXPECT_EQ(graph, nullptr);
 }
 
@@ -391,8 +374,7 @@ TEST_F(GeGraphBuilderTest, BuildsGraphWithSymIntInput) {
   td::GeGraphBuilder builder(archive, builder_status);
   ASSERT_EQ(builder_status, td::SUCCESS);
 
-  td::InputBindingMap binding_map;
-  auto graph = builder.Build(binding_map);
+  auto graph = builder.Build();
   ASSERT_NE(graph, nullptr);
 }
 
@@ -402,8 +384,7 @@ TEST_F(GeGraphBuilderTest, BuildsGraphWithConstantInput) {
   td::GeGraphBuilder builder(archive, builder_status);
   ASSERT_EQ(builder_status, td::SUCCESS);
 
-  td::InputBindingMap binding_map;
-  auto graph = builder.Build(binding_map);
+  auto graph = builder.Build();
   ASSERT_NE(graph, nullptr);
 }
 
@@ -413,8 +394,7 @@ TEST_F(GeGraphBuilderTest, BuildsGraphWithDynamicDimSymbols) {
   td::GeGraphBuilder builder(archive, builder_status);
   ASSERT_EQ(builder_status, td::SUCCESS);
 
-  td::InputBindingMap binding_map;
-  auto graph = builder.Build(binding_map);
+  auto graph = builder.Build();
   ASSERT_NE(graph, nullptr);
 }
 
@@ -424,8 +404,7 @@ TEST_F(GeGraphBuilderTest, BuildsGraphWithScalarFallbackNode) {
   td::GeGraphBuilder builder(archive, builder_status);
   ASSERT_EQ(builder_status, td::SUCCESS);
 
-  td::InputBindingMap binding_map;
-  auto graph = builder.Build(binding_map);
+  auto graph = builder.Build();
 }
 
 // 标量参数的 JSON 类型与声明不符（use_gelu 的 as_bool 不是布尔）：HostCpu 节点带 ascend_ir，
@@ -473,8 +452,7 @@ TEST_F(GeGraphBuilderTest, BuildsWithSymFloatAndSymBoolInputs) {
   td::GeGraphBuilder builder(archive, builder_status);
   ASSERT_EQ(builder_status, td::SUCCESS);
 
-  td::InputBindingMap binding_map;
-  auto graph = builder.Build(binding_map);
+  auto graph = builder.Build();
   ASSERT_NE(graph, nullptr);
 }
 
@@ -484,8 +462,7 @@ TEST_F(GeGraphBuilderTest, BuildsWithTensorConstantPlaceholder) {
   td::GeGraphBuilder builder(archive, builder_status);
   ASSERT_EQ(builder_status, td::SUCCESS);
 
-  td::InputBindingMap binding_map;
-  auto graph = builder.Build(binding_map);
+  auto graph = builder.Build();
   ASSERT_NE(graph, nullptr);
 }
 
@@ -495,8 +472,7 @@ TEST_F(GeGraphBuilderTest, BuildReturnsNullptrForNotFullyOffloaded) {
   td::GeGraphBuilder builder(archive, builder_status);
   ASSERT_EQ(builder_status, td::SUCCESS);
 
-  td::InputBindingMap binding_map;
-  auto graph = builder.Build(binding_map);
+  auto graph = builder.Build();
   EXPECT_EQ(graph, nullptr);
 }
 
@@ -506,8 +482,7 @@ TEST_F(GeGraphBuilderTest, BuildReturnsNullptrForUninitializedBuilder) {
   td::GeGraphBuilder builder(archive, builder_status);
   EXPECT_NE(builder_status, td::SUCCESS);
 
-  td::InputBindingMap binding_map;
-  auto graph = builder.Build(binding_map);
+  auto graph = builder.Build();
   EXPECT_EQ(graph, nullptr);
 }
 
@@ -550,8 +525,7 @@ TEST_F(GeGraphBuilderTest, BuildsAnnotatedHostCpuGraph) {
   td::GeGraphBuilder builder(archive, builder_status);
   ASSERT_EQ(builder_status, td::SUCCESS);
 
-  td::InputBindingMap binding_map;
-  auto graph = builder.Build(binding_map);
+  auto graph = builder.Build();
   ASSERT_NE(graph, nullptr) << "CPU fallback node (device=cpu) must join the same ge::Graph";
 
   // CPU 节点经 FallbackNodePlanner(kPlacementHost) 入图，张量输入为 host placement。
@@ -586,8 +560,7 @@ TEST_F(GeGraphBuilderTest, BuildsHostCpuGraphWithSameOpDifferentStaticShapes) {
   td::GeGraphBuilder builder(archive, builder_status);
   ASSERT_EQ(builder_status, td::SUCCESS);
 
-  td::InputBindingMap binding_map;
-  auto graph = builder.Build(binding_map);
+  auto graph = builder.Build();
   ASSERT_NE(graph, nullptr) << "same CPU op at different static shapes must build successfully";
 
   std::vector<ge::GNode> relu_nodes;
@@ -624,8 +597,7 @@ TEST_F(GeGraphBuilderTest, BuildsHostCpuGraphWithNon4ByteUserDataInputs) {
   td::GeGraphBuilder builder(archive, builder_status);
   ASSERT_EQ(builder_status, td::SUCCESS);
 
-  td::InputBindingMap binding_map;
-  auto graph = builder.Build(binding_map);
+  auto graph = builder.Build();
   ASSERT_NE(graph, nullptr) << "HostCpu user Data inputs of 8/2-byte dtype must not be rejected";
 
   size_t relu_nodes = 0;
@@ -652,8 +624,7 @@ TEST_F(GeGraphBuilderTest, HostCpuDefaultArgsAlignBySchemaName) {
   td::GeGraphBuilder builder(archive, builder_status);
   ASSERT_EQ(builder_status, td::SUCCESS);
 
-  td::InputBindingMap binding_map;
-  auto graph = builder.Build(binding_map);
+  auto graph = builder.Build();
   ASSERT_NE(graph, nullptr) << "omitted default params must not break HostCpu graph build";
 
   ge::AscendString found_type;
@@ -675,8 +646,7 @@ TEST_F(GeGraphBuilderTest, PureNpuGraphBuildsUnaffected) {
   td::GeGraphBuilder builder(archive, builder_status);
   ASSERT_EQ(builder_status, td::SUCCESS);
 
-  td::InputBindingMap binding_map;
-  auto graph = builder.Build(binding_map);
+  auto graph = builder.Build();
   ASSERT_NE(graph, nullptr) << "Pure NPU epair must build exactly as before the HostCpu feature";
 }
 

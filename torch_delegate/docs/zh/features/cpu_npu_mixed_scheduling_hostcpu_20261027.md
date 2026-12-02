@@ -690,7 +690,7 @@ struct ParsedAscendIr {
 **阶段 B · 加载与构图期（C++）**
 
 5. `EpairModelLoader` 构造：读归档 → `FallbackCodegen::GenerateFromModelJson`（生成 HostCpu 变体、一次 g++ 编译、dlopen 注册）→ `ParsedModel::Parse` → 权重加载；
-6. `GeGraphBuilder::Build()`：归属复述（含 CPU 节点时输出，仅日志）→ `PreparePlaceholders` → `PlanNodes`（三分派）→ `BindDeferredOutputs` → `BindDeferredEdges` → `FinalizeGraph` → `NormalizeGraph` → `GeGraphOptimizer::Optimize`；
+6. `GeGraphBuilder::Build()`：归属复述（含 CPU 节点时输出，仅日志）→ `PreparePlaceholders` → `PlanNodes`（三分派）→ `BindDeferredOutputs` → `BindDeferredEdges` → `FinalizeGraph` → `NormalizeGraph`；
 7. `CompileAndLoad`：`GeSession::AddGraph` → `CompileGraph` → `LoadGraph`。
 
 **阶段 C · 编译期（GE）**

@@ -30,7 +30,6 @@
 #include "common/logging/logging.h"
 #include "common/memory_utils.h"
 #include "common/pt2_type_constants.h"
-#include "backend/ge_graph_optimizer.h"
 #include "backend/graph_build_utils.h"
 #include "backend/host_cpu_capability.h"
 #include "backend/plan_converter_node.h"
@@ -621,7 +620,7 @@ Status GeGraphBuilder::NormalizeGraph() {
   return SUCCESS;
 }
 
-std::shared_ptr<ge::Graph> GeGraphBuilder::Build(InputBindingMap &binding_map, std::vector<int64_t> *sym_user_indices) {
+std::shared_ptr<ge::Graph> GeGraphBuilder::Build(std::vector<int64_t> *sym_user_indices) {
   TDLOGI("Build enter: path=%s", archive_.Path());
   TD_ASSERT_TRUE(initialized_, "Build failed: builder not initialized");
 
@@ -647,8 +646,6 @@ std::shared_ptr<ge::Graph> GeGraphBuilder::Build(InputBindingMap &binding_map, s
   TD_ASSERT_TRUE(FinalizeGraph() == SUCCESS, "Build failed at FinalizeGraph");
 
   TD_ASSERT_TRUE(NormalizeGraph() == SUCCESS, "Build failed at NormalizeGraph");
-
-  TD_ASSERT_TRUE(GeGraphOptimizer::Optimize(*ctx_.graph, binding_map) == SUCCESS, "Build failed at OptimizeGraph");
 
   if (sym_user_indices != nullptr) {
     *sym_user_indices = ctx_.sym_user_indices;

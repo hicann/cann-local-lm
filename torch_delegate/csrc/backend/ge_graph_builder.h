@@ -9,6 +9,7 @@
  */
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -17,7 +18,6 @@
 
 #include "backend/aten_schema_resolver.h"
 #include "backend/aten_tensor_desc_mapper.h"
-#include "backend/ge_graph_optimizer.h"
 #include "backend/ge_weight_loader.h"
 #include "backend/graph_build_context.h"
 #include "backend/parsed_model.h"
@@ -34,7 +34,7 @@ class GeGraphBuilder {
 
   // sym_user_indices（可选出参）：sym 输入（host placement Data 节点）对应的用户输入索引，
   // 运行期用于校验用户传入的 tensor 必须位于 Host 侧
-  std::shared_ptr<ge::Graph> Build(InputBindingMap &binding_map, std::vector<int64_t> *sym_user_indices = nullptr);
+  std::shared_ptr<ge::Graph> Build(std::vector<int64_t> *sym_user_indices = nullptr);
   bool IsFullyOffloaded() const noexcept;
 
  private:

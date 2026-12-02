@@ -9,10 +9,12 @@
  */
 #include "backend/parse_ascend_ir.h"
 
+#include <optional>
 #include <string>
 
 #include <nlohmann/json.hpp>
 
+#include "common/json_parse_utils.h"
 #include "common/logging/assert_macros.h"
 #include "common/logging/logging.h"
 
@@ -65,7 +67,12 @@ Status ParseOpDesc(const OrderedJson &desc, const std::string &context, ParsedAs
     if (dim.is_array()) {
       for (const auto &item : dim) {
         if (item.is_string()) {
-          parsed.shape.push_back(std::stoll(item.get<std::string>()));
+          const std::optional<int64_t> value = ParseJsonIntLike(item);
+          if (!value.has_value()) {
+            TDLOGE("ParseAscendIr failed: shape.dim string is not an integer, context=%s", context.c_str());
+            return INVALID_PARAM;
+          }
+          parsed.shape.push_back(*value);
         } else if (item.is_number_integer()) {
           parsed.shape.push_back(item.get<int64_t>());
         }

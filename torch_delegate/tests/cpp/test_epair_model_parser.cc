@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include <string>
+#include <vector>
 
 #include "backend/parsed_model.h"
 #include "backend/parse_ascend_ir.h"
@@ -435,6 +436,7 @@ const std::string kConstantInput = std::string(FIXTURES_DIR) + "/annotated_const
 const std::string kDynamicDimSymbols = std::string(FIXTURES_DIR) + "/annotated_dynamic_dim_symbols.epair";
 const std::string kScalarValueMaps = std::string(FIXTURES_DIR) + "/annotated_scalar_value_maps.epair";
 const std::string kScalarFallback = std::string(FIXTURES_DIR) + "/annotated_scalar_fallback.epair";
+const std::string kBadShapeDim = std::string(FIXTURES_DIR) + "/annotated_mm_add_bad_shape_dim.epair";
 }  // namespace
 
 TEST_F(EpairModelParserTest, ParsesSymIntUserInput) {
@@ -615,6 +617,33 @@ TEST_F(EpairModelParserTest, ParsesScalarFallbackNodeInputs) {
     }
   }
   EXPECT_TRUE(found_scalar_int);
+}
+
+// ascend_ir 的 shape.dim 字符串不是整数：须以 INVALID_PARAM 拒绝，
+// 而不是让 std::stoll 抛出的 std::invalid_argument 穿出解析接口。
+TEST_F(EpairModelParserTest, RejectsNonIntegerShapeDimInAscendIr) {
+  EpairArchive archive(kBadShapeDim.c_str());
+  const RecordData model_record = archive.ReadRecord(kGraphSource.c_str());
+  td::ParsedModel model;
+  EXPECT_EQ(td::ParsedModel::Parse(model_record.AsString(), model), td::INVALID_PARAM);
+}
+
+// 值存储（sym_*_values / *_values）字段类型与声明不符：须以 INVALID_PARAM 拒绝，而不是抛 nlohmann::type_error。
+TEST_F(EpairModelParserTest, RejectsValueStoreEntriesWithMismatchedJsonType) {
+  const std::vector<std::string> value_stores = {
+      R"("sym_int_values": {"n": {"as_int": "abc"}})",
+      R"("sym_float_values": {"f": {"as_float": "abc"}})",
+      R"("sym_bool_values": {"b": {"as_expr": {"hint": {"as_bool": "yes"}}}})",
+      R"("int_values": {"n": {"as_int": 1.5}})",
+      R"("float_values": {"f": {"as_float": true}})",
+      R"("bool_values": {"b": {"as_bool": 1}})",
+      R"("string_values": {"s": {"as_string": 1}})",
+  };
+  for (const auto &store : value_stores) {
+    const std::string model_json = R"JSON({"graph_module": {"graph": {)JSON" + store + "}}}";
+    td::ParsedModel model;
+    EXPECT_EQ(td::ParsedModel::Parse(model_json, model), td::INVALID_PARAM) << store;
+  }
 }
 
 TEST_F(EpairModelParserTest, ParsesValueRefsWithSymTypes) {

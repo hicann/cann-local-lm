@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -160,15 +161,50 @@ inline Status ParseTensorMeta(const OrderedJson &meta, const std::string &contex
   return SUCCESS;
 }
 
-inline size_t Product(const std::vector<int64_t> &dims) {
-  size_t product = 1;
+// 严格按 T 取值（int64_t → 整数、double → 数值、bool → 布尔、std::string → 字符串）。
+// 不可信 JSON 的字段类型与声明不符时返回 INVALID_PARAM，而不是让 nlohmann::type_error 穿出 Status 协议。
+template <typename T>
+inline Status ParseJsonTyped(const OrderedJson &value, const std::string &context, T &out) {
+  bool matched = false;
+  if constexpr (std::is_same_v<T, int64_t>) {
+    matched = value.is_number_integer();
+  } else if constexpr (std::is_same_v<T, double>) {
+    matched = value.is_number();
+  } else if constexpr (std::is_same_v<T, bool>) {
+    matched = value.is_boolean();
+  } else {
+    static_assert(std::is_same_v<T, std::string>, "ParseJsonTyped only supports int64_t, double, bool and string");
+    matched = value.is_string();
+  }
+  if (!matched) {
+    TDLOGE("Unexpected JSON value type, context=%s, actual_type=%s", context.c_str(), value.type_name());
+    return INVALID_PARAM;
+  }
+  out = value.get<T>();
+  return SUCCESS;
+}
+
+// 按 element_size 计算 dims 描述的张量总字节数；任一维度为负或乘积溢出 size_t 时返回 nullopt，
+// 防止 size_t 回绕后与真实载荷字节数“碰巧相等”而绕过一致性校验。
+inline std::optional<size_t> TotalByteSize(const std::vector<int64_t> &dims, size_t element_size) {
+  if (element_size == 0) {
+    return std::nullopt;
+  }
+  size_t element_count = 1;
   for (const int64_t dim : dims) {
     if (dim < 0) {
-      return 0;
+      return std::nullopt;
     }
-    product *= static_cast<size_t>(dim);
+    // element_count 为 0 后乘积恒为 0，无需再除法判断（避免除零）。
+    if (element_count != 0 && static_cast<size_t>(dim) > SIZE_MAX / element_count) {
+      return std::nullopt;
+    }
+    element_count *= static_cast<size_t>(dim);
   }
-  return product;
+  if (element_count > SIZE_MAX / element_size) {
+    return std::nullopt;
+  }
+  return element_count * element_size;
 }
 
 inline std::string ToCamelCase(const std::string &value) {

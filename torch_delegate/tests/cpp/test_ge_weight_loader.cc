@@ -30,6 +30,7 @@ namespace {
 const std::string kAnnotated = std::string(FIXTURES_DIR) + "/annotated_mm_add.epair";
 const std::string kMissingWeightRecord = std::string(FIXTURES_DIR) + "/annotated_missing_weight_record.epair";
 const std::string kBadWeightSize = std::string(FIXTURES_DIR) + "/annotated_bad_weight_size.epair";
+const std::string kCorruptedWeightRecord = std::string(FIXTURES_DIR) + "/annotated_mm_add_corrupted_record.epair";
 const std::string kGraphSource = td::epair_spec::kAnnotatedModelJson;
 
 }  // namespace
@@ -233,5 +234,65 @@ TEST_F(GeWeightLoaderTest, RestoreInlineConstTensorRejectsNonEmptyTensorWithoutD
           mapper, "ConstMissingData", holder),
       SUCCESS);
   EXPECT_FALSE(holder.HasValue());
+}
+
+// 元素个数在 size_t 下回绕：(2^62 + 1) * 4 回绕为 4，再乘 8 字节恰好等于 32 字节载荷。
+// 修复前该维度组合能通过字节数一致性校验并按约 1.8e19 个元素建 TensorDesc。
+TEST_F(GeWeightLoaderTest, RestoreInlineConstTensorRejectsDimsThatWrapAroundSizeT) {
+  AtenTensorDescMapper mapper;
+  TensorHolder holder;
+  EXPECT_NE(
+      GeWeightLoader::RestoreInlineConstTensor(
+          nlohmann::json{
+              {"t",
+               {{"desc", {{"dtype", "DT_INT64"}, {"shape", {{"dim", {"4611686018427387905", "4"}}}}, {"layout", "ND"}}},
+                {"data", "AQAAAAAAAAACAAAAAAAAAAMAAAAAAAAABAAAAAAAAAA="}}}},
+          mapper, "ConstWrapAround", holder),
+      SUCCESS);
+  EXPECT_FALSE(holder.HasValue());
+}
+
+// 负维度配合空载荷：修复前 Product() 对负维度返回 0，与 0 字节载荷"匹配"而放行。
+TEST_F(GeWeightLoaderTest, RestoreInlineConstTensorRejectsNegativeDims) {
+  AtenTensorDescMapper mapper;
+  TensorHolder holder;
+  EXPECT_NE(
+      GeWeightLoader::RestoreInlineConstTensor(
+          nlohmann::json{{"t", {{"desc", {{"dtype", "DT_INT64"}, {"shape", {{"dim", {"-1"}}}}, {"layout", "ND"}}}}}},
+          mapper, "ConstNegativeDim", holder),
+      SUCCESS);
+  EXPECT_FALSE(holder.HasValue());
+}
+
+// 形状维度字符串不是整数：须返回 INVALID_PARAM，而不是让 std::stoll 的异常穿出。
+TEST_F(GeWeightLoaderTest, RestoreInlineConstTensorRejectsNonIntegerDimString) {
+  AtenTensorDescMapper mapper;
+  TensorHolder holder;
+  EXPECT_NE(GeWeightLoader::RestoreInlineConstTensor(
+                nlohmann::json{{"t",
+                                {{"desc", {{"dtype", "DT_INT64"}, {"shape", {{"dim", {"abc"}}}}, {"layout", "ND"}}},
+                                 {"data", "AQAAAAAAAAA="}}}},
+                mapper, "ConstBadDim", holder),
+            SUCCESS);
+  EXPECT_FALSE(holder.HasValue());
+}
+
+TEST_F(GeWeightLoaderTest, CorruptedWeightRecordReportsErrorInsteadOfTerminating) {
+  EpairArchive epair_archive(kCorruptedWeightRecord.c_str());
+  const RecordData graph_record = epair_archive.ReadRecord(kGraphSource.c_str());
+  ParsedModel model;
+  ASSERT_EQ(ParsedModel::Parse(graph_record.AsString(), model), SUCCESS);
+
+  GeWeightLoader loader;
+  ASSERT_EQ(GeWeightLoader::Create(epair_archive, model, loader), SUCCESS);
+
+  // weight_0 记录存在但已损坏，ReadRecord 收敛为空结果后由字节数校验报错。
+  TensorHolder holder;
+  EXPECT_NE(loader.ReadTensorData("p_weight", holder), SUCCESS);
+  EXPECT_FALSE(holder.HasValue());
+  // 同一归档中未损坏的权重不受影响。
+  TensorHolder bias;
+  EXPECT_EQ(loader.ReadTensorData("b_bias", bias), SUCCESS);
+  EXPECT_TRUE(bias.HasValue());
 }
 }  // namespace td

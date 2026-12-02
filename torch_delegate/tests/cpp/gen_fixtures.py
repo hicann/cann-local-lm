@@ -79,6 +79,41 @@ def _write_manifest(
     writer.write_string(_MANIFEST_PATH, json.dumps(manifest))
 
 
+def _corrupt_record_flags(path: str, record_name: str) -> None:
+    """Simulate a damaged record inside an already written archive.
+
+    Sets the "encrypted" general purpose flag of ``record_name`` in both its local file header and its
+    central directory entry. The archive still opens and ``hasRecord`` returns true, while
+    ``PyTorchStreamReader::getRecord`` throws ("unsupported encryption"), which is exactly the
+    situation EpairArchive::ReadRecord has to survive without terminating the process.
+    """
+    raw = bytearray(open(path, "rb").read())
+    # (signature, flag offset, name length offset, name offset)
+    layouts = ((b"PK\x03\x04", 6, 26, 30), (b"PK\x01\x02", 8, 28, 46))
+    patched = 0
+    for sig, flag_off, len_off, name_off in layouts:
+        offset = 0
+        while True:
+            idx = raw.find(sig, offset)
+            if idx < 0:
+                break
+            offset = idx + 4
+            name_len = struct.unpack_from("<H", raw, idx + len_off)[0]
+            name = bytes(raw[idx + name_off : idx + name_off + name_len]).decode(
+                "utf-8", "replace"
+            )
+            if name == record_name or name.endswith("/" + record_name):
+                flags = struct.unpack_from("<H", raw, idx + flag_off)[0]
+                struct.pack_into("<H", raw, idx + flag_off, flags | 0x0001)
+                patched += 1
+    if patched != len(layouts):
+        raise RuntimeError(
+            f"failed to corrupt record {record_name} in {path}: patched {patched} headers"
+        )
+    with open(path, "wb") as f:
+        f.write(raw)
+
+
 # ---------------------------------------------------------------------------
 # Helpers: build minimal EP JSON dicts without a real ExportedProgram
 # ---------------------------------------------------------------------------
@@ -590,6 +625,12 @@ def gen_annotated_mm_add() -> None:
         "inputDesc"
     ][0]["shape"]["dim"][0] = "abc"
     _write("annotated_mm_add_bad_shape_dim.epair", malformed_json)
+    # 权重记录损坏：归档可打开、HasRecord 为真，但读取该记录会抛异常。
+    corrupted_path = os.path.join(
+        FIXTURES_DIR, "annotated_mm_add_corrupted_record.epair"
+    )
+    _write("annotated_mm_add_corrupted_record.epair", annotated_json)
+    _corrupt_record_flags(corrupted_path, "data/weights/weight_0")
 
 
 def gen_annotated_mixed() -> None:
@@ -1055,20 +1096,32 @@ def gen_annotated_host_cpu_default_args() -> None:
         },
     }
 
-    out = os.path.join(FIXTURES_DIR, "annotated_host_cpu_default_args.epair")
-    with ArchiveWriter(out) as writer:
-        writer.write_string("models/model.json", json.dumps(model_json))
-        writer.write_string(
-            "extra/ep_json_with_ascend_ir.json", json.dumps(annotated_json)
-        )
-        writer.write_string(
-            "data/weights/model_weights_config.json", json.dumps({"config": {}})
-        )
-        writer.write_string(
-            "data/constants/model_constants_config.json", json.dumps({"config": {}})
-        )
-        _write_manifest(writer, total_nodes=1, converted=1, version=2, cpu_nodes=1)
-    print("Generated: annotated_host_cpu_default_args.epair")
+    def _write(filename: str, use_gelu_arg: dict) -> None:
+        payload = json.loads(json.dumps(annotated_json))
+        payload["graph_module"]["graph"]["nodes"][0]["inputs"][3]["arg"] = use_gelu_arg
+        out = os.path.join(FIXTURES_DIR, filename)
+        with ArchiveWriter(out) as writer:
+            writer.write_string("models/model.json", json.dumps(model_json))
+            writer.write_string(
+                "extra/ep_json_with_ascend_ir.json", json.dumps(payload)
+            )
+            writer.write_string(
+                "data/weights/model_weights_config.json", json.dumps({"config": {}})
+            )
+            writer.write_string(
+                "data/constants/model_constants_config.json", json.dumps({"config": {}})
+            )
+            _write_manifest(writer, total_nodes=1, converted=1, version=2, cpu_nodes=1)
+        print(f"Generated: {filename}")
+
+    _write("annotated_host_cpu_default_args.epair", {"as_bool": False})
+    # 下面两个变体只改 use_gelu 的参数编码。HostCpu 节点带 ascend_ir，会真正走到
+    # FallbackNodePlanner::BuildScalarConstHolder（不带 ascend_ir 的 fallback 节点在 IsFullyOffloaded 处即返回）。
+    # 标量参数的 JSON 类型与声明不符（as_bool 不是布尔）：构图须以错误码拒绝，而不是让 nlohmann::type_error 穿出 Build。
+    _write("annotated_host_cpu_bad_scalar_arg.epair", {"as_bool": "not_a_bool"})
+    # 仅有 as_strings（无 as_string）：const holder 只支持单个字符串，构图须以错误码拒绝，
+    # 而不是对缺失的 as_string 键做 operator[] 访问（Debug 下 assert，Release 下为未定义行为）。
+    _write("annotated_host_cpu_as_strings_arg.epair", {"as_strings": ["a", "b"]})
 
 
 def gen_annotated_host_cpu_shape_variants() -> None:

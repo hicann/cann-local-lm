@@ -146,6 +146,10 @@ const std::string kAnnotatedHostCpuShapeVariants =
     std::string(FIXTURES_DIR) + "/annotated_host_cpu_shape_variants.epair";
 const std::string kAnnotatedHostCpuNon4Byte = std::string(FIXTURES_DIR) + "/annotated_host_cpu_non4byte_inputs.epair";
 const std::string kAnnotatedHostCpuDefaultArgs = std::string(FIXTURES_DIR) + "/annotated_host_cpu_default_args.epair";
+const std::string kAnnotatedHostCpuBadScalarArg =
+    std::string(FIXTURES_DIR) + "/annotated_host_cpu_bad_scalar_arg.epair";
+const std::string kAnnotatedHostCpuAsStringsArg =
+    std::string(FIXTURES_DIR) + "/annotated_host_cpu_as_strings_arg.epair";
 const std::string kAnnotatedConverterNoOp = std::string(FIXTURES_DIR) + "/annotated_converter_no_ops.epair";
 const std::string kAnnotatedConverterNoOpCopy = std::string(FIXTURES_DIR) + "/annotated_converter_noop_copy.epair";
 const std::string kAnnotatedAttrTypes = std::string(FIXTURES_DIR) + "/annotated_attr_types.epair";
@@ -422,6 +426,40 @@ TEST_F(GeGraphBuilderTest, BuildsGraphWithScalarFallbackNode) {
 
   td::InputBindingMap binding_map;
   auto graph = builder.Build(binding_map);
+}
+
+// 标量参数的 JSON 类型与声明不符（use_gelu 的 as_bool 不是布尔）：HostCpu 节点带 ascend_ir，
+// 会真正走到 FallbackNodePlanner::BuildScalarConstHolder；构图须以错误码拒绝，而不是让 nlohmann::type_error 穿出
+// Build。
+TEST_F(GeGraphBuilderTest, RejectsHostCpuScalarArgWithMismatchedJsonType) {
+  // 对照：仅 use_gelu 参数编码不同的基线 fixture 必须能构图，确保失败确实来自标量参数的类型守卫，
+  // 而不是在 IsFullyOffloaded 等更早的位置返回（不带 ascend_ir 的 fallback 节点会在那里直接返回 nullptr）。
+  td::EpairArchive baseline(kAnnotatedHostCpuDefaultArgs.c_str());
+  td::Status baseline_status = td::FAILED;
+  td::GeGraphBuilder baseline_builder(baseline, baseline_status);
+  ASSERT_EQ(baseline_status, td::SUCCESS);
+  td::InputBindingMap baseline_binding_map;
+  ASSERT_NE(baseline_builder.Build(baseline_binding_map), nullptr);
+
+  td::EpairArchive archive(kAnnotatedHostCpuBadScalarArg.c_str());
+  td::Status builder_status = td::FAILED;
+  td::GeGraphBuilder builder(archive, builder_status);
+  ASSERT_EQ(builder_status, td::SUCCESS);
+
+  td::InputBindingMap binding_map;
+  EXPECT_EQ(builder.Build(binding_map), nullptr);
+}
+
+// 仅有 as_strings（无 as_string）：const holder 只支持单个字符串，构图须以错误码拒绝，
+// 而不是对缺失的 as_string 键做 operator[] 访问（Debug 下 assert，Release 下为未定义行为）。
+TEST_F(GeGraphBuilderTest, RejectsHostCpuScalarArgWithOnlyAsStrings) {
+  td::EpairArchive archive(kAnnotatedHostCpuAsStringsArg.c_str());
+  td::Status builder_status = td::FAILED;
+  td::GeGraphBuilder builder(archive, builder_status);
+  ASSERT_EQ(builder_status, td::SUCCESS);
+
+  td::InputBindingMap binding_map;
+  EXPECT_EQ(builder.Build(binding_map), nullptr);
 }
 
 namespace {

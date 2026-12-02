@@ -11,6 +11,7 @@
 
 #include <cstring>
 #include <numeric>
+#include <optional>
 #include <string>
 
 #include <nlohmann/json.hpp>
@@ -165,10 +166,14 @@ Status BuildTensorHolder(const std::vector<int64_t> &dims, int64_t dtype, int64_
            static_cast<long>(dtype));
     return INVALID_PARAM;
   }
-  const size_t expected_bytes = Product(out.dims) * element_size;
-  if (byte_size != expected_bytes) {
+  const std::optional<size_t> expected_bytes = TotalByteSize(out.dims, element_size);
+  if (!expected_bytes.has_value()) {
+    TDLOGE("Tensor dims are negative or element count overflows size_t, context=%s", context.c_str());
+    return INVALID_PARAM;
+  }
+  if (byte_size != *expected_bytes) {
     TDLOGE("Tensor payload size does not match tensor metadata, context=%s, expected=%zu, actual=%zu", context.c_str(),
-           expected_bytes, byte_size);
+           *expected_bytes, byte_size);
     return INVALID_PARAM;
   }
   TD_CHK_STATUS(DecodeTensorData(bytes, byte_size, out.datatype, context, out.value));
@@ -192,12 +197,15 @@ Status ParseInlineConstDims(const OrderedJson &desc, const std::string &context,
   }
   out.reserve(dim.size());
   for (const auto &item : dim) {
-    if (item.is_string()) {
-      out.push_back(std::stoll(item.get<std::string>()));
-      continue;
-    }
     int64_t value = 0;
-    if (!TryGetIntField(item, value)) {
+    if (item.is_string()) {
+      const std::optional<int64_t> parsed = ParseJsonIntLike(item);
+      if (!parsed.has_value()) {
+        TDLOGE("Expected integer element in inline const shape, context=%s", context.c_str());
+        return INVALID_PARAM;
+      }
+      value = *parsed;
+    } else if (!TryGetIntField(item, value)) {
       TDLOGE("Expected integer element in inline const shape, context=%s", context.c_str());
       return INVALID_PARAM;
     }

@@ -8,6 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <cstdlib>
 #include <fstream>
 #include <filesystem>
@@ -1442,4 +1443,65 @@ TEST_F(FallbackCodegenTest, GenerateFromTargets_NpuTargetSkipsCpuPrecheck) {
   EXPECT_FALSE(result.success) << "expected compile-env failure";
   EXPECT_EQ(result.error_message.find("no CPU kernel registered"), std::string::npos)
       << "NPU targets must not run the CPU kernel pre-check: " << result.error_message;
+}
+
+// ===========================================================================
+// codegen 临时目录清理（GenerateFromTargets 的 mkdtemp 模板为 /tmp/fbcg_XXXXXX）
+// ===========================================================================
+
+// 单个无 CPU kernel 的 NPU 目标：跳过 CPU kernel 预检，流程会走到 mkdtemp 与 g++。
+static std::vector<OpTarget> ParseKernellessNpuTarget() {
+  const std::string json = R"({
+    "nodes": [
+      {
+        "name": "bad_cpu_op",
+        "target": "torch.ops.td_precheck.no_cpu_kernel_op.default",
+        "ascend_ir": {"source": "", "device": "npu", "ops": [{"attr": []}]}
+      }
+    ]
+  })";
+  return FallbackCodegen::ParseModelJsonFromString(json);
+}
+
+static std::vector<std::filesystem::path> ListFallbackTempDirs() {
+  std::vector<std::filesystem::path> dirs;
+  std::error_code ec;
+  for (const auto &entry : std::filesystem::directory_iterator("/tmp", ec)) {
+    if (entry.path().filename().string().rfind("fbcg_", 0) == 0) {
+      dirs.push_back(entry.path());
+    }
+  }
+  return dirs;
+}
+
+// 编译失败路径：临时目录必须被清理，反复重试加载时不得在 /tmp 累积 fbcg_* 目录。
+TEST_F(FallbackCodegenTest, GenerateFromTargets_CleansUpTempDirWhenCompilationFails) {
+  auto targets = ParseKernellessNpuTarget();
+  ASSERT_EQ(targets.size(), 1u);
+  const size_t before = ListFallbackTempDirs().size();
+  const CodegenResult result =
+      FallbackCodegen::GenerateFromTargets(targets, "/nonexistent/torch", "/nonexistent/torch_npu", "/tmp");
+  EXPECT_FALSE(result.success) << "expected compile-env failure";
+  EXPECT_EQ(result.so_handle, nullptr);
+  EXPECT_EQ(ListFallbackTempDirs().size(), before) << "failed codegen must not leave /tmp/fbcg_* directories behind";
+}
+
+// TORCH_DELEGATE_KEEP_ARTIFACTS=1：失败路径保留临时目录以便手动复现；用例结束时清理。
+TEST_F(FallbackCodegenTest, GenerateFromTargets_KeepsTempDirOnFailureWhenKeepArtifactsSet) {
+  auto targets = ParseKernellessNpuTarget();
+  ASSERT_EQ(targets.size(), 1u);
+  const std::vector<std::filesystem::path> before = ListFallbackTempDirs();
+  setenv("TORCH_DELEGATE_KEEP_ARTIFACTS", "1", 1);
+  const CodegenResult result =
+      FallbackCodegen::GenerateFromTargets(targets, "/nonexistent/torch", "/nonexistent/torch_npu", "/tmp");
+  unsetenv("TORCH_DELEGATE_KEEP_ARTIFACTS");
+  EXPECT_FALSE(result.success) << "expected compile-env failure";
+  const std::vector<std::filesystem::path> after = ListFallbackTempDirs();
+  EXPECT_EQ(after.size(), before.size() + 1) << "keep_artifacts mode must retain the failed temp dir";
+  for (const auto &dir : after) {
+    if (std::find(before.begin(), before.end(), dir) == before.end()) {
+      std::error_code ec;
+      std::filesystem::remove_all(dir, ec);
+    }
+  }
 }

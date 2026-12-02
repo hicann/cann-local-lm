@@ -29,6 +29,7 @@ namespace {
 
 const std::string kAnnotated = std::string(FIXTURES_DIR) + "/annotated_mm_add.epair";
 const std::string kMalformedShapeDim = std::string(FIXTURES_DIR) + "/annotated_mm_add_bad_shape_dim.epair";
+const std::string kCorruptedWeightRecord = std::string(FIXTURES_DIR) + "/annotated_mm_add_corrupted_record.epair";
 const std::string kMissingGraphSource = std::string(FIXTURES_DIR) + "/missing_graph_source.epair";
 const std::string kSymIntInput = std::string(FIXTURES_DIR) + "/annotated_sym_int_input.epair";
 
@@ -86,6 +87,16 @@ TEST_F(EpairModelLoaderTest, GetInitStatusReflectsConstructionResult) {
 
   EpairModelLoader bad(kMissingGraphSource.c_str());
   EXPECT_EQ(bad.GetInitStatus(), FAILED);
+}
+
+// 对外头文件承诺构造函数不抛出异常：畸形 / 损坏的归档只能通过 GetInitStatus 报告失败，
+// 直接使用 C++ API 的调用方不会收到异常。
+TEST_F(EpairModelLoaderTest, ConstructorDoesNotThrowOnMalformedArchive) {
+  EpairModelLoader malformed(kMalformedShapeDim.c_str());
+  EXPECT_EQ(malformed.GetInitStatus(), FAILED);
+
+  EpairModelLoader corrupted(kCorruptedWeightRecord.c_str());
+  EXPECT_EQ(corrupted.GetInitStatus(), FAILED);
 }
 
 TEST_F(EpairModelLoaderTest, CompileSucceedsForAnnotatedModel) {
@@ -325,13 +336,25 @@ TEST_F(EpairModelLoaderCAbiTest, DestroyAcceptsNull) {
   EXPECT_EQ(TdEpairModelLoaderDestroy(nullptr), SUCCESS);
 }
 
-TEST_F(EpairModelLoaderCAbiTest, CreateReturnsInternalErrorOnCppException) {
+// 畸形 shape.dim 由解析器以 INVALID_PARAM 拒绝（不再抛 std::invalid_argument 穿透到 C ABI），
+// 加载器构造时映射为 FAILED，调用方通过状态码与 last error 感知，而不是依赖异常边界兜底。
+TEST_F(EpairModelLoaderCAbiTest, CreateRejectsMalformedShapeDimWithStatus) {
   TdEpairModelLoaderHandle *handle = nullptr;
-  EXPECT_EQ(TdEpairModelLoaderCreate(kMalformedShapeDim.c_str(), &handle), INTERNAL_ERROR);
+  EXPECT_EQ(TdEpairModelLoaderCreate(kMalformedShapeDim.c_str(), &handle), FAILED);
   EXPECT_EQ(handle, nullptr);
   const std::string error = TdEpairModelLoaderLastError();
-  EXPECT_NE(error.find("INTERNAL_ERROR"), std::string::npos);
+  EXPECT_NE(error.find("FAILED"), std::string::npos);
   EXPECT_NE(error.find(kMalformedShapeDim), std::string::npos);
+}
+
+// 权重记录损坏（归档可打开、记录存在，但读取时 PyTorchStreamReader 抛异常）：
+// EpairArchive::ReadRecord 收敛异常后由字节数校验报错，进程不得 terminate。
+TEST_F(EpairModelLoaderCAbiTest, CreateRejectsCorruptedWeightRecordWithoutTerminating) {
+  TdEpairModelLoaderHandle *handle = nullptr;
+  EXPECT_EQ(TdEpairModelLoaderCreate(kCorruptedWeightRecord.c_str(), &handle), FAILED);
+  EXPECT_EQ(handle, nullptr);
+  const std::string error = TdEpairModelLoaderLastError();
+  EXPECT_NE(error.find(kCorruptedWeightRecord), std::string::npos);
 }
 
 TEST_F(EpairModelLoaderCAbiTest, CreateGetGraphDestroyFullSequence) {

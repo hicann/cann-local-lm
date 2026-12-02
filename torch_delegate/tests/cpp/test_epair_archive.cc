@@ -22,6 +22,7 @@
 namespace {
 
 const std::string kAnnotated = std::string(FIXTURES_DIR) + "/annotated_mm_add.epair";
+const std::string kCorruptedRecord = std::string(FIXTURES_DIR) + "/annotated_mm_add_corrupted_record.epair";
 
 }  // namespace
 
@@ -33,4 +34,18 @@ TEST(EpairArchiveTest, OpensAnnotatedFixture) {
 
 TEST(EpairArchiveTest, MissingArchiveThrows) {
   EXPECT_THROW({ td::EpairArchive archive("/tmp/does_not_exist_98765.epair"); }, c10::Error);
+}
+
+// 损坏记录：归档可打开、HasRecord 为真，但 PyTorchStreamReader::getRecord 会抛异常。
+// HasRecord/ReadRecord 是对外 noexcept 接口，必须把异常收敛为空结果，而不是让进程 std::terminate。
+TEST(EpairArchiveTest, CorruptedRecordIsReportedAsEmptyInsteadOfTerminating) {
+  td::EpairArchive archive(kCorruptedRecord.c_str());
+  constexpr const char *kDamagedRecord = "data/weights/weight_0";
+  EXPECT_TRUE(archive.HasRecord(kDamagedRecord));
+
+  const td::RecordData damaged = archive.ReadRecord(kDamagedRecord);
+  EXPECT_TRUE(damaged.Empty());
+
+  // 同一归档中未损坏的记录仍可正常读取。
+  EXPECT_FALSE(archive.ReadRecord(td::epair_spec::kAnnotatedModelJson).Empty());
 }

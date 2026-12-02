@@ -128,8 +128,18 @@ Status ValidateSymInputPlacements(const std::vector<gert::Tensor> &inputs,
 
 class EpairModelLoader::Impl {
  public:
+  // 对外头文件承诺 EpairModelLoader 构造函数不抛出异常，而 Initialize 内部的归档解析与 GE 构图
+  // 并非 noexcept；任何残余异常在此收敛为 init_status_，而不是穿出构造函数导致调用方 terminate。
   explicit Impl(const char *archive_path) {
-    Initialize(archive_path);
+    try {
+      Initialize(archive_path);
+    } catch (const std::exception &e) {
+      TDLOGE("EpairModelLoader construction failed: unexpected exception during Initialize: %s", e.what());
+      init_status_ = INTERNAL_ERROR;
+    } catch (...) {
+      TDLOGE("EpairModelLoader construction failed: unknown exception during Initialize");
+      init_status_ = INTERNAL_ERROR;
+    }
   }
 
   Status Compile(const std::map<ge::AscendString, ge::AscendString> &options) {

@@ -51,17 +51,29 @@ const char *EpairArchive::Path() const noexcept {
   return internal::PathToChar(archive_path_);
 }
 
+// PyTorchStreamReader 对损坏/截断的归档可能抛异常；这两个方法是对外 noexcept 接口，
+// 异常若穿过 noexcept 边界会直接 std::terminate，因此在此收敛为空结果交由调用方按错误码处理。
 bool EpairArchive::HasRecord(const char *record_name) const noexcept {
   if (record_name == nullptr) {
     return false;
   }
-  return reader_.HasRecord(record_name);
+  try {
+    return reader_.HasRecord(record_name);
+  } catch (const std::exception &e) {
+    TDLOGW("EpairArchive::HasRecord failed: record=%s, error=%s", record_name, e.what());
+    return false;
+  }
 }
 
 RecordData EpairArchive::ReadRecord(const char *record_name) const noexcept {
   TD_ASSERT_NOTNULL(record_name, "Invalid record_name, record_name is null");
 
-  return reader_.ReadRecord(record_name);
+  try {
+    return reader_.ReadRecord(record_name);
+  } catch (const std::exception &e) {
+    TDLOGE("EpairArchive::ReadRecord failed: record=%s, error=%s", record_name, e.what());
+    return {};
+  }
 }
 
 }  // namespace td

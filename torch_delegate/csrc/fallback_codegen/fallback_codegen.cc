@@ -28,6 +28,7 @@
 #include <ATen/core/jit_type.h>
 #include "common/logging/logging.h"
 #include "common/op_target_utils.h"
+#include "common/scope_guard.h"
 
 namespace torch_delegate::fallback {
 
@@ -1819,8 +1820,6 @@ CodegenResult FallbackCodegen::GenerateFromTargets(const std::vector<OpTarget> &
            keep_env ? keep_env : "(not set)", keep_artifacts ? "true" : "false");
 
     std::string work_dir;
-    bool cleanup_after_load = true;
-
     {
       char temp_dir[] = "/tmp/fbcg_XXXXXX";
       if (mkdtemp(temp_dir) == nullptr) {
@@ -1828,9 +1827,19 @@ CodegenResult FallbackCodegen::GenerateFromTargets(const std::vector<OpTarget> &
         throw FallbackCodegenError("mkdtemp failed");
       }
       work_dir = temp_dir;
-      cleanup_after_load = !keep_artifacts;
       TDLOGI("Online mode: using temp_dir=%s, keep=%s", work_dir.c_str(), keep_artifacts ? "true" : "false");
     }
+
+    // 临时目录由 guard 统一清理：成功路径一律删除；失败路径（写文件 / g++ 编译 / dlopen 失败等）
+    // 仅 keep_artifacts 调试模式下保留，便于用生成的 custom_op.cpp / .so 手动复现问题。
+    bool cleanup_work_dir = !keep_artifacts;
+    TD_MAKE_GUARD(work_dir_guard, [&work_dir, &cleanup_work_dir]() {
+      if (cleanup_work_dir) {
+        std::error_code ec;
+        std::filesystem::remove_all(work_dir, ec);
+        TDLOGD("Removed temporary directory: %s", work_dir.c_str());
+      }
+    });
 
     if (!std::filesystem::exists(work_dir)) {
       TDLOGI("Creating working directory: %s", work_dir.c_str());
@@ -1907,13 +1916,16 @@ CodegenResult FallbackCodegen::GenerateFromTargets(const std::vector<OpTarget> &
     }
     TDLOGI("Loaded shared library: %s, handle=%p", so_path.c_str(), result.so_handle);
 
-    if (cleanup_after_load) {
-      TDLOGI("Cleaning up temporary files: %s", work_dir.c_str());
-      unlink(cpp_path.c_str());
-      unlink(so_path.c_str());
-      rmdir(work_dir.c_str());
-      TDLOGI("Cleanup completed");
-    } else {
+    // 成功路径上生成的算子注册依赖该 .so 常驻进程（与 GE 加载自定义算子一致，不 dlclose）；
+    // dlopen 之后的异常路径（如 keep_artifacts 拷贝产物失败）则释放句柄，避免加载失败重试时句柄累积。
+    TD_MAKE_GUARD(so_handle_guard, [&result]() {
+      if (result.so_handle != nullptr) {
+        dlclose(result.so_handle);
+        result.so_handle = nullptr;
+      }
+    });
+
+    if (keep_artifacts) {
       std::string model_name =
           schemas.empty() ? "unknown" : GenerateGeOpIdentifier(schemas[0].full_op_name, schemas[0].overload);
       std::string preserve_dir = output_dir + "/" + model_name;
@@ -1930,12 +1942,11 @@ CodegenResult FallbackCodegen::GenerateFromTargets(const std::vector<OpTarget> &
       TDLOGI("Artifacts copied to: %s", preserve_dir.c_str());
       result.generated_cpp_path = preserve_dir + "/custom_op.cpp";
       result.generated_cmake_path = preserve_dir + "/CMakeLists.txt";
-      unlink(cpp_path.c_str());
-      unlink(cmake_path.c_str());
-      unlink(so_path.c_str());
-      rmdir(work_dir.c_str());
     }
 
+    // 成功路径：临时目录一律清理（keep_artifacts 模式下产物已拷贝到 output_dir）。
+    cleanup_work_dir = true;
+    TD_DISMISS_GUARD(so_handle_guard);
     result.success = true;
     TDLOGI("FallbackCodegen::GenerateFromTargets() exit: success, generated %zu ops", result.generated_op_names.size());
 

@@ -9,6 +9,7 @@
  */
 #include "backend/graph_build_utils.h"
 
+#include <optional>
 #include <sstream>
 #include <type_traits>
 
@@ -123,7 +124,8 @@ Status CreateConstNode(ge::Graph &graph, const ConstNodeSpec &spec, const td::At
   ge::Format format = ge::FORMAT_ND;
   TD_CHK_STATUS(mapper.MapPt2Layout(spec.holder.format, context, format));
   const size_t element_size = ElementSizeForGeDtype(dtype);
-  if (element_size == 0 || spec.holder.ByteSize() != Product(spec.holder.dims) * element_size) {
+  const std::optional<size_t> expected_bytes = TotalByteSize(spec.holder.dims, element_size);
+  if (!expected_bytes.has_value() || spec.holder.ByteSize() != *expected_bytes) {
     TDLOGE("Const payload does not match tensor metadata, context=%s", context.c_str());
     return INVALID_PARAM;
   }

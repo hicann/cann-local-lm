@@ -32,6 +32,26 @@ FallbackNodePlanner::FallbackNodePlanner(GraphBuildContext &ctx, const GraphPlan
                                          ge::Placement tensor_placement)
     : ctx_(ctx), deps_(deps), tensor_placement_(tensor_placement) {}
 
+namespace {
+
+// 逐元素按 T 严格取值 raw_arg[key] 列表；key 缺失、非数组或元素类型不符时返回 INVALID_PARAM。
+template <typename T>
+Status ParseScalarList(const OrderedJson &raw_arg, const char *key, const std::string &context, std::vector<T> &out) {
+  const auto it = raw_arg.find(key);
+  if (it == raw_arg.end() || !it->is_array()) {
+    TDLOGE("Scalar list argument missing or not an array, context=%s, key=%s", context.c_str(), key);
+    return INVALID_PARAM;
+  }
+  for (const auto &item : *it) {
+    T value{};
+    TD_CHK_STATUS(ParseJsonTyped(item, context, value));
+    out.push_back(value);
+  }
+  return SUCCESS;
+}
+
+}  // namespace
+
 Status FallbackNodePlanner::CollectFallbackAttrs(const ParsedNode &node, OrderedJson &out) {
   if (!node.ascend_ir.has_value()) {
     out = OrderedJson::object();
@@ -60,25 +80,29 @@ Status FallbackNodePlanner::BuildScalarConstHolder(const ParsedNodeInput &input,
   switch (input.input_kind) {
     case NodeInputKind::ScalarInt: {
       holder.datatype = pt2::kDtypeLong;
-      holder.value = std::vector<int64_t>{input.raw_arg["as_int"].get<int64_t>()};
+      int64_t value = 0;
+      TD_CHK_STATUS(ParseJsonTyped(input.raw_arg["as_int"], context_ + ":" + input.name, value));
+      holder.value = std::vector<int64_t>{value};
       break;
     }
     case NodeInputKind::ScalarFloat: {
       holder.datatype = pt2::kDtypeFloat;
-      holder.value = std::vector<float>{static_cast<float>(input.raw_arg["as_float"].get<double>())};
+      double value = 0.0;
+      TD_CHK_STATUS(ParseJsonTyped(input.raw_arg["as_float"], context_ + ":" + input.name, value));
+      holder.value = std::vector<float>{static_cast<float>(value)};
       break;
     }
     case NodeInputKind::ScalarBool: {
       holder.datatype = pt2::kDtypeBool;
-      holder.value = std::vector<uint8_t>{static_cast<uint8_t>(input.raw_arg["as_bool"].get<bool>() ? 1 : 0)};
+      bool value = false;
+      TD_CHK_STATUS(ParseJsonTyped(input.raw_arg["as_bool"], context_ + ":" + input.name, value));
+      holder.value = std::vector<uint8_t>{static_cast<uint8_t>(value ? 1 : 0)};
       break;
     }
     case NodeInputKind::ScalarListInt: {
       holder.datatype = pt2::kDtypeLong;
       std::vector<int64_t> vals;
-      for (const auto &v : input.raw_arg["as_ints"]) {
-        vals.push_back(v.get<int64_t>());
-      }
+      TD_CHK_STATUS(ParseScalarList(input.raw_arg, "as_ints", context_ + ":" + input.name, vals));
       holder.dims = {static_cast<int64_t>(vals.size())};
       holder.value = std::move(vals);
       out = std::move(holder);
@@ -86,34 +110,46 @@ Status FallbackNodePlanner::BuildScalarConstHolder(const ParsedNodeInput &input,
     }
     case NodeInputKind::ScalarListFloat: {
       holder.datatype = pt2::kDtypeFloat;
-      std::vector<float> vals;
-      for (const auto &v : input.raw_arg["as_floats"]) {
-        vals.push_back(static_cast<float>(v.get<double>()));
-      }
-      holder.dims = {static_cast<int64_t>(vals.size())};
-      holder.value = std::move(vals);
+      std::vector<double> vals;
+      TD_CHK_STATUS(ParseScalarList(input.raw_arg, "as_floats", context_ + ":" + input.name, vals));
+      std::vector<float> floats(vals.begin(), vals.end());
+      holder.dims = {static_cast<int64_t>(floats.size())};
+      holder.value = std::move(floats);
       out = std::move(holder);
       return SUCCESS;
     }
     case NodeInputKind::ScalarListBool: {
       holder.datatype = pt2::kDtypeBool;
-      std::vector<uint8_t> vals;
-      for (const auto &v : input.raw_arg["as_bools"]) {
-        vals.push_back(v.get<bool>() ? 1 : 0);
+      std::vector<bool> vals;
+      TD_CHK_STATUS(ParseScalarList(input.raw_arg, "as_bools", context_ + ":" + input.name, vals));
+      std::vector<uint8_t> bytes;
+      bytes.reserve(vals.size());
+      for (const bool v : vals) {
+        bytes.push_back(v ? 1 : 0);
       }
-      holder.dims = {static_cast<int64_t>(vals.size())};
-      holder.value = std::move(vals);
+      holder.dims = {static_cast<int64_t>(bytes.size())};
+      holder.value = std::move(bytes);
       out = std::move(holder);
       return SUCCESS;
     }
     case NodeInputKind::Enum: {
       holder.datatype = pt2::kDtypeLong;
-      holder.value = std::vector<int64_t>{input.raw_arg["as_scalar_type"].get<int64_t>()};
+      int64_t value = 0;
+      TD_CHK_STATUS(ParseJsonTyped(input.raw_arg["as_scalar_type"], context_ + ":" + input.name, value));
+      holder.value = std::vector<int64_t>{value};
       break;
     }
     case NodeInputKind::ScalarString: {
       holder.datatype = pt2::kDtypeByte;
-      std::string val = input.raw_arg["as_string"].get<std::string>();
+      // parse_node_io 将 as_string / as_strings 都归为 ScalarString，而 const holder 只支持单个字符串；
+      // 仅有 as_strings 时必须显式拒绝，不能对缺失的 as_string 键做 operator[] 访问（assert / 未定义行为）。
+      if (!input.raw_arg.contains("as_string")) {
+        TDLOGE("Scalar string input has no as_string field (as_strings is not supported), context=%s:%s",
+               context_.c_str(), input.name.c_str());
+        return UNIMPLEMENTED;
+      }
+      std::string val;
+      TD_CHK_STATUS(ParseJsonTyped(input.raw_arg["as_string"], context_ + ":" + input.name, val));
       holder.dims = {static_cast<int64_t>(val.size())};
       holder.value = std::vector<uint8_t>(val.begin(), val.end());
       out = std::move(holder);

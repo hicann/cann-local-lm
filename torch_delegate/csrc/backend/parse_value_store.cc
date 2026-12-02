@@ -4,7 +4,7 @@
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
- * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+ * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 #include "backend/parse_value_store.h"
@@ -45,11 +45,12 @@ Status ParseSymIntValues(const OrderedJson &obj, std::unordered_map<std::string,
     if (value.is_number_integer()) {
       out[name] = value.get<int64_t>();
     } else if (value.is_object() && value.contains("as_int")) {
-      out[name] = value["as_int"].get<int64_t>();
+      TD_CHK_STATUS(ParseJsonTyped(value["as_int"], "sym_int_values." + name + ".as_int", out[name]));
     } else if (value.is_object() && value.contains("as_expr") && value["as_expr"].is_object()) {
       const auto &expr = value["as_expr"];
       if (expr.contains("hint") && expr["hint"].is_object() && expr["hint"].contains("as_int")) {
-        out[name] = expr["hint"]["as_int"].get<int64_t>();
+        TD_CHK_STATUS(
+            ParseJsonTyped(expr["hint"]["as_int"], "sym_int_values." + name + ".as_expr.hint.as_int", out[name]));
       }
     }
   }
@@ -64,11 +65,12 @@ Status ParseSymFloatValues(const OrderedJson &obj, std::unordered_map<std::strin
     if (value.is_number()) {
       out[name] = value.get<double>();
     } else if (value.is_object() && value.contains("as_float")) {
-      out[name] = value["as_float"].get<double>();
+      TD_CHK_STATUS(ParseJsonTyped(value["as_float"], "sym_float_values." + name + ".as_float", out[name]));
     } else if (value.is_object() && value.contains("as_expr") && value["as_expr"].is_object()) {
       const auto &expr = value["as_expr"];
       if (expr.contains("hint") && expr["hint"].is_object() && expr["hint"].contains("as_float")) {
-        out[name] = expr["hint"]["as_float"].get<double>();
+        TD_CHK_STATUS(
+            ParseJsonTyped(expr["hint"]["as_float"], "sym_float_values." + name + ".as_expr.hint.as_float", out[name]));
       }
     }
   }
@@ -83,11 +85,12 @@ Status ParseSymBoolValues(const OrderedJson &obj, std::unordered_map<std::string
     if (value.is_boolean()) {
       out[name] = value.get<bool>();
     } else if (value.is_object() && value.contains("as_bool")) {
-      out[name] = value["as_bool"].get<bool>();
+      TD_CHK_STATUS(ParseJsonTyped(value["as_bool"], "sym_bool_values." + name + ".as_bool", out[name]));
     } else if (value.is_object() && value.contains("as_expr") && value["as_expr"].is_object()) {
       const auto &expr = value["as_expr"];
       if (expr.contains("hint") && expr["hint"].is_object() && expr["hint"].contains("as_bool")) {
-        out[name] = expr["hint"]["as_bool"].get<bool>();
+        TD_CHK_STATUS(
+            ParseJsonTyped(expr["hint"]["as_bool"], "sym_bool_values." + name + ".as_expr.hint.as_bool", out[name]));
       }
     }
   }
@@ -102,7 +105,7 @@ Status ParseIntValues(const OrderedJson &obj, std::unordered_map<std::string, in
     if (value.is_number_integer()) {
       out[name] = value.get<int64_t>();
     } else if (value.is_object() && value.contains("as_int")) {
-      out[name] = value["as_int"].get<int64_t>();
+      TD_CHK_STATUS(ParseJsonTyped(value["as_int"], "int_values." + name + ".as_int", out[name]));
     }
   }
   return SUCCESS;
@@ -116,7 +119,7 @@ Status ParseFloatValues(const OrderedJson &obj, std::unordered_map<std::string, 
     if (value.is_number()) {
       out[name] = value.get<double>();
     } else if (value.is_object() && value.contains("as_float")) {
-      out[name] = value["as_float"].get<double>();
+      TD_CHK_STATUS(ParseJsonTyped(value["as_float"], "float_values." + name + ".as_float", out[name]));
     }
   }
   return SUCCESS;
@@ -130,7 +133,7 @@ Status ParseBoolValues(const OrderedJson &obj, std::unordered_map<std::string, b
     if (value.is_boolean()) {
       out[name] = value.get<bool>();
     } else if (value.is_object() && value.contains("as_bool")) {
-      out[name] = value["as_bool"].get<bool>();
+      TD_CHK_STATUS(ParseJsonTyped(value["as_bool"], "bool_values." + name + ".as_bool", out[name]));
     }
   }
   return SUCCESS;
@@ -144,7 +147,7 @@ Status ParseStringValues(const OrderedJson &obj, std::unordered_map<std::string,
     if (value.is_string()) {
       out[name] = value.get<std::string>();
     } else if (value.is_object() && value.contains("as_string")) {
-      out[name] = value["as_string"].get<std::string>();
+      TD_CHK_STATUS(ParseJsonTyped(value["as_string"], "string_values." + name + ".as_string", out[name]));
     }
   }
   return SUCCESS;

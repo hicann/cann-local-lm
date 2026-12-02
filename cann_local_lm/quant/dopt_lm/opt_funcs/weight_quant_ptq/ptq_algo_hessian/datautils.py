@@ -114,5 +114,3 @@ def get_loaders(name, nsamples=128, seed=0, seqlen=2048, model=""):
     if name[0].split(":")[0].endswith("pt"):
         return get_pt_data(name, nsamples, seed)
     return get_json_data(nsamples, seed, seqlen, model, name)
-
-    return None, None

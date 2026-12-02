@@ -19,6 +19,7 @@
 #include "api/c/c_api.h"
 #include "securec.h"
 
+#include "api/c/vision_api_internal.h"
 #include "api/cpp/engine_executor.h"
 #include "api/cpp/request_handle.h"
 #include "api/cpp/types.h"
@@ -31,6 +32,7 @@
 #include <exception>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -40,6 +42,11 @@
 struct CANN_LMEngine_Executor {
     std::unique_ptr<cann_local_lm::engine::EngineExecutor> engine_executor;
     std::unordered_map<uint64_t, cann_local_lm::engine::Context> contexts;
+#ifdef CANN_LM_ENGINE_HAS_VISION_EXECUTOR
+    std::string vision_omc;
+    std::string vision_weight_dir;
+    std::vector<uint8_t> image_features;
+#endif
 };
 
 struct CANN_LMEngine_Request {
@@ -193,6 +200,38 @@ extern "C" CANN_LMEngine_Status CANN_LMEngine_ExecutorCreate(const CANN_LMEngine
 
 extern "C" void CANN_LMEngine_ExecutorDestroy(CANN_LMEngine_Executor* executor) { delete executor; }
 
+#ifdef CANN_LM_ENGINE_HAS_VISION_EXECUTOR
+extern "C" CANN_LMEngine_Status CANN_LMEngine_ExecutorCreateMultiModal(const CANN_LMEngine_ModelArtifact* artifact,
+                                                                       const CANN_LMEngine_VisionArtifact* vision,
+                                                                       const CANN_LMEngine_EngineOptions* options,
+                                                                       CANN_LMEngine_Executor** out)
+{
+    if (!out) {
+        return CANN_LM_ENGINE_INVALID_ARGUMENT;
+    }
+    *out = nullptr;
+    if (!vision || !vision->omc_path || !*vision->omc_path || !vision->weight_dir || !*vision->weight_dir) {
+        return CANN_LM_ENGINE_INVALID_ARGUMENT;
+    }
+    try {
+        const auto status = CANN_LMEngine_ExecutorCreate(artifact, options, out);
+        if (status != CANN_LM_ENGINE_SUCCESS) {
+            return status;
+        }
+        std::unique_ptr<CANN_LMEngine_Executor> executor(*out);
+        *out = nullptr;
+        executor->vision_omc = vision->omc_path;
+        executor->vision_weight_dir = vision->weight_dir;
+        *out = executor.release();
+        return CANN_LM_ENGINE_SUCCESS;
+    } catch (const std::exception& error) {
+        return log_exception(__func__, error.what());
+    } catch (...) {
+        return CANN_LM_ENGINE_FAILURE;
+    }
+}
+#endif
+
 // ────────────────────────── Context Management ──────────────────────────
 
 extern "C" CANN_LMEngine_Status CANN_LMEngine_ContextCreate(CANN_LMEngine_Executor* executor,
@@ -301,6 +340,168 @@ extern "C" CANN_LMEngine_Status CANN_LMEngine_ExecutorGenerate(CANN_LMEngine_Exe
         return log_exception(__func__, "unknown exception");
     }
 }
+
+#ifdef CANN_LM_ENGINE_HAS_VISION_EXECUTOR
+namespace {
+constexpr size_t IMAGE_FEATURE_ROW_BYTES = 1024 * sizeof(uint16_t);
+constexpr size_t MAX_IMAGE_FEATURE_ROWS = 72;
+
+bool ValidateMultiModal(const CANN_LMEngine_Prompt& prompt)
+{
+    if (!prompt.text || !prompt.graph_inputs || prompt.graph_inputs_count != 1 ||
+        (prompt.images_count > 0) == (prompt.embeddings_count > 0) || (prompt.images_count && !prompt.images) ||
+        (prompt.embeddings_count && !prompt.embeddings)) {
+        return false;
+    }
+    const auto& control = prompt.graph_inputs[0];
+    return control.name && std::string_view(control.name) == "position_ids" &&
+           control.dtype == CANN_LM_ENGINE_TENSOR_UINT32 && control.rank == 1 && control.dimensions &&
+           control.dimensions[0] > 0 && control.data.data && control.data.size % sizeof(uint32_t) == 0 &&
+           control.data.size / sizeof(uint32_t) == static_cast<size_t>(control.dimensions[0]);
+}
+
+CANN_LMEngine_Status CollectPreparedImages(CANN_LMEngine_Executor& executor, const CANN_LMEngine_Prompt& prompt)
+{
+    const CANN_LMEngine_VisionArtifact artifact{executor.vision_omc.c_str(), executor.vision_weight_dir.c_str()};
+    CANN_LMEngine_Vision* raw = nullptr;
+    const auto created = CANN_LMEngine_VisionCreate(&artifact, &raw);
+    if (created != CANN_LM_ENGINE_SUCCESS) {
+        return created;
+    }
+    const std::unique_ptr<CANN_LMEngine_Vision, decltype(&CANN_LMEngine_VisionDestroy)> vision(
+        raw, CANN_LMEngine_VisionDestroy);
+    auto& features = executor.image_features;
+    for (size_t i = 0; i < prompt.images_count; ++i) {
+        const auto& image = prompt.images[i];
+        const size_t offset = features.size();
+        if (image.feature_rows == 0 || image.feature_rows > MAX_IMAGE_FEATURE_ROWS ||
+            image.feature_rows * IMAGE_FEATURE_ROW_BYTES > features.max_size() - offset) {
+            return CANN_LM_ENGINE_INVALID_ARGUMENT;
+        }
+        const size_t bytes = image.feature_rows * IMAGE_FEATURE_ROW_BYTES;
+        features.resize(offset + bytes);
+        const auto status = EncodePreparedImage(vision.get(), image, features.data() + offset, bytes);
+        if (status != CANN_LM_ENGINE_SUCCESS) {
+            return status;
+        }
+    }
+    return CANN_LM_ENGINE_SUCCESS;
+}
+
+CANN_LMEngine_Status CollectEmbeddings(std::vector<uint8_t>& features, const CANN_LMEngine_Prompt& prompt)
+{
+    for (size_t i = 0; i < prompt.embeddings_count; ++i) {
+        const auto& current = prompt.embeddings[i];
+        const auto& buffer = current.embedding;
+        if (current.tag != CANN_LM_ENGINE_MODALITY_IMAGE || current.dtype != CANN_LM_ENGINE_EMBEDDING_FP16 ||
+            !buffer.data || !buffer.size || buffer.size % IMAGE_FEATURE_ROW_BYTES ||
+            buffer.size > features.max_size() - features.size()) {
+            return CANN_LM_ENGINE_INVALID_ARGUMENT;
+        }
+        const auto* data = static_cast<const uint8_t*>(buffer.data);
+        features.insert(features.end(), data, data + buffer.size);
+    }
+    return CANN_LM_ENGINE_SUCCESS;
+}
+template <class Submit>
+CANN_LMEngine_Status WithPreparedMultiModal(CANN_LMEngine_Executor* executor, const CANN_LMEngine_Prompt* prompt,
+                                            const char* caller, Submit submit)
+{
+    if (!executor) {
+        return CANN_LM_ENGINE_INVALID_ARGUMENT;
+    }
+    executor->image_features.clear();
+    if (!prompt || !ValidateMultiModal(*prompt)) {
+        return CANN_LM_ENGINE_INVALID_ARGUMENT;
+    }
+    try {
+        const auto prepared = prompt->images_count ? CollectPreparedImages(*executor, *prompt) :
+                                                     CollectEmbeddings(executor->image_features, *prompt);
+        if (prepared != CANN_LM_ENGINE_SUCCESS) {
+            executor->image_features.clear();
+            return prepared;
+        }
+        namespace lm = cann_local_lm::engine;
+        const auto& features = executor->image_features;
+        const auto& preparedPositions = prompt->graph_inputs[0].data;
+        const lm::Prompt request{prompt->text,
+                                 {{lm::ModalityTag::Image, {features.data(), features.size()}},
+                                  {lm::ModalityTag::RotaryPositions,
+                                   {static_cast<const uint8_t*>(preparedPositions.data), preparedPositions.size}}}};
+        const auto status = submit(request);
+        if (status != CANN_LM_ENGINE_SUCCESS) {
+            executor->image_features.clear();
+        }
+        return status;
+    } catch (const std::exception& error) {
+        executor->image_features.clear();
+        return log_exception(caller, error.what());
+    } catch (...) {
+        executor->image_features.clear();
+        return log_exception(caller, "unknown exception");
+    }
+}
+} // namespace
+
+extern "C" CANN_LMEngine_Status CANN_LMEngine_ExecutorGenerateMultiModal(CANN_LMEngine_Executor* executor,
+                                                                         const CANN_LMEngine_Prompt* prompt,
+                                                                         const CANN_LMEngine_SamplingParams* params,
+                                                                         const CANN_LMEngine_RequestOptions* options,
+                                                                         CANN_LMEngine_Result* out)
+{
+    if (!out) {
+        return CANN_LM_ENGINE_INVALID_ARGUMENT;
+    }
+    *out = {};
+    return WithPreparedMultiModal(executor, prompt, __func__, [executor, params, options, out](const auto& request) {
+        cann_local_lm::engine::Result result;
+        const auto status = executor->engine_executor->Generate(request, to_cpp_params(params),
+                                                                to_cpp_request_options(options), &result);
+        if (status.ok() || status.code == cann_local_lm::engine::Status::FAILURE) {
+            fill_c_result(result, out);
+        }
+        return status_to_c(status);
+    });
+}
+
+extern "C" CANN_LMEngine_Status CANN_LMEngine_ExecutorGenerateMultiModalAsync(
+    CANN_LMEngine_Executor* executor, const CANN_LMEngine_Prompt* prompt,
+    const CANN_LMEngine_MultiModalAsyncOptions* options, CANN_LMEngine_Request** out)
+{
+    if (!out) {
+        return CANN_LM_ENGINE_INVALID_ARGUMENT;
+    }
+    *out = nullptr;
+    return WithPreparedMultiModal(executor, prompt, __func__, [executor, options, out](const auto& request) {
+        const auto params = options ? options->sampling : nullptr;
+        const auto requestOptions = options ? options->request : nullptr;
+        const auto callback = wrap_callback(options ? options->callback : nullptr,
+                                            options ? options->user_data : nullptr);
+        auto handle = std::make_unique<CANN_LMEngine_Request>();
+        // GenerateAsync copies the prepared image rows and positions into its queued request.
+        const auto status = executor->engine_executor->GenerateAsync(
+            request, to_cpp_params(params), to_cpp_request_options(requestOptions), &handle->handle, callback);
+        if (status.ok()) {
+            *out = handle.release();
+        }
+        return status_to_c(status);
+    });
+}
+
+extern "C" CANN_LMEngine_Status CANN_LMEngine_ExecutorGetImageFeatures(const CANN_LMEngine_Executor* executor,
+                                                                       CANN_LMEngine_Buffer* out)
+{
+    if (!out || !executor) {
+        return CANN_LM_ENGINE_INVALID_ARGUMENT;
+    }
+    *out = {};
+    if (executor->image_features.empty()) {
+        return CANN_LM_ENGINE_INVALID_STATE;
+    }
+    *out = {executor->image_features.data(), executor->image_features.size()};
+    return CANN_LM_ENGINE_SUCCESS;
+}
+#endif
 
 extern "C" CANN_LMEngine_Status CANN_LMEngine_ExecutorGenerateAsync(
     CANN_LMEngine_Executor* executor, const char* prompt_text, const CANN_LMEngine_SamplingParams* params,

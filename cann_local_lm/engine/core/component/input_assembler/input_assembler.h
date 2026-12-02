@@ -100,6 +100,8 @@ private:
     struct PrefillGeometry;
     struct DecodeGeometry;
 
+    static Status ValidateInternalMaskInputs(const std::shared_ptr<ITensorBuffer>& position,
+                                             const std::shared_ptr<ITensorBuffer>& output);
     static Status ResolveGraphInputs(const TensorList& tensors, const TensorIndex& index, const char* phase,
                                      GraphInputs& graph);
     Status FillPrefillPositions(const GraphInputs& graph, const PrefillGeometry& geometry);

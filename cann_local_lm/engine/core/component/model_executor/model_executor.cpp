@@ -440,7 +440,7 @@ Status ModelExecutor::InitializeGraph(const ArtifactSource& omc, const std::stri
     //    executor 前生效）；0 = 不绑定，默认加载路径不受老 ROM 缺符号影响。
     ModelInitOptions init_opts;
     init_opts.perfMode = hiai::PerfMode::EXTREME_HIGH;
-    init_opts.bandMode = hiai::PerfMode::HIGH;
+    init_opts.bandMode = config_.image_token_id >= 0 ? hiai::PerfMode::UNSET : hiai::PerfMode::HIGH;
     init_opts.shareWeightsModelId = share_weights_model_id;
     if (share_weights_model_id != 0) {
         // 附记本模型 weightDir：分离部署（prefill/decode 各传各目录）与共用
@@ -968,6 +968,77 @@ Status ModelExecutor::Forward(const ForwardOptions& opts) { return ForwardImpl(o
 
 Status ModelExecutor::ForwardPrefill(const ForwardOptions& opts) { return ForwardImpl(opts, true); }
 
+Status ModelExecutor::ConfigureGuardedGreedy(bool enabled)
+{
+    const auto head_mode = input_name_index_.find("m47_head_mode");
+    if (head_mode != input_name_index_.end()) {
+        if (head_mode->second >= input_tensors_.size()) {
+            return Status::INVALID_ARGUMENT;
+        }
+        const auto& input = input_tensors_[head_mode->second];
+        if (!input || input->GetTensorDesc().dataType != DataType::INT32 || input->GetSize() != sizeof(int32_t) ||
+            !input->GetData() || output_tensors_.size() != 51) {
+            return Status::INVALID_ARGUMENT;
+        }
+        const auto& token = output_tensors_[49];
+        const auto& valid = output_tensors_[50];
+        if (!token || !valid || token->GetTensorDesc().dataType != DataType::INT32 ||
+            valid->GetTensorDesc().dataType != DataType::INT32 || token->GetSize() != 8 * sizeof(int32_t) ||
+            valid->GetSize() != sizeof(int32_t) || !token->GetData() || !valid->GetData()) {
+            return Status::INVALID_ARGUMENT;
+        }
+        *static_cast<int32_t*>(input->GetData()) = enabled ? 1 : 0;
+    }
+    return Status::SUCCESS;
+}
+
+Status ModelExecutor::ApplyRotaryPositions(const ForwardOptions& opts)
+{
+    if (opts.rotary_positions == nullptr && opts.position_offsets == nullptr) {
+        return Status::SUCCESS;
+    }
+    const auto it = input_name_index_.find("position_ids");
+    if (it == input_name_index_.end() || it->second >= input_tensors_.size()) {
+        return Status::INVALID_ARGUMENT;
+    }
+    const auto& tensor = input_tensors_[it->second];
+    if (!tensor || tensor->GetTensorDesc().dataType != DataType::INT32) {
+        return Status::INVALID_ARGUMENT;
+    }
+    auto* positions = static_cast<std::int32_t*>(tensor->GetData());
+    const auto count = opts.rotary_positions ? opts.chunk_len : opts.slots.size();
+    if (!positions || count > tensor->GetSize() / sizeof(*positions)) {
+        return Status::INVALID_ARGUMENT;
+    }
+    if (opts.rotary_positions != nullptr) {
+        if (count != 0 &&
+            memcpy_s(positions, tensor->GetSize(), opts.rotary_positions, count * sizeof(*positions)) != EOK) {
+            return Status::FAILURE;
+        }
+    } else {
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto value = static_cast<std::int64_t>(positions[i]) + opts.position_offsets[i];
+            if (value < 0 || value > std::numeric_limits<std::int32_t>::max()) {
+                return Status::INVALID_ARGUMENT;
+            }
+            positions[i] = static_cast<std::int32_t>(value);
+        }
+    }
+    return Status::SUCCESS;
+}
+
+Status ModelExecutor::AssembleForwardInputs(const ForwardOptions& opts, bool isPrefill)
+{
+    if (!isPrefill) {
+        return assembler_->AssembleDecode(opts.slots, input_tensors_, input_name_index_);
+    }
+    if (opts.slots.size() != 1) {
+        CANN_LLM_LOGW("executor.forward: prefill chunk requires exactly 1 slot");
+        return Status::INVALID_ARGUMENT;
+    }
+    return assembler_->AssemblePrefill(opts.slots[0], opts.chunk_len, input_tensors_, input_name_index_);
+}
+
 Status ModelExecutor::ForwardImpl(const ForwardOptions& opts, bool isPrefill)
 {
     if (!static_cast<bool>(*this)) {
@@ -985,21 +1056,16 @@ Status ModelExecutor::ForwardImpl(const ForwardOptions& opts, bool isPrefill)
 
     std::lock_guard<std::mutex> lk(forward_mutex_);
 
-    Status st;
-    if (isPrefill) {
-        if (opts.slots.size() != 1) {
-            CANN_LLM_LOGW("executor.forward: prefill chunk requires exactly 1 slot");
-            return Status::INVALID_ARGUMENT;
-        }
-        st = assembler_->AssemblePrefill(opts.slots[0], opts.chunk_len, input_tensors_, input_name_index_);
-    } else {
-        st = assembler_->AssembleDecode(opts.slots, input_tensors_, input_name_index_);
-    }
-    // assemble 失败细节由 InputAssembler 记录（缺工位名/KV 光标越界），此处不重复记。
-    if (!st.ok()) {
-        return st;
+    if (const auto status = AssembleForwardInputs(opts, isPrefill); !status.ok()) {
+        return status;
     }
 
+    if (const auto status = ConfigureGuardedGreedy(opts.guarded_greedy); !status.ok()) {
+        return status;
+    }
+    if (const auto status = ApplyRotaryPositions(opts); !status.ok()) {
+        return status;
+    }
     if (dfx_) {
         static_cast<void>(dfx_->OnForwardStart(input_tensors_, opts.slots, opts.dump));
     }
@@ -1067,6 +1133,33 @@ std::size_t ModelExecutor::NextDumpRound()
     }
     ++dump_round_;
     return dump_round_ - 1;
+}
+
+Status ModelExecutor::GuardedGreedyToken(int32_t* token) const
+{
+    if (!token) {
+        return Status::INVALID_ARGUMENT;
+    }
+    *token = -1;
+    if (input_name_index_.find("m47_head_mode") == input_name_index_.end()) {
+        return Status::SUCCESS;
+    }
+    if (output_tensors_.size() != 51 || !output_tensors_[49] || !output_tensors_[50]) {
+        return Status::INVALID_STATE;
+    }
+    const auto* result = static_cast<const int32_t*>(output_tensors_[49]->GetData());
+    const auto* valid = static_cast<const int32_t*>(output_tensors_[50]->GetData());
+    if (!result || !valid) {
+        return Status::INVALID_STATE;
+    }
+    if (*valid == 0) {
+        return Status::SUCCESS;
+    }
+    if (*valid != 1 || result[0] < 0 || result[0] >= 248094) {
+        return Status::FAILURE;
+    }
+    *token = result[0];
+    return Status::SUCCESS;
 }
 
 std::shared_ptr<ITensorBuffer> ModelExecutor::Logits() const

@@ -16,6 +16,7 @@
 #include "api/cpp/request_handle.h"
 #include "infra/status.h"
 #include "api/cpp/types.h"
+#include "core/component/text_embedding/modality_rows.h"
 
 #include <atomic>
 #include <cstdint>
@@ -72,6 +73,7 @@ struct RequestImpl {
     /// 本轮全量输入 ids（REQ-2.1：首个 chunk prefill 完成点一次性追加台账；
     /// R10 回退亦用其首 reusable 位对齐——快照语义已含）。
     std::vector<TokenId> prompt_ids;
+    ModalityRows modality_rows;
     /// 复用长（MatchCachedTokens 出参；REQ-2.1 台账追加起点 == 提交时台账长,
     /// prefill 完成点从 reusable 追加到全量长）。
     std::size_t reusable_len = 0;
@@ -127,6 +129,7 @@ struct StepOutput {
     std::shared_ptr<ITensorBuffer> logits;           // batched logits（N slot）
     std::vector<std::shared_ptr<RequestImpl>> slots; // slot i → 请求
     bool is_prefill = false;
+    int32_t greedy_token = -1;
     // prefill 末块（或单块）完成点：chunk 耗尽出队分支置位。诉求：中间块
     // 出口 logits 是对本块末位 prompt 真值的预测（下一块输入带真值），采样/
     // 记账/token_ids/text 均不适用——pipeline 以此旗短路（对齐参考实现
@@ -198,6 +201,7 @@ private:
     Status PreparePrefillTask(PrefillTask& task, StepOutput* out);
     Status FillPrefillInputs(const std::vector<TokenId>& chunk);
     void AdvancePrefill(PrefillTask& task, StepOutput* out);
+    Status ApplyModalityRows(const PrefillTask& task, ForwardOptions& opts);
     void FailPrefillTask(const PrefillTask& task, StepOutput* out);
     Status StepPrefill(StepOutput* out);
     void CollectDecodeBatch(std::vector<TokenId>& batch_ids, std::vector<std::shared_ptr<RequestImpl>>& active_reqs,

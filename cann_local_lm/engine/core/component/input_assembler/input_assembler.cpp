@@ -374,6 +374,7 @@ struct InputAssembler::GraphInputs {
     std::shared_ptr<ITensorBuffer> newPosition;
     std::shared_ptr<ITensorBuffer> fullMask;
     std::shared_ptr<ITensorBuffer> slidingMask;
+    bool internalMask = false;
 };
 
 struct InputAssembler::PrefillGeometry {
@@ -383,6 +384,16 @@ struct InputAssembler::PrefillGeometry {
     std::size_t kv_max;
     bool repeatLastRow;
 };
+
+Status InputAssembler::ValidateInternalMaskInputs(const std::shared_ptr<ITensorBuffer>& position,
+                                                  const std::shared_ptr<ITensorBuffer>& output)
+{
+    if (!position || position->GetTensorDesc().dataType != DataType::INT32 || !output ||
+        output->GetTensorDesc().dataType != DataType::INT32 || output->GetSize() != sizeof(int32_t)) {
+        return Status::INVALID_ARGUMENT;
+    }
+    return Status::SUCCESS;
+}
 
 Status InputAssembler::ResolveGraphInputs(const TensorList& tensors, const TensorIndex& index, const char* phase,
                                           GraphInputs& graph)
@@ -398,7 +409,9 @@ Status InputAssembler::ResolveGraphInputs(const TensorList& tensors, const Tenso
         return Status::INVALID_ARGUMENT;
     }
     graph.mode = DetectMaskMode(attention, full, sliding);
-    if (graph.mode == MaskMode::Invalid) {
+    const auto output = find_index(index, "output_pos");
+    graph.internalMask = std::strcmp(phase, "prefill") == 0 && attention < 0 && full < 0 && sliding < 0 && output >= 0;
+    if (graph.mode == MaskMode::Invalid && !graph.internalMask) {
         CANN_LLM_LOGE("executor.assemble.%s: invalid mask slots (attention_mask=%d, mask_full=%d, "
                       "mask_sliding=%d; need exactly one of: attention_mask | mask_full+mask_sliding)",
                       phase, static_cast<int>(attention), static_cast<int>(full), static_cast<int>(sliding));
@@ -408,14 +421,19 @@ Status InputAssembler::ResolveGraphInputs(const TensorList& tensors, const Tenso
         return i >= 0 && static_cast<std::size_t>(i) < tensors.size();
     };
     const auto mainMask = PickMaskSlot(graph.mode, full, attention);
-    if (!validIndex(pos) || !validIndex(newPos) || !validIndex(mainMask) ||
+    if (!validIndex(pos) || !validIndex(newPos) || !validIndex(graph.internalMask ? output : mainMask) ||
         (graph.mode == MaskMode::GemmaBool && !validIndex(sliding))) {
         CANN_LLM_LOGE("executor.assemble.%s: slot index out of range (tensors=%zu)", phase, tensors.size());
         return Status::INVALID_ARGUMENT;
     }
     graph.position = tensors[pos];
     graph.newPosition = tensors[newPos];
-    graph.fullMask = tensors[mainMask];
+    if (graph.internalMask) {
+        const auto& outputPos = tensors[output];
+        return ValidateInternalMaskInputs(graph.position, outputPos);
+    } else {
+        graph.fullMask = tensors[mainMask];
+    }
     if (graph.mode == MaskMode::GemmaBool) {
         graph.slidingMask = tensors[sliding];
     }
@@ -602,11 +620,8 @@ Status InputAssembler::RepeatFloatPrefillInputs(const TensorList& tensors, const
 Status InputAssembler::AssemblePrefill(SlotId slot, std::size_t chunk_len, TensorList& tensors,
                                        const TensorIndex& name_index)
 {
-    if (!pool_) {
-        return Status::INVALID_STATE;
-    }
-    if (slot < 0 || chunk_len == 0) {
-        return Status::INVALID_ARGUMENT;
+    if (!pool_ || slot < 0 || chunk_len == 0) {
+        return pool_ ? Status::INVALID_ARGUMENT : Status::INVALID_STATE;
     }
     GraphInputs graph;
     if (const auto status = ResolveGraphInputs(tensors, name_index, "prefill", graph); !status.ok()) {
@@ -618,11 +633,12 @@ Status InputAssembler::AssemblePrefill(SlotId slot, std::size_t chunk_len, Tenso
         CANN_LLM_LOGE("executor.assemble.prefill: empty KV capacity (slot=%d)", static_cast<int>(slot));
         return Status::FAILURE;
     }
-    if (!graph.fullMask) {
+    if (!graph.internalMask && !graph.fullMask) {
         return Status::INVALID_STATE;
     }
-    const auto rows = graph.fullMask->GetSize() /
-                      (kvMax * ElemSize(graph.mode, graph.fullMask->GetTensorDesc().dataType));
+    const auto rows = graph.internalMask ? graph.position->GetSize() / sizeof(int32_t) :
+                                           graph.fullMask->GetSize() /
+                                               (kvMax * ElemSize(graph.mode, graph.fullMask->GetTensorDesc().dataType));
     if (rows < chunk_len) {
         CANN_LLM_LOGE("executor.assemble.prefill: mask rows=%zu < chunk_len=%zu (kv_max=%zu)", rows, chunk_len, kvMax);
         return Status::INVALID_ARGUMENT;
@@ -639,10 +655,9 @@ Status InputAssembler::AssemblePrefill(SlotId slot, std::size_t chunk_len, Tenso
     if (const auto status = FillPrefillMasks(graph, geometry); !status.ok()) {
         return status;
     }
-    if (repeatLastRow) {
-        if (const auto status = RepeatFloatPrefillInputs(tensors, name_index, geometry); !status.ok()) {
-            return status;
-        }
+    if (const auto status = repeatLastRow ? RepeatFloatPrefillInputs(tensors, name_index, geometry) : Status::SUCCESS;
+        !status.ok()) {
+        return status;
     }
     if (const auto status = FillOutputPos(tensors, name_index, static_cast<std::int64_t>(chunk_len - 1));
         !status.ok()) {
@@ -653,6 +668,9 @@ Status InputAssembler::AssemblePrefill(SlotId slot, std::size_t chunk_len, Tenso
 
 Status InputAssembler::FillPrefillMasks(const GraphInputs& graph, const PrefillGeometry& geometry)
 {
+    if (graph.internalMask) {
+        return Status::SUCCESS;
+    }
     std::vector<int32_t> positions(geometry.chunk_len);
     for (std::size_t i = 0; i < positions.size(); ++i) {
         positions[i] = static_cast<int32_t>(geometry.abs_start + i);

@@ -49,6 +49,7 @@ struct ModelConfig {
     /// meta_json invalid 终止（解析层把关，TC_204 先例同口径）。
     int max_io_tokens = 4096;
     std::string model_type;       // 承载不校验（本期不驱动分支）
+    int image_token_id = -1;      // Image placeholder; disabled when not configured.
     int num_hidden_layers = 0;    // KV 缓存层数
     std::vector<int> prefill_len; // prefill 长度档位（本期取 [0]）
     std::vector<int> decode_len;  // decode 长度档位（承载）
@@ -94,8 +95,11 @@ struct ModelConfig {
 struct ForwardOptions {
     int batch = 1;             ///< prefill=1；decode ≤ max_batch_size
     std::size_t chunk_len = 1; ///< 本步 token 数（prefill=chunk；decode=1）
+    const std::uint32_t* rotary_positions = nullptr;
+    const std::int32_t* position_offsets = nullptr;
     std::vector<SlotId> slots; ///< 本次 batch 对应的 KV 槽
     bool dump = false;         ///< dfx 开关
+    bool guarded_greedy = false;
 };
 
 // ── 原地更新族（KV/线性状态）输入工位命名解析 ──
@@ -225,6 +229,7 @@ public:
     // 填 position_ids/attention_mask/KV 光标等。调用方须自行填充全部输入工位。
     Status ForwardRaw();
     std::shared_ptr<ITensorBuffer> Logits() const;
+    Status GuardedGreedyToken(int32_t* token) const;
 
     // ── 输入工位只读暴露（C-02，SR20260828001：TextEmbedding::FillInputs 消费）──
     /// 输入工位 bundle 只读访问（Load 后有效；Unload 后为空）。
@@ -252,6 +257,9 @@ public:
     ModelExecutor& operator=(ModelExecutor&&) noexcept;
 
 private:
+    Status ConfigureGuardedGreedy(bool enabled);
+    Status AssembleForwardInputs(const ForwardOptions& opts, bool isPrefill);
+    Status ApplyRotaryPositions(const ForwardOptions& opts);
     Status ForwardImpl(const ForwardOptions& opts, bool isPrefill);
     struct SlotCounts {
         int kv = 0;

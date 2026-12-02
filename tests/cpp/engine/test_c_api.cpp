@@ -10,6 +10,8 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
+
 namespace {
 
 // 无模型部署形态构件（2026-09-22 契约第 2 点——双图位全空分支）：三路径 NULL +
@@ -233,6 +235,142 @@ TEST(CApiTest, CreateFromBufferSupportsContextCreate_TC002)
 
     EXPECT_EQ(CANN_LMEngine_ContextDestroy(exec, id), CANN_LM_ENGINE_SUCCESS);
     CANN_LMEngine_ExecutorDestroy(exec);
+}
+
+class MultiModalCApiTest : public testing::Test {
+protected:
+    void SetUp() override
+    {
+        const auto artifact = MakeEmptyArtifact();
+        const CANN_LMEngine_EngineOptions options{};
+        // An embedding-only request must work without loading the vision artifact.
+        const CANN_LMEngine_VisionArtifact vision{"unused.omc", "unused_weights"};
+        ASSERT_EQ(CANN_LMEngine_ExecutorCreateMultiModal(&artifact, &vision, &options, &executor_),
+                  CANN_LM_ENGINE_SUCCESS);
+        ASSERT_NE(executor_, nullptr);
+    }
+
+    void TearDown() override { CANN_LMEngine_ExecutorDestroy(executor_); }
+
+    void ExpectRejected(CANN_LMEngine_Status status);
+
+    void ExpectNoImageFeatures()
+    {
+        CANN_LMEngine_Buffer features{image_row_.data(), sizeof(image_row_)};
+        EXPECT_EQ(CANN_LMEngine_ExecutorGetImageFeatures(executor_, &features), CANN_LM_ENGINE_INVALID_STATE);
+        EXPECT_EQ(features.data, nullptr);
+        EXPECT_EQ(features.size, 0u);
+    }
+
+    CANN_LMEngine_Executor* executor_ = nullptr;
+    std::array<uint16_t, 1024> image_row_{};
+    CANN_LMEngine_ModalityEmbedding embedding_{
+        CANN_LM_ENGINE_MODALITY_IMAGE, CANN_LM_ENGINE_EMBEDDING_FP16, {image_row_.data(), sizeof(image_row_)}};
+    const uint32_t positions_[2] = {0, 1};
+    const int32_t dimension_ = 2;
+    CANN_LMEngine_Tensor position_input_{
+        "position_ids", CANN_LM_ENGINE_TENSOR_UINT32, &dimension_, 1, {positions_, sizeof(positions_)}};
+    CANN_LMEngine_Prompt prompt_{"<start_of_image>", &embedding_, 1, nullptr, 0, &position_input_, 1};
+};
+
+void MultiModalCApiTest::ExpectRejected(CANN_LMEngine_Status status)
+{
+    CANN_LMEngine_Result result{nullptr, 1, nullptr, CANN_LM_ENGINE_FINISH_ERROR};
+    EXPECT_EQ(CANN_LMEngine_ExecutorGenerateMultiModal(executor_, &prompt_, nullptr, nullptr, &result), status);
+    EXPECT_EQ(result.token_ids_count, 0u);
+    EXPECT_EQ(result.token_ids, nullptr);
+    EXPECT_EQ(result.text, nullptr);
+    CANN_LMEngine_ResultDestroy(&result);
+
+    CANN_LMEngine_Request* request = nullptr;
+    EXPECT_EQ(CANN_LMEngine_ExecutorGenerateMultiModalAsync(executor_, &prompt_, nullptr, &request), status);
+    EXPECT_EQ(request, nullptr);
+    CANN_LMEngine_RequestDestroy(request);
+    ExpectNoImageFeatures();
+}
+
+TEST_F(MultiModalCApiTest, ValidEmbeddingPromptRequiresActiveContext)
+{
+    ExpectNoImageFeatures();
+    ExpectRejected(CANN_LM_ENGINE_INVALID_STATE);
+}
+
+TEST_F(MultiModalCApiTest, RejectsMissingOrConflictingImageSources)
+{
+    const CANN_LMEngine_ImageInput image{};
+    prompt_.images = &image;
+    prompt_.images_count = 1;
+    ExpectRejected(CANN_LM_ENGINE_INVALID_ARGUMENT);
+
+    prompt_.images_count = 0;
+    prompt_.embeddings_count = 0;
+    ExpectRejected(CANN_LM_ENGINE_INVALID_ARGUMENT);
+
+    prompt_.embeddings_count = 1;
+    prompt_.embeddings = nullptr;
+    ExpectRejected(CANN_LM_ENGINE_INVALID_ARGUMENT);
+}
+
+TEST_F(MultiModalCApiTest, RejectsInvalidPositionTensor)
+{
+    position_input_.name = "wrong_name";
+    ExpectRejected(CANN_LM_ENGINE_INVALID_ARGUMENT);
+
+    position_input_.name = "position_ids";
+    position_input_.dtype = CANN_LM_ENGINE_TENSOR_INT32;
+    ExpectRejected(CANN_LM_ENGINE_INVALID_ARGUMENT);
+
+    position_input_.dtype = CANN_LM_ENGINE_TENSOR_UINT32;
+    position_input_.rank = 2;
+    ExpectRejected(CANN_LM_ENGINE_INVALID_ARGUMENT);
+
+    position_input_.rank = 1;
+    position_input_.data.size = sizeof(uint32_t);
+    ExpectRejected(CANN_LM_ENGINE_INVALID_ARGUMENT);
+}
+
+TEST_F(MultiModalCApiTest, RejectsInvalidEmbeddingAndDiscardsPartialFeatures)
+{
+    auto invalid = embedding_;
+    invalid.tag = CANN_LM_ENGINE_MODALITY_AUDIO;
+    CANN_LMEngine_ModalityEmbedding inputs[] = {embedding_, invalid};
+    prompt_.embeddings = inputs;
+    prompt_.embeddings_count = 2;
+
+    ExpectRejected(CANN_LM_ENGINE_INVALID_ARGUMENT);
+    inputs[1].tag = CANN_LM_ENGINE_MODALITY_IMAGE;
+    inputs[1].dtype = CANN_LM_ENGINE_EMBEDDING_FP32;
+    ExpectRejected(CANN_LM_ENGINE_INVALID_ARGUMENT);
+    inputs[1].dtype = CANN_LM_ENGINE_EMBEDDING_FP16;
+    --inputs[1].embedding.size;
+    ExpectRejected(CANN_LM_ENGINE_INVALID_ARGUMENT);
+}
+
+TEST(CApiTest, VisionRejectsInvalidArtifactAndNullHandle)
+{
+    CANN_LMEngine_Vision* vision = nullptr;
+    const CANN_LMEngine_VisionArtifact artifact{"unused.omc", ""};
+    EXPECT_EQ(CANN_LMEngine_VisionCreate(&artifact, &vision), CANN_LM_ENGINE_INVALID_ARGUMENT);
+    EXPECT_EQ(vision, nullptr);
+
+    size_t bytes = 0;
+    EXPECT_EQ(CANN_LMEngine_VisionGetInputBytes(nullptr, &bytes), CANN_LM_ENGINE_INVALID_ARGUMENT);
+    const CANN_LMEngine_VisionCrop crop{};
+    uint16_t feature = 0;
+    EXPECT_EQ(CANN_LMEngine_VisionEncode(nullptr, &crop, &feature, sizeof(feature)), CANN_LM_ENGINE_INVALID_ARGUMENT);
+    CANN_LMEngine_VisionDestroy(vision);
+}
+
+TEST_F(MultiModalCApiTest, TextStreamRejectsMissingCallbackAndClearsResult)
+{
+    const CANN_LMEngine_StreamOptions stream{};
+    CANN_LMEngine_Result result{nullptr, 1, nullptr, CANN_LM_ENGINE_FINISH_ERROR};
+    EXPECT_EQ(CANN_LMEngine_ExecutorGenerateTextStream(executor_, "a", nullptr, &stream, &result),
+              CANN_LM_ENGINE_INVALID_ARGUMENT);
+    EXPECT_EQ(result.token_ids_count, 0u);
+    EXPECT_EQ(result.token_ids, nullptr);
+    EXPECT_EQ(result.text, nullptr);
+    CANN_LMEngine_ResultDestroy(&result);
 }
 
 } // namespace

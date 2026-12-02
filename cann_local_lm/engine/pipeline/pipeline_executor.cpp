@@ -224,6 +224,7 @@ bool ParseModelSection(const nlohmann::json& sec, ModelConfig* out)
     if (!ReadIntegralField(sec, "hidden_size", &mc.hidden_size) ||
         !ReadIntegralField(sec, "max_io_tokens", &mc.max_io_tokens) || mc.max_io_tokens <= 0 ||
         !ReadScalarField(sec, "model_type", &mc.model_type) ||
+        !ReadIntegralField(sec, "image_token_id", &mc.image_token_id) ||
         !ReadIntegralField(sec, "num_hidden_layers", &mc.num_hidden_layers) ||
         !ReadIntegralField(sec, "pad_token_id", &mc.pad_token_id) ||
         !ReadIntegralField(sec, "kv_cache_max_len", &mc.kv_cache_max_len) ||
@@ -1265,7 +1266,9 @@ Status AutoregressivePipelineExecutor::CreateContext(Context* out)
     }
 
     cache.history = std::make_shared<HistoryPromptManager>();
-    cache.history->SetEnabled(!(state_pool_ && state_pool_->NumLinearLayers() > 0));
+    // Token IDs alone do not identify image content; image models recompute the prefix.
+    cache.history->SetEnabled(parsed_->model.image_token_id < 0 &&
+                              !(state_pool_ && state_pool_->NumLinearLayers() > 0));
     // 锚定段台账镜像（design §3.3"台账侧同步维护"）：值随配置恒定，
     // 构造期一次写入。
     cache.history->SetInitTokenLen(static_cast<std::size_t>(parsed_->model.init_token_len));
@@ -1424,6 +1427,7 @@ Status AutoregressivePipelineExecutor::Generate(const Prompt& prompt, const Samp
 
 struct AutoregressivePipelineExecutor::PreparedRequest {
     std::vector<TokenId> prompt_ids;
+    ModalityRows modality_rows;
     HistoryPromptManager::MatchStats mstats;
     std::size_t reusable = 0;
     std::vector<TokenId> history_snapshot;
@@ -1524,6 +1528,10 @@ Status AutoregressivePipelineExecutor::PrepareRequest(const Prompt& prompt, Cont
                       prepared.prompt_ids.size(), model.max_io_tokens, static_cast<unsigned long long>(cid.value));
         return Status::INVALID_ARGUMENT;
     }
+    if (!prompt.embeddings.empty() && !prepared.modality_rows.Prepare(prompt, prepared.prompt_ids, model.image_token_id,
+                                                                      static_cast<std::size_t>(model.hidden_size))) {
+        return Status::INVALID_ARGUMENT;
+    }
     AlignPromptCache(cache, keep_cap, prepared);
     return Status::SUCCESS;
 }
@@ -1551,6 +1559,7 @@ std::shared_ptr<RequestImpl> AutoregressivePipelineExecutor::BuildRequest(Contex
     req->history_snapshot = std::move(prepared.history_snapshot);
     req->pool_total_written_snapshot = prepared.pool_snapshot;
     req->prompt_ids = prepared.prompt_ids;
+    req->modality_rows = std::move(prepared.modality_rows);
     req->reusable_len = prepared.reusable;
     req->kv_slot_prefilled = prepared.prefill_slot;
     // R10 通道②：Scheduler 内部终态点（Cancel 驱逐 / ReclaimAndFill_ 清理 /
@@ -1811,6 +1820,10 @@ void AutoregressivePipelineExecutor::EmitSample(RequestImpl& req, TokenId token,
 
 bool AutoregressivePipelineExecutor::SampleOutput(const StepOutput& out, int slot_idx, RequestImpl& req, TokenId* token)
 {
+    if (out.greedy_token >= 0) {
+        *token = static_cast<TokenId>(out.greedy_token);
+        return true;
+    }
     // 采样
     if (!out.logits) {
         CANN_LLM_LOGE("postprocess.sample: logits missing after forward");

@@ -12,6 +12,7 @@
 #include "infra/log.h"
 #include "utils/perf_timer.h" // NowUs/UsToMs：推理耗时观测（perf.* 协议见其头注释）
 
+#include <algorithm>
 #include <utility>
 
 namespace cann_local_lm::engine {
@@ -281,6 +282,38 @@ void Scheduler::FailPrefillTask(const PrefillTask& task, StepOutput* out)
     prefill_queue_.pop_front();
 }
 
+Status Scheduler::ApplyModalityRows(const PrefillTask& task, ForwardOptions& opts)
+{
+    const auto& req = task.req;
+    const auto chunk_len = opts.chunk_len;
+    std::size_t begin = req->reusable_len;
+    for (std::size_t i = 0; i < task.next_chunk; ++i) {
+        begin += task.chunks[i].size();
+    }
+    const auto& inputs = prefill_executor_->InputTensors();
+    const auto& index = prefill_executor_->InputNameIndex();
+    const auto embedding = FindEmbedSlot(index);
+    ModelConfig model;
+    if (embedding == index.end() || !prefill_executor_->GetConfig(&model).ok() || model.hidden_size <= 0 ||
+        embedding->second >= inputs.size() || !inputs[embedding->second] || !inputs[embedding->second]->GetData() ||
+        inputs[embedding->second]->GetTensorDesc().dataType != DataType::FLOAT16) {
+        return Status::INVALID_ARGUMENT;
+    }
+    const auto& input = inputs[embedding->second];
+    if (!req->modality_rows.Apply(input->GetData(), input->GetSize(), static_cast<std::size_t>(model.hidden_size),
+                                  begin, chunk_len)) {
+        return Status::INVALID_ARGUMENT;
+    }
+    if (!req->modality_rows.rotary_positions.empty()) {
+        if (begin > req->modality_rows.rotary_positions.size() ||
+            chunk_len > req->modality_rows.rotary_positions.size() - begin) {
+            return Status::INVALID_ARGUMENT;
+        }
+        opts.rotary_positions = req->modality_rows.rotary_positions.data() + begin;
+    }
+    return Status::SUCCESS;
+}
+
 Status Scheduler::StepPrefill(StepOutput* out)
 {
     auto& task = prefill_queue_.front();
@@ -311,6 +344,12 @@ Status Scheduler::StepPrefill(StepOutput* out)
         CANN_LLM_LOGE("pipeline.step: prefill FillInputs failed (st=%d), request marked failed", status.code);
         FailPrefillTask(task, out);
         return status;
+    }
+    if (!req->modality_rows.positions.empty()) {
+        if (const auto status = ApplyModalityRows(task, opts); !status.ok()) {
+            FailPrefillTask(task, out);
+            return status;
+        }
     }
     if (const auto status = prefill_executor_->ForwardPrefill(opts); !status.ok()) {
         CANN_LLM_LOGE("pipeline.step: prefill forward failed (st=%d), request marked failed", status.code);
@@ -417,12 +456,29 @@ Status Scheduler::StepDecode(StepOutput* out)
     ForwardOptions opts;
     opts.batch = static_cast<int>(active_reqs.size());
     opts.chunk_len = 1;
+    const auto& sampling = active_reqs.front()->sampling_params;
+    opts.guarded_greedy = opts.batch == 1 && sampling.temperature == 1.0f && sampling.top_k <= 0 &&
+                          !(sampling.top_p > 0.0f && sampling.top_p < 1.0f) &&
+                          !(sampling.repetition_penalty > 0.0f && sampling.repetition_penalty != 1.0f);
+    std::vector<std::int32_t> position_offsets;
+    for (const auto& req : active_reqs) {
+        const auto& positions = req->modality_rows.rotary_positions;
+        position_offsets.push_back(positions.empty() ? 0 :
+                                                       static_cast<std::int32_t>(positions.back()) -
+                                                           static_cast<std::int32_t>(req->prompt_ids.size()));
+    }
+    if (std::any_of(position_offsets.begin(), position_offsets.end(), [](auto n) { return n != 0; })) {
+        opts.position_offsets = position_offsets.data();
+    }
     opts.slots = slots;
     opts.dump = false;
     const std::int64_t decode_step_start = NowUs();
 
     FillDecodeInputs(batch_ids, pool.get());
-    const auto status = decode_executor_->Forward(opts);
+    auto status = decode_executor_->Forward(opts);
+    if (status.ok() && opts.guarded_greedy) {
+        status = decode_executor_->GuardedGreedyToken(&out->greedy_token);
+    }
     if (!status.ok()) {
         CANN_LLM_LOGE("pipeline.step: decode forward failed (st=%d), batch requests marked failed", status.code);
         out->slots = std::move(active_reqs);

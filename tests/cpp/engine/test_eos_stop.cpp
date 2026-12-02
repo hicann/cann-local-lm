@@ -43,6 +43,7 @@
 // npos 观测：prefill 全量填写，padding 续写到有效行不可见的后续槽。
 // decode 工位只有实际写位。worker 单线程调 Run，测试线程在 handle.Wait 同步点
 // （SetTerminal 锁序）后读，无竞态。
+#include "api/c/c_api.h"
 #include "api/cpp/engine_executor.h"
 #include "model_manager/model_manager.h"
 #include "model/built_model.h"
@@ -50,9 +51,11 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <vector>
@@ -238,10 +241,11 @@ namespace {
 // fixture 绝对路径 + eos_token_id 可配（-1 = 未配置 → 检查禁用）。
 // max_io_tokens 缺省 4096（解析层恒正，预算闸不触）；prefill_len 缺省 →
 // 块长链回退 EngineOptions.default_chunk_size；init_token_len 缺省 0（无锚定段）。
-std::string MetaJson(int eos_token_id)
+std::string MetaJson(int eos_token_id, const char* model_fields = "")
 {
     std::string j;
     j += R"({"model_config":{"kv_cache_max_len":64,"num_hidden_layers":2,)";
+    j += model_fields;
     j += R"("num_attention_kv_heads":4,"num_attention_head_dims":8,"batch_num":1,)";
     j += R"("vocab_size":512,"pad_token_id":0},)";
     j += R"("tokenizer_config":{"tokenizer_file":")";
@@ -518,6 +522,124 @@ TEST(EosStopTest, ModelIoBudgetEmitsFinalToken)
     ASSERT_EQ(result.token_ids.size(), 1u);
     EXPECT_EQ(result.finish_reason, FinishReason::MaxTokens);
     EXPECT_EQ(streamed, result.token_ids);
+}
+
+using CExecutor = std::unique_ptr<CANN_LMEngine_Executor, decltype(&CANN_LMEngine_ExecutorDestroy)>;
+using CResult = std::unique_ptr<CANN_LMEngine_Result, decltype(&CANN_LMEngine_ResultDestroy)>;
+
+void CreateMockCExecutor(const std::string& meta, const CANN_LMEngine_VisionArtifact* vision, CExecutor& executor)
+{
+    const char graph[8]{};
+    CANN_LMEngine_ModelArtifact artifact{};
+    artifact.prefill_omc_buf = {graph, sizeof(graph)};
+    artifact.decode_omc_buf = {graph, sizeof(graph)};
+    artifact.prefill_weight = "/mock/weights";
+    artifact.decode_weight = "/mock/weights";
+    artifact.meta_json_buf = {meta.data(), meta.size()};
+
+    CANN_LMEngine_EngineOptions engine_options{};
+    engine_options.default_chunk_size = 8;
+    CANN_LMEngine_Executor* raw = nullptr;
+    const auto status = vision ? CANN_LMEngine_ExecutorCreateMultiModal(&artifact, vision, &engine_options, &raw) :
+                                 CANN_LMEngine_ExecutorCreate(&artifact, &engine_options, &raw);
+    executor.reset(raw);
+    ASSERT_EQ(status, CANN_LM_ENGINE_SUCCESS);
+    ASSERT_NE(executor, nullptr);
+    CANN_LMEngine_ContextId context = 0;
+    ASSERT_EQ(CANN_LMEngine_ContextCreate(executor.get(), &context), CANN_LM_ENGINE_SUCCESS);
+    ASSERT_EQ(CANN_LMEngine_ExecutorSetContext(executor.get(), context), CANN_LM_ENGINE_SUCCESS);
+}
+
+TEST(CApiTextStreamTest, DeliversTokenAndResultBeforeReturning)
+{
+    eos_stop_mock::ResetMocks();
+    CExecutor executor(nullptr, CANN_LMEngine_ExecutorDestroy);
+    ASSERT_NO_FATAL_FAILURE(CreateMockCExecutor(MetaJson(-1), nullptr, executor));
+
+    struct Capture {
+        std::vector<CANN_LMEngine_TokenId> ids;
+        std::string text;
+    } capture;
+    const CANN_LMEngine_StreamOptions stream{
+        [](CANN_LMEngine_TokenId token, const char* text, size_t len, void* user_data) {
+            auto& captured = *static_cast<Capture*>(user_data);
+            captured.ids.push_back(token);
+            if (len != 0) {
+                captured.text.append(text, len);
+            }
+        },
+        &capture};
+    CANN_LMEngine_RequestOptions options{};
+    options.max_tokens = 1;
+    CANN_LMEngine_Result result{};
+    const CResult result_guard(&result, CANN_LMEngine_ResultDestroy);
+    ASSERT_EQ(CANN_LMEngine_ExecutorGenerateTextStream(executor.get(), "a", &options, &stream, &result),
+              CANN_LM_ENGINE_SUCCESS);
+    EXPECT_EQ(result.finish_reason, CANN_LM_ENGINE_FINISH_MAX_TOKENS);
+    ASSERT_EQ(result.token_ids_count, 1u);
+    ASSERT_NE(result.token_ids, nullptr);
+    EXPECT_EQ(capture.ids, (std::vector<CANN_LMEngine_TokenId>{result.token_ids[0]}));
+    ASSERT_NE(result.text, nullptr);
+    EXPECT_EQ(capture.text, result.text);
+}
+
+void ExpectImageRequestFailure(CANN_LMEngine_Request* request)
+{
+    // The token-ID mock accepts submission but cannot consume FP16 image rows in prefill.
+    CANN_LMEngine_Result result{};
+    const CResult result_guard(&result, CANN_LMEngine_ResultDestroy);
+    EXPECT_EQ(CANN_LMEngine_RequestWait(request, &result), CANN_LM_ENGINE_FAILURE);
+    EXPECT_EQ(CANN_LMEngine_RequestGetStatus(request), CANN_LM_ENGINE_REQUEST_FAILED);
+    EXPECT_EQ(result.token_ids_count, 0u);
+}
+
+void ExpectNextSubmissionClearsFeatures(CANN_LMEngine_Executor* executor, const CANN_LMEngine_Buffer& previous_features)
+{
+    CANN_LMEngine_Request* rejected = nullptr;
+    EXPECT_EQ(CANN_LMEngine_ExecutorGenerateMultiModalAsync(executor, nullptr, nullptr, &rejected),
+              CANN_LM_ENGINE_INVALID_ARGUMENT);
+    EXPECT_EQ(rejected, nullptr);
+    CANN_LMEngine_Buffer features = previous_features;
+    EXPECT_EQ(CANN_LMEngine_ExecutorGetImageFeatures(executor, &features), CANN_LM_ENGINE_INVALID_STATE);
+    EXPECT_EQ(features.data, nullptr);
+    EXPECT_EQ(features.size, 0u);
+}
+
+TEST(CApiMultiModalRequestTest, SubmissionExposesCopiedFeaturesAndNextRequestInvalidatesThem)
+{
+    eos_stop_mock::ResetMocks();
+    const CANN_LMEngine_VisionArtifact vision{"unused.omc", "unused_weights"};
+    CExecutor executor(nullptr, CANN_LMEngine_ExecutorDestroy);
+    ASSERT_NO_FATAL_FAILURE(
+        CreateMockCExecutor(MetaJson(-1, R"("image_token_id":349,"hidden_size":1024,)"), &vision, executor));
+
+    std::array<uint16_t, 1024> image_row{};
+    image_row.fill(0x3c00); // FP16 1.0
+    const auto expected_row = image_row;
+    const CANN_LMEngine_ModalityEmbedding embedding{
+        CANN_LM_ENGINE_MODALITY_IMAGE, CANN_LM_ENGINE_EMBEDDING_FP16, {image_row.data(), sizeof(image_row)}};
+    const uint32_t positions[] = {0, 1};
+    const int32_t dimension = 2;
+    const CANN_LMEngine_Tensor position_input{
+        "position_ids", CANN_LM_ENGINE_TENSOR_UINT32, &dimension, 1, {positions, sizeof(positions)}};
+    const CANN_LMEngine_Prompt prompt{"<start_of_image>", &embedding, 1, nullptr, 0, &position_input, 1};
+
+    CANN_LMEngine_Request* raw = nullptr;
+    ASSERT_EQ(CANN_LMEngine_ExecutorGenerateMultiModalAsync(executor.get(), &prompt, nullptr, &raw),
+              CANN_LM_ENGINE_SUCCESS);
+    const std::unique_ptr<CANN_LMEngine_Request, decltype(&CANN_LMEngine_RequestDestroy)> request(
+        raw, CANN_LMEngine_RequestDestroy);
+    ASSERT_NE(request, nullptr);
+
+    CANN_LMEngine_Buffer features{};
+    ASSERT_EQ(CANN_LMEngine_ExecutorGetImageFeatures(executor.get(), &features), CANN_LM_ENGINE_SUCCESS);
+    ASSERT_EQ(features.size, sizeof(image_row));
+    ASSERT_NE(features.data, nullptr);
+    image_row.fill(0);
+    EXPECT_EQ(std::memcmp(features.data, expected_row.data(), sizeof(expected_row)), 0);
+
+    ExpectImageRequestFailure(request.get());
+    ExpectNextSubmissionClearsFeatures(executor.get(), features);
 }
 
 } // namespace

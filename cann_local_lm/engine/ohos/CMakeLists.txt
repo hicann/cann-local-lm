@@ -46,11 +46,14 @@ set(ENGINE_SRC
     ${_E}/api/cpp/engine_executor.cpp
     ${_E}/api/cpp/request_handle.cpp
     ${_E}/api/c/c_api.cpp
+    ${_E}/api/c/vision_api.cpp
+    ${_E}/api/c/text_stream_api.cpp
     ${_E}/core/tensor_manager.cpp
     ${_E}/core/context.cpp
     ${_E}/utils/data_type_utils.cpp
     ${_E}/utils/debug_tensor_dump.cpp # 【临时调试】推理前后 dump 输入/输出工位
     ${_E}/core/component/text_embedding/text_embedding.cpp
+    ${_E}/core/component/text_embedding/modality_rows.cpp
     ${_E}/core/component/model_executor/model_executor.cpp
     ${_E}/core/component/kv_cache_pool/kv_cache_pool.cpp
     ${_E}/core/component/linear_state_pool/linear_state_pool.cpp   # Qwen3.5 线性状态池(support_qwen3.5.md §4.4)
@@ -91,8 +94,9 @@ else()
 endif()
 find_package(nlohmann_json REQUIRED)
 target_include_directories(cann_lm_engine PUBLIC ${_E})
-target_link_libraries(cann_lm_engine PUBLIC cann_backend hilog_ndk.z nlohmann_json::nlohmann_json)
+target_link_libraries(cann_lm_engine PUBLIC cann_backend hilog_ndk.z nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
 target_compile_options(cann_lm_engine PRIVATE -Wall -Wextra -Wpedantic)
+target_compile_definitions(cann_lm_engine PRIVATE CANN_LM_ENGINE_HAS_VISION_EXECUTOR)
 
 # SONAME: 让 bbit/api_smoke 等 NEEDED 记 libcann_lm_engine.so 而非绝对路径
 target_link_options(cann_lm_engine PRIVATE "-Wl,-soname,libcann_lm_engine.so")

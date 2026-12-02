@@ -196,6 +196,125 @@ CANN_LMEngine_Status CANN_LMEngine_ExecutorGenerate(CANN_LMEngine_Executor* exec
                                                     const CANN_LMEngine_RequestOptions* options, ///< NULL = 全默认
                                                     CANN_LMEngine_Result* out);
 
+typedef struct CANN_LMEngine_Vision CANN_LMEngine_Vision;
+
+typedef struct {
+    const char* omc_path;
+    const char* weight_dir;
+} CANN_LMEngine_VisionArtifact;
+
+typedef struct {
+    CANN_LMEngine_Buffer tensors;
+    uint32_t feature_rows;
+} CANN_LMEngine_VisionCrop;
+
+/// Open an NPU-only vision graph. The artifact strings are borrowed until return.
+CANN_LMEngine_Status CANN_LMEngine_VisionCreate(const CANN_LMEngine_VisionArtifact* artifact,
+                                                CANN_LMEngine_Vision** out);
+
+/// Report the required byte count for one crop's preprocessed tensors.
+CANN_LMEngine_Status CANN_LMEngine_VisionGetInputBytes(const CANN_LMEngine_Vision* vision, size_t* out);
+
+/// The preprocessed tensor bytes follow ascending OMC input name order.
+/// Write feature_rows rows of 1024 FP16 values into caller-owned storage.
+CANN_LMEngine_Status CANN_LMEngine_VisionEncode(CANN_LMEngine_Vision* vision, const CANN_LMEngine_VisionCrop* crop,
+                                                void* features, size_t capacity);
+
+void CANN_LMEngine_VisionDestroy(CANN_LMEngine_Vision* vision);
+
+typedef enum {
+    CANN_LM_ENGINE_MODALITY_IMAGE = 0,
+    CANN_LM_ENGINE_MODALITY_AUDIO = 1,
+    CANN_LM_ENGINE_MODALITY_VIDEO = 2
+} CANN_LMEngine_ModalityTag;
+
+typedef enum { CANN_LM_ENGINE_EMBEDDING_FP32 = 0, CANN_LM_ENGINE_EMBEDDING_FP16 = 1 } CANN_LMEngine_EmbeddingDType;
+
+typedef enum {
+    CANN_LM_ENGINE_TENSOR_FP16 = 0,
+    CANN_LM_ENGINE_TENSOR_INT32 = 1,
+    CANN_LM_ENGINE_TENSOR_UINT32 = 2,
+    CANN_LM_ENGINE_TENSOR_BOOL = 3
+} CANN_LMEngine_TensorDType;
+
+typedef struct {
+    const char* name;
+    CANN_LMEngine_TensorDType dtype;
+    const int32_t* dimensions;
+    size_t rank;
+    CANN_LMEngine_Buffer data;
+} CANN_LMEngine_Tensor;
+
+typedef struct {
+    CANN_LMEngine_ModalityTag tag;
+    CANN_LMEngine_EmbeddingDType dtype;
+    CANN_LMEngine_Buffer embedding;
+} CANN_LMEngine_ModalityEmbedding;
+
+typedef struct {
+    CANN_LMEngine_Tensor pixel_values; ///< Packed FP16 RGB pixel tensor from the external preprocessor.
+    const CANN_LMEngine_Tensor* graph_inputs;
+    size_t graph_inputs_count;
+    uint32_t feature_rows;
+} CANN_LMEngine_ImageInput;
+
+typedef struct {
+    const char* text;
+    const CANN_LMEngine_ModalityEmbedding* embeddings;
+    size_t embeddings_count;
+    const CANN_LMEngine_ImageInput* images;
+    size_t images_count;
+    const CANN_LMEngine_Tensor* graph_inputs;
+    size_t graph_inputs_count;
+} CANN_LMEngine_Prompt;
+
+CANN_LMEngine_Status CANN_LMEngine_ExecutorCreateMultiModal(const CANN_LMEngine_ModelArtifact* artifact,
+                                                            const CANN_LMEngine_VisionArtifact* vision,
+                                                            const CANN_LMEngine_EngineOptions* options,
+                                                            CANN_LMEngine_Executor** out);
+
+/// Synchronous request using the active context. Input buffers are borrowed until return.
+/// Serialize operations on this executor, including context changes and feature access.
+CANN_LMEngine_Status CANN_LMEngine_ExecutorGenerateMultiModal(CANN_LMEngine_Executor* executor,
+                                                              const CANN_LMEngine_Prompt* prompt,
+                                                              const CANN_LMEngine_SamplingParams* params,
+                                                              const CANN_LMEngine_RequestOptions* options,
+                                                              CANN_LMEngine_Result* out);
+
+typedef struct {
+    const CANN_LMEngine_SamplingParams* sampling;
+    const CANN_LMEngine_RequestOptions* request;
+    CANN_LMEngine_StreamCallback callback;
+    void* user_data;
+} CANN_LMEngine_MultiModalAsyncOptions;
+
+/// Prepare vision inputs, then queue generation on the active context without waiting for tokens.
+/// Prompt buffers and options are borrowed until return; use NULL options for default non-streaming generation.
+/// Keep user_data valid until request completion. On success use the Request APIs and destroy
+/// the handle when finished, before destroying the executor. On failure *out is NULL.
+/// Serialize operations on this executor as for synchronous multimodal generation.
+CANN_LMEngine_Status CANN_LMEngine_ExecutorGenerateMultiModalAsync(CANN_LMEngine_Executor* executor,
+                                                                   const CANN_LMEngine_Prompt* prompt,
+                                                                   const CANN_LMEngine_MultiModalAsyncOptions* options,
+                                                                   CANN_LMEngine_Request** out);
+
+/// Borrow the packed FP16 features from the latest successful multimodal call on this executor.
+/// For async calls, success means submission succeeded, not generation completed.
+/// The view is invalidated by the next multimodal request, successful or not, or executor destruction.
+CANN_LMEngine_Status CANN_LMEngine_ExecutorGetImageFeatures(const CANN_LMEngine_Executor* executor,
+                                                            CANN_LMEngine_Buffer* out);
+
+typedef struct {
+    CANN_LMEngine_StreamCallback callback;
+    void* user_data;
+} CANN_LMEngine_StreamOptions;
+
+/// Wait for generation and invoke the stream callback on emitted tokens.
+CANN_LMEngine_Status CANN_LMEngine_ExecutorGenerateTextStream(CANN_LMEngine_Executor* executor, const char* text,
+                                                              const CANN_LMEngine_RequestOptions* options,
+                                                              const CANN_LMEngine_StreamOptions* stream,
+                                                              CANN_LMEngine_Result* out);
+
 CANN_LMEngine_Status CANN_LMEngine_ExecutorGenerateAsync(CANN_LMEngine_Executor* executor, const char* prompt_text,
                                                          const CANN_LMEngine_SamplingParams* params,
                                                          const CANN_LMEngine_RequestOptions* options, ///< NULL = 全默认

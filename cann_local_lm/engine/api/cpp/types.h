@@ -35,6 +35,7 @@ enum class ModalityTag {
     Image,
     Audio,
     Video,
+    RotaryPositions, ///< Optional uint32_t positions, then the first Decode position.
     // 可扩展（不列 Unknown，未识别模态在加载期返回 Status::FAILURE 拒绝）
 };
 

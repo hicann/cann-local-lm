@@ -606,12 +606,20 @@ while [[ $# -gt 0 ]]; do
     --pkg)  CMD="pkg"; shift;;
     -u)     CMD="ut"; shift;;
     --cann_3rd_lib_path=*)
-            MIRROR_THIRD_PARTY="ON"
             CANN_3RD_LIB_PATH="${1#*=}"
+            if [[ -z "$CANN_3RD_LIB_PATH" || "$CANN_3RD_LIB_PATH" == -* ]]; then
+              echo "error: --cann_3rd_lib_path requires a non-empty path value" >&2
+              usage; exit 1
+            fi
+            MIRROR_THIRD_PARTY="ON"
             shift;;
     --cann_3rd_lib_path)
+            if [[ $# -lt 2 || -z "${2:-}" || "$2" == -* ]]; then
+              echo "error: --cann_3rd_lib_path requires a non-empty path value" >&2
+              usage; exit 1
+            fi
             MIRROR_THIRD_PARTY="ON"
-            CANN_3RD_LIB_PATH="${2:-}"
+            CANN_3RD_LIB_PATH="$2"
             shift 2;;
     check|deps|third_party|cpp|wheel|package|all|smoke|--smoke)
             CMD="${1#--}"; shift; break;;
@@ -638,5 +646,5 @@ case "$CMD" in
   ut|-u)        cmd_ut "$@";;
   smoke|--smoke) cmd_smoke "$@";;
   -h|--help|help) usage;;
-  *) echo "unknown subcommand: $1" >&2; usage; exit 1;;
+  *) echo "unknown subcommand: ${CMD:-<none>}" >&2; usage; exit 1;;
 esac

@@ -143,14 +143,19 @@ verify_one() {
     fi
     [[ $NO_LFS -eq 1 ]] && { echo "[meta]  $model_id"; return 0; }
 
-    local bad=0 f sz
+    local bad=0 found=0 f sz
     while IFS= read -r -d '' f; do
+        found=1
         sz=$(stat -c%s "$f" 2>/dev/null || stat -f%z "$f" 2>/dev/null || echo 0)
         if [[ $sz -lt 1024 ]]; then
             echo "[warn]  $model_id 权重为 LFS 指针 (未下载完整): $(basename "$f")" >&2
             bad=1
         fi
     done < <(find "$target" -maxdepth 1 \( -name '*.safetensors' -o -name '*.bin' \) -print0 2>/dev/null)
+    if [[ $found -eq 0 ]]; then
+        echo "[fail]  $model_id 未找到权重文件 (*.safetensors 或 *.bin): $target" >&2
+        return 1
+    fi
     [[ $bad -eq 0 ]] && echo "[ok]    $model_id"
     return $bad
 }

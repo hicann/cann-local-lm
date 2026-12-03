@@ -266,7 +266,7 @@ source /opt/cann-local-lm/set_env.sh         # cann-local-lm
 
 ## 编译环境变量（GE / mobile）
 
-`set_env.sh` 会按 `SOC_VERSION` 自动设置下列变量：**Kirin 系（`KirinX90` / `Kirin9030` / …）自动进入 mobile 编译链**，其余 SOC 不设 mobile 相关项。一般无需手工设置，仅在需要覆盖默认值时手动 `export`。
+`set_env.sh` 会按 `SOC_VERSION` 自动设置下列变量：**Kirin 系（`KirinX90` / `KirinXE90` / …）自动进入 mobile 编译链**，其余 SOC 不设 mobile 相关项。一般无需手工设置，仅在需要覆盖默认值时手动 `export`。
 
 | 变量 | 默认 | 作用 | 何时需要改 |
 |------|------|------|-----------|

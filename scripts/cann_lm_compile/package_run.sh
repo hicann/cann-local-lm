@@ -64,7 +64,7 @@ cat > "$STAGE/set_env.sh" <<'EOF'
 # 前置: 安装机需先 source CANN set_env.sh (提供 CANN lib64 / simulator / driver / opp)
 #
 # 用法: source /opt/cann-local-lm/set_env.sh
-# SOC 为 Kirin 系 (KirinX90/Kirin9030/...) 时自动进入 mobile 分支
+# SOC 为 Kirin 系 (KirinX90/KirinXE90/...) 时自动进入 mobile 分支
 # (外置权重 + 权重共享算子 + GE python 插件 op_cpu/op_pass), 无需额外参数。
 # 切换目标: export SOC_VERSION=Ascend910_9362 (或任意非 Kirin 值) 即关闭 mobile 分支。
 #

@@ -254,7 +254,7 @@ source /opt/cann-local-lm/set_env.sh         # cann-local-lm
 
 ## Compile Environment Variables (GE / mobile)
 
-`set_env.sh` sets the variables below based on `SOC_VERSION`: **Kirin family (`KirinX90` / `Kirin9030` / …) automatically enters the mobile compile chain**; other SOCs leave the mobile-related items unset. Manual configuration is normally unnecessary — only `export` a variable to override its default.
+`set_env.sh` sets the variables below based on `SOC_VERSION`: **Kirin family (`KirinX90` / `KirinXE90` / …) automatically enters the mobile compile chain**; other SOCs leave the mobile-related items unset. Manual configuration is normally unnecessary — only `export` a variable to override its default.
 
 | Variable | Default | Purpose | When to change |
 |----------|---------|---------|----------------|

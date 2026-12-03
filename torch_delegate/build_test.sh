@@ -57,6 +57,28 @@ usage() {
     echo "  ./build_test.sh --cann_3rd_lib_path=/path/to/third_party"
 }
 
+resolve_path() {
+    local raw="$1"
+    if realpath -m -- "$raw" 2>/dev/null; then
+        return 0
+    fi
+    if [[ -e "$raw" ]]; then
+        realpath -- "$raw"
+        return $?
+    fi
+    local dir base
+    dir="$(dirname -- "$raw")"
+    base="$(basename -- "$raw")"
+    if [[ -d "$dir" ]]; then
+        printf '%s/%s\n' "$(cd -- "$dir" && pwd -P)" "$base"
+    else
+        case "$raw" in
+            /*) printf '%s\n' "$raw" ;;
+            *) printf '%s/%s\n' "$(pwd -P)" "$raw" ;;
+        esac
+    fi
+}
+
 parse_args() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
@@ -89,7 +111,13 @@ parse_args() {
                 shift
                 ;;
             --cann_3rd_lib_path=*)
-                CANN_3RD_LIB_PATH="$(realpath "${1#*=}")"
+                local val="${1#*=}"
+                if [[ -z "$val" ]]; then
+                    echo "Error: --cann_3rd_lib_path requires a non-empty path" >&2
+                    usage
+                    exit 1
+                fi
+                CANN_3RD_LIB_PATH="$(resolve_path "$val")"
                 shift
                 ;;
             --skip_third_party)

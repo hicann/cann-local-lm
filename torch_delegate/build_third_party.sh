@@ -55,19 +55,60 @@ usage() {
     echo "Note: libtorch is obtained from Python environment (venv) or Torch_DIR"
 }
 
+resolve_path() {
+    local raw="$1"
+    if realpath -m -- "$raw" 2>/dev/null; then
+        return 0
+    fi
+    if [[ -e "$raw" ]]; then
+        realpath -- "$raw"
+        return $?
+    fi
+    local dir base
+    dir="$(dirname -- "$raw")"
+    base="$(basename -- "$raw")"
+    if [[ -d "$dir" ]]; then
+        printf '%s/%s\n' "$(cd -- "$dir" && pwd -P)" "$base"
+    else
+        case "$raw" in
+            /*) printf '%s\n' "$raw" ;;
+            *) printf '%s/%s\n' "$(pwd -P)" "$raw" ;;
+        esac
+    fi
+}
+
 parse_args() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --third_party_path=*)
-                THIRD_PARTY_PATH="$(realpath "${1#*=}")"
+                local val="${1#*=}"
+                if [[ -z "$val" ]]; then
+                    echo "Error: --third_party_path requires a non-empty path" >&2
+                    usage
+                    exit 1
+                fi
+                THIRD_PARTY_PATH="$(resolve_path "$val")"
                 shift
                 ;;
             --build_type=*)
-                BUILD_TYPE="${1#*=}"
+                local val="${1#*=}"
+                if [[ "$val" != "Release" && "$val" != "Debug" ]]; then
+                    echo "Error: --build_type must be Release or Debug, got '${val}'" >&2
+                    usage
+                    exit 1
+                fi
+                BUILD_TYPE="$val"
                 shift
                 ;;
             --jobs=*)
-                PARALLEL_JOBS="${1#*=}"
+                local val="${1#*=}"
+                local stripped="${val#"${val%%[!0]*}"}"
+                if [[ ! "$val" =~ ^0*[1-9][0-9]*$ ]] || (( ${#stripped} > 10 )) || (( 10#$stripped > 2147483647 )); then
+                    echo "Error: --jobs must be a positive integer (1..2147483647), got '${val}'" >&2
+                    usage
+                    exit 1
+                fi
+                PARALLEL_JOBS="$((10#$stripped))"
                 shift
                 ;;
             --with_libtorch_npu)
@@ -75,7 +116,13 @@ parse_args() {
                 shift
                 ;;
             --python=*)
-                PYTHON_EXE="${1#*=}"
+                local val="${1#*=}"
+                if [[ -z "$val" ]]; then
+                    echo "Error: --python requires a non-empty path" >&2
+                    usage
+                    exit 1
+                fi
+                PYTHON_EXE="$val"
                 shift
                 ;;
             --help)

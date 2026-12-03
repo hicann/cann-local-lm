@@ -33,7 +33,6 @@ option(ENABLE_COVERAGE "Enable gcov code coverage (独立 build 目录, 与 ASAN
 # ASAN 专用 flags (compile + link)，仅在 ENABLE_ASAN=ON 时生效。
 # -static-libasan: 静态链入 libasan, 免 LD_PRELOAD (否则 "ASan runtime does not come
 #   first in initial library list" → ctest 裸跑失败)。加后 ctest --test-dir build 可直接跑 ASAN 二进制。
-set(DELEGATE_ASAN_FLAGS -fsanitize=address -static-libasan -fno-omit-frame-pointer)
 
 # delegate_apply_common_flags(<target>)
 #
@@ -42,7 +41,7 @@ set(DELEGATE_ASAN_FLAGS -fsanitize=address -static-libasan -fno-omit-frame-point
 function(delegate_apply_common_flags TARGET)
     target_compile_options(${TARGET} PRIVATE ${DELEGATE_COMMON_FLAGS})
     if(ENABLE_ASAN)
-        target_compile_options(${TARGET} PRIVATE ${DELEGATE_ASAN_FLAGS})
+        target_compile_options(${TARGET} PRIVATE -fsanitize=address -static-libasan -fno-omit-frame-pointer)
         target_link_options(${TARGET} PRIVATE -fsanitize=address -static-libasan)
     endif()
     if(ENABLE_COVERAGE)

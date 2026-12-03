@@ -417,16 +417,14 @@ TEST_F(GeGraphBuilderTest, RejectsHostCpuScalarArgWithMismatchedJsonType) {
   td::Status baseline_status = td::FAILED;
   td::GeGraphBuilder baseline_builder(baseline, baseline_status);
   ASSERT_EQ(baseline_status, td::SUCCESS);
-  td::InputBindingMap baseline_binding_map;
-  ASSERT_NE(baseline_builder.Build(baseline_binding_map), nullptr);
+  ASSERT_NE(baseline_builder.Build(), nullptr);
 
   td::EpairArchive archive(kAnnotatedHostCpuBadScalarArg.c_str());
   td::Status builder_status = td::FAILED;
   td::GeGraphBuilder builder(archive, builder_status);
   ASSERT_EQ(builder_status, td::SUCCESS);
 
-  td::InputBindingMap binding_map;
-  EXPECT_EQ(builder.Build(binding_map), nullptr);
+  EXPECT_EQ(builder.Build(), nullptr);
 }
 
 // 仅有 as_strings（无 as_string）：const holder 只支持单个字符串，构图须以错误码拒绝，
@@ -437,8 +435,7 @@ TEST_F(GeGraphBuilderTest, RejectsHostCpuScalarArgWithOnlyAsStrings) {
   td::GeGraphBuilder builder(archive, builder_status);
   ASSERT_EQ(builder_status, td::SUCCESS);
 
-  td::InputBindingMap binding_map;
-  EXPECT_EQ(builder.Build(binding_map), nullptr);
+  EXPECT_EQ(builder.Build(), nullptr);
 }
 
 namespace {

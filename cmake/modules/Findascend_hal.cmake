@@ -44,16 +44,16 @@ if(ascend_hal_FOUND)
         set(_ASCEND_HAL_STUB_DIR "${CMAKE_BINARY_DIR}/stub_lib")
         file(MAKE_DIRECTORY "${_ASCEND_HAL_STUB_DIR}")
 
-        get_filename_component(_ASCEND_HAL_REALPATH "${_ASCEND_HAL_LIBRARY}" REALPATH)
         set(_ASCEND_HAL_STUB_LIBRARY "${_ASCEND_HAL_STUB_DIR}/libascend_hal.so")
 
-        if(EXISTS "${_ASCEND_HAL_STUB_LIBRARY}")
+        if(EXISTS "${_ASCEND_HAL_STUB_LIBRARY}" OR IS_SYMLINK "${_ASCEND_HAL_STUB_LIBRARY}")
             file(REMOVE "${_ASCEND_HAL_STUB_LIBRARY}")
         endif()
 
         file(CREATE_LINK
-            "${_ASCEND_HAL_REALPATH}"
+            "${_ASCEND_HAL_LIBRARY}"
             "${_ASCEND_HAL_STUB_LIBRARY}"
+            SYMBOLIC
             COPY_ON_ERROR
         )
 

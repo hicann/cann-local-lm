@@ -284,13 +284,13 @@ Manifest是编译端和运行端之间的唯一artifact合约。每个delegate�
 
 1. 介绍
 
-运行端采用同步ACL执行。普通tensor在单次调用内完成设备内存申请、H2D、执行和D2H；状态tensor通过设备状态缓存绑定。
+运行端采用同步ACL执行。普通tensor的输入输出复用delegate级的device buffer和dataset，单次调用内完成H2D、执行和D2H；状态tensor通过设备状态缓存绑定。
 
 2. 处理
 
-- 校验EValue数量、顺序、dtype和shape。
-- 为普通输入输出创建调用级ACL buffer和dataset。
-- 首次使用state时按host visibility和initializer建立current/next。
+- 校验EValue数量、顺序、dtype和shape。参数个数等于manifest的binding总数（显式state契约，state槽位在方法签名内），或等于需要主机可见EValue的binding数（module buffer形式的state，device_only槽位由delegate自行持有）。
+- 首次调用为普通输入输出创建ACL buffer和dataset并挂在delegate上，后续调用原地更新绑定地址；未取得delegate级invocation互斥锁（并发执行）或模型含系统分配的动态输出时退回调用级创建；复用的容器在执行失败时丢弃，下次重建。
+- 首次使用state时按host visibility和initializer建立current/next；隐式零初始化的state从进程级pinned零缓冲上传。
 - 对 `on_prefill` state仅由显式reset owner执行一次重置。
 - 将状态current/next绑定到设备状态缓存。
 - 调用同步ACL model execute。
@@ -467,7 +467,7 @@ OM写入PTE，权重写入PTD。跨method/delegate的相同权重按完整内容
 
 ### 执行性能
 
-同步执行profile的主要开销是普通I/O的H2D/D2H和dataset创建。权重不在execute中重复上传，设备状态不在prefill/decode间重复回拷。后续性能优化必须以本同步流程为正确性基线。
+同步执行profile的主要开销是普通I/O的H2D/D2H、dataset创建和状态初始化上传；dataset与普通I/O buffer按delegate复用后不再逐调用创建，隐式零状态从pinned主机缓冲上传。权重不在execute中重复上传，设备状态不在prefill/decode间重复回拷。后续性能优化必须以本同步流程为正确性基线。
 
 ## 接口设计
 
@@ -712,10 +712,11 @@ OM和权重均使用named-data key、完整SHA-256和逻辑字节数验证。PTE
 
 | 层级 | 资源 |
 |---|---|
+| 进程级 | 隐式零状态共用的pinned零缓冲（按需扩容，最后一个使用者释放） |
 | 导出级 | Offline_compile上下文、staging、named-data store |
-| Delegate级 | Manifest、OM、ACL model、weight leases |
+| Delegate级 | Manifest、OM、ACL model、weight leases、复用的ACL dataset、普通I/O device buffer与动态输入的tensor desc |
 | Session级 | device ID、state namespace、state entries |
-| 调用级 | ACL dataset、普通I/O device buffer、execution lease |
+| 调用级 | execution lease、invocation互斥锁 |
 
 上层资源不得借用生命周期更短的下层内存。Destroy必须等待调用级资源退出后再释放delegate资源。
 

@@ -528,6 +528,40 @@ size_t ExpectedArgumentCount(const Manifest &manifest) {
   return expected;
 }
 
+namespace {
+
+bool RequiresHostSlot(const IoBinding &binding, const Manifest &manifest) {
+  if (binding.semantic_role == "data") {
+    return true;
+  }
+  for (const StateBinding &state : manifest.state_bindings) {
+    const bool matches =
+        (binding.semantic_role == "state_current" && state.current_input_arg == binding.et_arg_index) ||
+        (binding.semantic_role == "state_next" && state.next_output_arg == binding.et_arg_index);
+    if (matches) {
+      return state.host_visibility == "synchronized";
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+size_t HostArgumentCount(const Manifest &manifest) {
+  size_t count = 0;
+  for (const IoBinding &binding : manifest.inputs) {
+    if (RequiresHostSlot(binding, manifest)) {
+      count = std::max(count, binding.et_arg_index + 1);
+    }
+  }
+  for (const IoBinding &binding : manifest.outputs) {
+    if (RequiresHostSlot(binding, manifest)) {
+      count = std::max(count, binding.et_arg_index + 1);
+    }
+  }
+  return count;
+}
+
 size_t DtypeElementSize(const std::string &dtype) {
   if (dtype == "bool" || dtype == "uint8" || dtype == "int8") {
     return 1;

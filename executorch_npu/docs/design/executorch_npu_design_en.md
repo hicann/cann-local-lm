@@ -284,13 +284,13 @@ During the method loading phase, the runtime side parses the manifest, obtains t
 
 1. Introduction
 
-The runtime side uses synchronous ACL execution. Regular tensors complete device memory allocation, H2D, execution, and D2H within a single call; state tensors are bound through the device state cache.
+The runtime side uses synchronous ACL execution. Regular tensors reuse delegate-level device buffers and datasets and complete H2D, execution, and D2H within a single call; state tensors are bound through the device state cache.
 
 2. Processing
 
-- Validate the count, order, dtype, and shape of EValues.
-- Create call-level ACL buffers and datasets for regular inputs and outputs.
-- On first use of a state, establish current/next according to host visibility and the initializer.
+- Validate the count, order, dtype, and shape of EValues. The count equals either the number of manifest bindings (explicit state contracts, where the state slots are part of the method signature) or the number of bindings that need host-visible EValues (module-buffer state, whose device_only slots are held by the delegate).
+- Create the ACL buffers and datasets for regular inputs and outputs on the first call and keep them on the delegate; later calls re-point them in place. Executions that do not acquire the delegate-level invocation mutex (concurrent calls) and models with system-allocated dynamic outputs fall back to per-call creation; a reused container is dropped after a failed execution and rebuilt on the next one.
+- On first use of a state, establish current/next according to host visibility and the initializer; implicit zero initializers are uploaded from a process-wide pinned zero buffer.
 - For `on_prefill` states, perform the reset exactly once, only by the explicit reset owner.
 - Bind the state current/next to the device state cache.
 - Call the synchronous ACL model execute.
@@ -467,7 +467,7 @@ The OM is written into the PTE and the weights into the PTD. Identical weights a
 
 ### Execution Performance
 
-The main overhead of the synchronous execution profile is the H2D/D2H of regular I/O and dataset creation. Weights are not re-uploaded during execute, and device state is not repeatedly copied back between prefill/decode. Subsequent performance optimizations must use this synchronous flow as the correctness baseline.
+The main overhead of the synchronous execution profile is the H2D/D2H of regular I/O, dataset creation, and state initialization uploads. Datasets and regular I/O buffers are reused per delegate, and implicit zero state is uploaded from a pinned host buffer. Weights are not re-uploaded during execute, and device state is not repeatedly copied back between prefill/decode. Subsequent performance optimizations must use this synchronous flow as the correctness baseline.
 
 ## Interface Design
 
@@ -712,10 +712,11 @@ Resource lifecycles are divided into four layers:
 
 | Layer | Resources |
 |---|---|
+| Process level | pinned zero buffer shared by implicit zero state (grown on demand, released by its last user) |
 | Export level | Offline_compile context, staging, named-data store |
-| Delegate level | Manifest, OM, ACL model, weight leases |
+| Delegate level | Manifest, OM, ACL model, weight leases, reused ACL datasets, regular I/O device buffers, and tensor descriptors of dynamic inputs |
 | Session level | device ID, state namespace, state entries |
-| Call level | ACL dataset, regular I/O device buffer, execution lease |
+| Call level | execution lease, invocation mutex |
 
 Upper-layer resources must not borrow lower-layer memory with a shorter lifetime. Destroy must wait until call-level resources have exited before releasing delegate resources.
 

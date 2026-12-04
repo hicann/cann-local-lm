@@ -198,6 +198,21 @@ if(BUILD_TESTING)
       COMMAND executorch_npu_manifest_test
     )
   endif()
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/test_argument_count.cpp")
+    add_executable(
+      executorch_npu_argument_count_test tests/cpp/test_argument_count.cpp
+    )
+    target_link_libraries(
+      executorch_npu_argument_count_test PRIVATE executorch_npu_manifest
+    )
+    target_compile_options(
+      executorch_npu_argument_count_test PRIVATE -Wall -Wextra -Werror -UNDEBUG
+    )
+    add_test(
+      NAME executorch_npu_argument_count_test
+      COMMAND executorch_npu_argument_count_test
+    )
+  endif()
   if(EXECUTORCH_NPU_BUILD_RUNTIME AND
      EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/test_state_api.cpp")
     add_executable(
@@ -212,6 +227,28 @@ if(BUILD_TESTING)
     add_test(
       NAME executorch_npu_state_api_test
       COMMAND executorch_npu_state_api_test
+    )
+  endif()
+  if(EXECUTORCH_NPU_BUILD_RUNTIME AND
+     EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/test_invocation.cpp")
+    find_package(Threads REQUIRED)
+    add_executable(
+      executorch_npu_invocation_test tests/cpp/test_invocation.cpp
+    )
+    target_include_directories(
+      executorch_npu_invocation_test SYSTEM PRIVATE
+      "${ASCEND_HOME_PATH}/include"
+      "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include"
+    )
+    target_link_libraries(
+      executorch_npu_invocation_test PRIVATE "${ASCENDCL_LIBRARY}" Threads::Threads
+    )
+    target_compile_options(
+      executorch_npu_invocation_test PRIVATE -Wall -Wextra -Werror -UNDEBUG
+    )
+    add_test(
+      NAME executorch_npu_invocation_test
+      COMMAND executorch_npu_invocation_test
     )
   endif()
 endif()

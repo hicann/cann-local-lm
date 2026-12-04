@@ -85,10 +85,16 @@ struct Manifest {
 
 bool ParseManifest(const void *data, size_t size, Manifest *manifest, std::string *error);
 
-// Number of ExecuTorch argument slots this manifest declares. ExecuTorch allocates
-// one slot per binding regardless of state host visibility, so a device_only state
-// occupying the trailing slots must be counted as well.
+// Number of ExecuTorch argument slots when the method signature carries every
+// binding, as with explicit state contracts: one slot per binding regardless of
+// state host visibility, so a device_only state occupying the trailing slots is
+// counted as well.
 size_t ExpectedArgumentCount(const Manifest &manifest);
+
+// Number of argument slots when ExecuTorch keeps device_only state inside the
+// delegate, as with mutated module buffers: only data bindings and synchronized
+// state occupy slots. An invocation may use either layout.
+size_t HostArgumentCount(const Manifest &manifest);
 
 // Byte width of one element of a manifest dtype, or 0 when the name is not one of
 // the supported dtypes. This is the single definition of the supported dtype set.

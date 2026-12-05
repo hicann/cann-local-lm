@@ -1,5 +1,7 @@
 # kirinx90 .omc Compile Workaround List (Operation Log)
 
+> Runtime/device-side pitfalls are covered in [`../cann_lm_engine/kirinx90_device_runtime_notes.md`](../cann_lm_engine/kirinx90_device_runtime_notes.md).
+
 English | [简体中文](../../zh/cann_lm_converter/kirinx90_compile_workarounds.md)
 
 > Purpose: Records all blocking points and workarounds encountered when compiling CANN-LM small networks (`examples/test_converter/export_kirin_ops_net`, covering 8 kirinx90 ops) into kirinx90 `.omc`, for reproduction/future consolidation.

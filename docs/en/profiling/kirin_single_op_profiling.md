@@ -175,3 +175,47 @@ data_proc_tool/AI_INFRA: WritePmuProfiling(250)::"Pmu prof size is zero, not wri
 6. Missing `_pmu.csv` → check HiLog first.
 7. CAModel numbers are not on-device speedup.
 8. Run `hilog -r` before profiling to avoid stale logs.
+---
+
+## 6. Where the tools come from
+
+| Tool | Package | Download / obtain | Path in package |
+|---|---|---|---|
+| `model_run_tool`, `data_proc_tool`, `libhiai.so` | **CANN-Kit-tools-7.0.1.1.run** (extension) | [quick_install.md](https://gitcode.com/cann/cann-recipes-harmony-infer/blob/master/docs/quick_install.md); OBS link below | `harmony_tools.tar.gz` -> `tools_sysdbg/` |
+| `msopprof`, CAModel simulator libs | **Ascend-cann-toolkit_9.2.0_linux-x86_64-mobile-station.run** (base) | same | `$CANN/tools/msopprof/bin/msopprof` (or `$CANN/bin/msopprof`); simulator libs under `$CANN/tools/simulator/<SOC>/lib` (x86) or `$CANN/aarch64-linux/simulator/<SOC>/lib` |
+| `hdc` (works on HarmonyOS PC) | npm package **hdcc** | `npm i -g hdcc` (https://www.npmjs.com/package/hdcc) | command `hdc`, version 3.2.0f |
+| Sample `resnet18.om` | HiAI Model Zoo (optional) | any `.om` / `.omc` works | - |
+| Kernel direct-invoke sample | `cann-recipes-harmony-infer` / `cannbot` | https://gitcode.com/cann/cann-recipes-harmony-infer/tree/master/ops/ascendc/AddKernelInvocation , https://gitcode.com/cann/cannbot/tree/master/plugins-official/ops-direct-invoke | `AddKernelInvocation/` |
+
+### 6.1 Unpack CANN-Kit-tools (model_run_tool)
+
+```bash
+curl -LO "https://kiri-obs.obs.cn-north-4.myhuaweicloud.com/Cann%20Large%20Model%20Foundation%208.5.0.rc005/CANN-Kit-tools-7.0.1.1.run"
+chmod +x CANN-Kit-tools-7.0.1.1.run
+./CANN-Kit-tools-7.0.1.1.run --noexec --extract=/tmp/cannkit
+# or: sh CANN-Kit-tools-7.0.1.1.run --noexec --extract=/tmp/cannkit
+tar xzf /tmp/cannkit/harmony_tools.tar.gz -C /tmp/cannkit
+ls -l /tmp/cannkit/tools_sysdbg/
+```
+
+### 6.2 Install toolkit (msopprof + CAModel)
+
+```bash
+curl -LO "https://kiri-obs.obs.cn-north-4.myhuaweicloud.com/Cann%20Large%20Model%20Foundation%208.5.0.rc005/Ascend-cann-toolkit_9.2.0_linux-x86_64-mobile-station.run"
+chmod +x Ascend-cann-toolkit_9.2.0_linux-x86_64-mobile-station.run
+./Ascend-cann-toolkit_9.2.0_linux-x86_64-mobile-station.run --install --force --install-path=$HOME/Ascend
+source $HOME/Ascend/cann-*/set_env.sh
+```
+
+> `model_run_tool` only ships in `CANN-Kit-tools`; the base toolkit does not contain it.
+
+### 6.3 hdc
+
+```bash
+npm i -g hdcc
+hdc -v            # Ver: 3.2.0f
+hdc list targets -v
+```
+
+The official SDK hdc is glibc-linked and unsigned, so it fails on HarmonyOS PC; `hdcc` is the patched aarch64 build.
+

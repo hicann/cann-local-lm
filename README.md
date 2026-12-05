@@ -94,6 +94,7 @@ cann-local-lm/
 | [导出设计](docs/zh/cann_lm_converter/export/export_design.md) | loader / saver / ExportWrapper / C++ 加载 |
 | [量化设计](docs/zh/cann_lm_converter/quant/quant_design.md) | W4A8方案 / 轻量化工具GPTQ / swap / 算子规格 |
 | [converter总览](docs/zh/cann_lm_converter/README.md) | 跨模块调用链 / 模型差异 / 精度汇总 |
+| [单算子性能采集](docs/zh/profiling/kirin_single_op_profiling.md) | CAModel 指令级 trace / model_run_tool 真机 op-model-PMU / HiLog 诊断 |
 
 ## 🌐 生态集成
 

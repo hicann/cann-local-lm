@@ -94,6 +94,7 @@ See [Quick Start](docs/en/QUICKSTART.md) for details, covering installation, epa
 | [Export Design](docs/en/cann_lm_converter/export/export_design.md) | loader / saver / ExportWrapper / C++ loading |
 | [Quantization Design](docs/en/cann_lm_converter/quant/quant_design.md) | W4A8 scheme / lightweight tool GPTQ / swap / operator specs |
 | [Converter Overview](docs/en/cann_lm_converter/README.md) | Cross-module call chain / model differences / accuracy summary |
+| [Single-Operator Profiling](docs/en/profiling/kirin_single_op_profiling.md) | CAModel instruction trace / model_run_tool on-device op-model-PMU / HiLog diagnosis |
 
 ## 🌐 Ecosystem Integration
 

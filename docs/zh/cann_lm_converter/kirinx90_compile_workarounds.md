@@ -168,7 +168,7 @@ python examples/test_converter/llm_models_run_on_cpu/gen_golden_with_dump.py \
   --model-type {gemma4|qwen3_5} \
   --hf-path <HF 模型目录> \
   --output-dir <输出目录> \
-  [--seq-len N] [--dtype D] [--num-layers N] [--no-embeddings] [--no-intermediates] [--seed N]
+  [--seq-len N] [--dtype D] [--num-layers N] [--no-embeddings] [--no-intermediates]
 ```
 
 | 选项 | 默认 | 说明 |
@@ -181,7 +181,6 @@ python examples/test_converter/llm_models_run_on_cpu/gen_golden_with_dump.py \
 | `--num-layers` | all | 截断到 N 层（**须与 OM 的层数一致**）|
 | `--no-embeddings` | off | input_ids 入图（默认 embeddings 外置，匹配 converter 导出流）|
 | `--no-intermediates` | off | 只存输入+最终输出，不 dump 中间 `node_*.bin`（大 seq 省内存，见下）|
-| `--seed` | 0 | 全局 `torch.manual_seed`，固定 `get_sample_inputs` 的随机 input_ids，使 golden 跨 run 可复现 |
 
 ### 产物布局（`--output-dir` 下）
 
@@ -198,7 +197,7 @@ golden_meta.json               元信息（model_type/seq_len/num_layers/dtype/s
 
 2. **seq_len / num_layers 须与 OM 一致**：golden 的输入 shape 必须跟 OM 的 `input_desc.shape` 逐维对齐（mask/pos/embeddings/PLE/KV 的 seq 维 + KV 层数）。用 `atc --mode=1` 拿 OM 的 9 个 Data 输入 shape 对照生成参数。
 
-3. **`--seed` 可复现**：`get_sample_inputs` 用 `torch.randint` 生成 input_ids（无 seed 每次不同），`--seed 0` 固定后跨 run golden 逐位一致（logits + 所有 node `.bin` 全等）。
+3. **固定随机种子**：脚本内部调用 `torch.manual_seed(0)`，无需也不能传入 `--seed`；跨 run 的随机 input_ids 保持一致。
 
 4. **`--no-intermediates` 省内存**：默认 `DumpInterpreter` 把**所有** node 输出 capture 到内存（`self.dump`），大 seq（如 128）会 OOM；`--no-intermediates` 时改走 `gm(*sample_inputs)` 直接跑图（不 capture 中间），只存输入+最终输出，大 seq 不爆内存。要逐算子比对仍需中间时，用小 seq（如 8）跑全量 golden，或分批 tap。
 
@@ -208,19 +207,19 @@ golden_meta.json               元信息（model_type/seq_len/num_layers/dtype/s
 # qwen3.5 5层 fp16 seq8（全量 golden, 含中间, 小 seq 不爆内存）
 python gen_golden_with_dump.py --model-type qwen3_5 \
   --hf-path /mnt/workspace/models/Qwen/Qwen3.5-0.8B \
-  --seq-len 8 --num-layers 5 --dtype float16 --seed 0 \
+  --seq-len 8 --num-layers 5 --dtype float16 \
   --output-dir out/golden_qwen35_5l
 
 # gemma4 6层 bf16 seq8（全量 golden; bf16 无损上转 float32 存盘）
 python gen_golden_with_dump.py --model-type gemma4 \
   --hf-path /mnt/workspace/models/unsloth/gemma-4-E2B-it \
-  --seq-len 8 --num-layers 6 --dtype bfloat16 --seed 0 \
+  --seq-len 8 --num-layers 6 --dtype bfloat16 \
   --output-dir out/golden_gemma4_6l
 
 # gemma4 1层 fp16 seq128 对齐 gemma4_1layer_prefill.omc（只输入+输出, 大 seq 用 --no-intermediates 避 OOM）
 python gen_golden_with_dump.py --model-type gemma4 \
   --hf-path /mnt/workspace/models/unsloth/gemma-4-E2B-it \
-  --seq-len 128 --num-layers 1 --dtype float16 --seed 0 --no-intermediates \
+  --seq-len 128 --num-layers 1 --dtype float16 --no-intermediates \
   --output-dir out/golden_gemma4_1l_seq128
 ```
 

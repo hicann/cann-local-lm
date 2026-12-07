@@ -25,7 +25,7 @@ The whl is the only release artifact and contains both the Python API and the C+
 ### Build from source
 
 ```bash
-cd torch-delegate
+cd torch_delegate
 ./build.sh  # One-stop build, produces a single whl in output/package/
 ```
 
@@ -112,7 +112,7 @@ config = EpairConfig(
     remove_noop_ops=True,        # Remove no-op operators (default True)
     pattern_fusion_pass=True,    # Pattern fusion optimization (default True)
     require_aten_on_npu=False,   # Fail export when an aten operator lands on CPU (default False, warning only)
-    whitelist_decompositions=None  # Operator decomposition whitelist (decomposes linear/matmul/layernorm etc. by default)
+    # whitelist_decompositions defaults to an 18-op set (omit to use default, pass set() to disable all decomposition)
 )
 ```
 
@@ -123,7 +123,7 @@ config = EpairConfig(
 | `remove_noop_ops` | `bool` | `True` | Remove no-op operators (nodes such as identity and reshape that perform no actual computation) |
 | `pattern_fusion_pass` | `bool` | `True` | Enable pattern fusion optimization, fusing multiple operators into a single Ascend operator to improve NPU execution efficiency |
 | `require_aten_on_npu` | `bool` | `False` | Strict-validation switch: fail the export when an aten operator is assigned to CPU (for CI/performance-baseline guarding); operators in custom namespaces are unaffected |
-| `whitelist_decompositions` | `set \| None` | `None` | Whitelist of operators allowed to be decomposed. `None` means use the default whitelist, and `set()` disables all decomposition |
+| `whitelist_decompositions` | `set[Any]` | Default 18-op set (see below) | Whitelist of operators allowed to be decomposed. Omit to use the default whitelist, and pass `set()` to disable all decomposition (do not pass `None`) |
 
 ### whitelist_decompositions in Detail
 
@@ -291,7 +291,7 @@ model.epair (ZIP structure)
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "backend_name": "ascend_ge",
   "cann_version": "9.2.0",
   "total_nodes": 20,

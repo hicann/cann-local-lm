@@ -25,7 +25,7 @@ whl是唯一发布产物，同时包含Python API与C++制品（头文件、动�
 ### 从源码构建
 
 ```bash
-cd torch-delegate
+cd torch_delegate
 ./build.sh  # 一站式构建，产出单一 whl 到 output/package/
 ```
 
@@ -112,7 +112,7 @@ config = EpairConfig(
     remove_noop_ops=True,        # 移除无操作算子（默认 True）
     pattern_fusion_pass=True,    # 模式融合优化（默认 True）
     require_aten_on_npu=False,   # aten算子落到CPU时是否报错（默认 False，仅告警）
-    whitelist_decompositions=None  # 算子分解白名单（默认分解 linear/matmul/layernorm 等）
+    # whitelist_decompositions 默认包含 18 个算子的集合（不传则使用默认白名单，传 set() 禁用所有分解）
 )
 ```
 
@@ -123,7 +123,7 @@ config = EpairConfig(
 | `remove_noop_ops` | `bool` | `True` | 移除无操作算子（如identity、reshape等无实际计算的节点） |
 | `pattern_fusion_pass` | `bool` | `True` | 启用模式融合优化，将多个算子融合为单个Ascend算子以提升NPU执行效率 |
 | `require_aten_on_npu` | `bool` | `False` | 严格校验开关：aten算子被判到CPU执行时导出阶段直接报错（用于CI/性能基线看护），自定义namespace算子不受影响 |
-| `whitelist_decompositions` | `set \| None` | `None` | 允许分解的算子白名单。`None` 表示使用默认白名单，`set()` 表示禁用所有分解 |
+| `whitelist_decompositions` | `set[Any]` | 默认 18 个算子的集合（见下表） | 允许分解的算子白名单。省略该参数使用默认白名单，`set()` 表示禁用所有分解（不可传 `None`） |
 
 ### whitelist_decompositions详解
 
@@ -291,7 +291,7 @@ model.epair (ZIP 结构)
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "backend_name": "ascend_ge",
   "cann_version": "9.2.0",
   "total_nodes": 20,

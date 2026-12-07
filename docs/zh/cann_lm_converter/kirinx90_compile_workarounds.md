@@ -1,5 +1,7 @@
 # kirinx90 .omc 编译规避清单（操作留档）
 
+> 运行时/设备侧的坑见 [`../cann_lm_engine/kirinx90_device_runtime_notes.md`](../cann_lm_engine/kirinx90_device_runtime_notes.md)。
+
 简体中文 | [English](../../en/cann_lm_converter/kirinx90_compile_workarounds.md)
 
 > 目的：记录把 CANN-LM 小网络（`examples/test_converter/export_kirin_ops_net`，覆盖 8 个 kirinx90 算子）编译成 kirinx90 `.omc` 过程中遇到的所有卡点与规避方案，供复现/后续固化。

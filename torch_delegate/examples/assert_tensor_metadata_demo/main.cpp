@@ -237,7 +237,10 @@ void PrintTensor(const gert::Tensor &tensor, int index) {
 
   // 输出在 device 侧, 拷贝到 host 再读取 (仅拷贝实际数据大小)
   std::vector<char> host_buf(byte_size);
-  aclrtMemcpy(host_buf.data(), byte_size, tensor.GetAddr(), byte_size, ACL_MEMCPY_DEVICE_TO_HOST);
+  if (aclrtMemcpy(host_buf.data(), byte_size, tensor.GetAddr(), byte_size, ACL_MEMCPY_DEVICE_TO_HOST) !=
+      ACL_ERROR_NONE) {
+    throw std::runtime_error("aclrtMemcpy D2H failed");
+  }
 
   std::cout << "  output[" << index << "] data: [";
   if (tensor.GetDataType() == ge::DT_FLOAT) {
@@ -321,7 +324,10 @@ void RunWithCompileAndLoad(const char *epair_path, const std::vector<gert::Tenso
     std::string out_path = Dirname(epair_path) + "/cpp_output_a_" + std::to_string(i) + ".bin";
     size_t actual_sz = GetActualByteSize(outputs[i]);
     std::vector<char> host_out(actual_sz);
-    aclrtMemcpy(host_out.data(), actual_sz, outputs[i].GetAddr(), actual_sz, ACL_MEMCPY_DEVICE_TO_HOST);
+    if (aclrtMemcpy(host_out.data(), actual_sz, outputs[i].GetAddr(), actual_sz, ACL_MEMCPY_DEVICE_TO_HOST) !=
+        ACL_ERROR_NONE) {
+      throw std::runtime_error("aclrtMemcpy D2H failed");
+    }
 
     // 转换为 float32 后保存
     auto dt = outputs[i].GetDataType();

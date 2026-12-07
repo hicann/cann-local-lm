@@ -380,8 +380,9 @@ atc --mode=6 --om=.../kirin_ops_kirinx90.omc
 ```bash
 # 1. 导出 epair（CPU venv + torchair stubs，SOC 无关）
 source scripts/set_env_export.sh
-python examples/test_converter/export_kirin_ops_net/kirin_ops_net.py export  --output .../kirin_ops.pt2
-python examples/test_converter/export_kirin_ops_net/kirin_ops_net.py compile --ep-path .../kirin_ops.pt2 --output-dir .../kirin_ops_epair
+python examples/test_converter/export_kirin_ops_net/add_to_add_net.py export --output .../add_to_add.pt2
+python examples/test_converter/export_kirin_ops_net/add_to_add_net.py compile --ep-path .../add_to_add.pt2 --output-dir .../add_to_add_epair
+# 说明：add_to_add_net.py 是仓内实有的简化样例，不覆盖原九算子网络的全部规避项
 # 2. 编译 OM/OMC（kirinx90）
 source /mnt/workspace/cann-kirinx90/cann-9.2.0/set_env.sh
 export SOC_VERSION=KirinX90; unset GE_FUSION_SWITCH_FILE; export GE_EXTERNAL_WEIGHT=0
@@ -628,7 +629,7 @@ bash /mnt/workspace/gitCode/cann/ge/build_out/cann-ge-executor_9.2.0_linux-aarch
 
 | 路径 | 说明 |
 |---|---|
-| `examples/test_converter/export_kirin_ops_net/kirin_ops_net.py` | 小网络 + export/compile/eager CLI；含 B1/B2 规避 |
+| `examples/test_converter/export_kirin_ops_net/add_to_add_net.py` | 仓内实有简化网络 + export/compile/golden CLI；不覆盖原九算子网络 |
 | `examples/test_converter/export_kirin_ops_net/aicore_only_net.py` | 纯 aicore 网络（零 aicpu，规避 MatMul/BatchMatMul/SoftmaxV2/SplitV）+ golden CLI |
 | `examples/test_converter/export_kirin_ops_net/check_op_coverage.py` | 静态算子覆盖率核对（epair ascend_ir ∩ SOC ops-info json） |
 | `cann_local_lm/converter/export/csrc/tools/compile_main.cc` | mobile 路径收尾（T1：onlinec→.omc 改名）+ 权重分离（T6：ge.externalWeightDir 走 init_options） |

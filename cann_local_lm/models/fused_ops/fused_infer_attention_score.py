@@ -124,7 +124,7 @@ if not _HAS_TORCH_NPU:
         # Q@K^T * scale
         attn_weights = torch.matmul(q, k.transpose(2, 3)) * softmax_scale
         # mask: sparse_mode (0=none 3=causal 4=sliding_window) + pre/next_tokens
-        causal_mask = _build_sparse_mask(q, sparse_mode, pre_tokens, next_tokens)
+        causal_mask = _build_sparse_mask(q, k, sparse_mode, pre_tokens, next_tokens)
         if causal_mask is not None:
             attn_weights = attn_weights + causal_mask
         if atten_mask is not None:
@@ -194,11 +194,12 @@ def _repeat_kv(x, n_rep):
     return x.view(b, kv * n_rep, s, d)
 
 
-def _build_sparse_mask(q, sparse_mode, pre_tokens, next_tokens):
+def _build_sparse_mask(q, k, sparse_mode, pre_tokens, next_tokens):
     """sparse_mode: 0=none, 3=causal, 4=sliding_window. 返回 [1,1,s,s] mask 或 None."""
     if sparse_mode == 0:
         return None
-    b, n, s_q, s_k = q.shape
+    s_q = q.shape[2]
+    s_k = k.shape[2]
     if s_q != s_k:
         return None  # decode (q_len != kv_len) 场景由 atten_mask 处理
     q_pos = torch.arange(s_q, device=q.device)

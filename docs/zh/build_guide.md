@@ -328,7 +328,7 @@ bash scripts/build.sh check
 
 # Part 3: 速查
 
-## 版本配置（`scripts/build.conf`）
+## 版本配置（`scripts/cann_lm_compile/build.conf`）
 
 | 变量 | 默认 | 说明 |
 |------|------|------|
@@ -338,7 +338,7 @@ bash scripts/build.sh check
 | `CONVERTER_PYTHON` | `${TORCH_DELEGATE_HOME}/.venv/bin/python` | P1 venv python |
 | `DOPT_PYTHON` | _(自动探测)_ | P2系统python（量化NPU用） |
 
-> 任一变量已在环境中设置则不覆盖。切换版本/路径改 `scripts/build.conf` 或export覆盖。
+> 任一变量已在环境中设置则不覆盖。切换版本/路径改 `scripts/cann_lm_compile/build.conf` 或export覆盖。
 
 ## scripts/build.sh subcommand flags
 
@@ -427,7 +427,7 @@ OHOS工具链cmake传递的冗余flag，**无害**，不影响编译结果。
 
 - `build.sh` — 根构建入口（`--pkg` 全量构建 + `-u` UT）
 - `scripts/build.sh` — 日常开发构建入口（subcommand调度）
-- `scripts/build.conf` — 版本号 + 路径默认值
+- `scripts/cann_lm_compile/build.conf` — 版本号 + 路径默认值
 - `scripts/set_env.sh` — converter+compile统一env
 - `scripts/cann_lm_compile/build_cpp.sh` — C++ 构建
 - `scripts/cann_lm_compile/package_run.sh` — 打 `.run` 包

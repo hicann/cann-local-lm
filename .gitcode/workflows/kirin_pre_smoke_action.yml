@@ -1,0 +1,104 @@
+name: kirin_pre_smoke_action
+
+on:
+  workflow_call:
+    inputs:
+      watch_args:
+        required: false
+        type: string
+        default: '--all --parallel 2 --retries 1 --timeout 14400'
+
+env:
+  org_name: ${{ vars.ORG_NAME }}
+  MERGE_ID: ${{ atomgit.event.pull_request.number }}
+  obs_path: "${{ env.org_name }}/${{ atomgit.event.repository.name }}/ci/package/${{ env.MERGE_ID }}"
+
+jobs:
+  JOB_kirin_pre_smoke:
+    name: Kirin_PreSmoke
+    if: "${{ default() }}"
+    runs-on:
+      - self-hosted
+      - arch=x64
+      - os=ubuntu
+      - type=kirinx90
+      - use_type=llm_engine
+    steps:
+      -
+        name: Checkout
+        identifier: process_checkout
+        uses: checkout
+        with:
+          ref: ${{ atomgit.event.pull_request.merge_commit_sha }}
+          allow-unsafe-pr-checkout: true
+          token: ${{secrets.GIT_TOKEN}}
+      -
+        name: oidc_auth
+        uses: huaweicloud-oidc-auth
+        with:
+          audience: ${{ secrets.audience }}
+          agency_urn: ${{ secrets.agency_urn }}
+          provider_urn: ${{ secrets.provider_urn }}
+          region: cn-north-4
+          duration: 3600
+      -
+        name: run_kirin_watch
+        identifier: kirin_watch
+        timeout-minutes: 300   # watch.sh 内部单设备超时 14400s(4h)，步级给 5h 余量
+        run: |
+          cd ${{ steps.process_checkout.outputs.path }}/.gitcode/scripts
+          echo "#########################打印SN号#########################"
+          hdc list targets
+          echo "#########################执行 watch.sh#########################"
+          bash watch.sh ${{ inputs.watch_args }}
+          echo "watch.sh 执行完成，退出码 $?"
+      -
+        name: package_watch_runs
+        identifier: package_watch_runs
+        if: ${{ always() }}
+        run: |
+          cd ${{ steps.process_checkout.outputs.path }}/.gitcode/scripts
+          rm -f kirin_watch_runs_*.tar.gz
+          if [[ -d runs ]]; then
+            # tar 名带时间戳：同 PR 重复运行时避免 OBS 旧对象冒充新产物
+            tar_name="kirin_watch_runs_$(date +%Y%m%d%H%M%S).tar.gz"
+            tar -zcf "$tar_name" runs
+            echo "has_runs=yes" >> "$ATOMGIT_OUTPUT"
+            echo "tar_name=$tar_name" >> "$ATOMGIT_OUTPUT"
+          else
+            echo "has_runs=no" >> "$ATOMGIT_OUTPUT"
+            echo "runs 目录不存在（watch.sh 可能未执行到收日志阶段），跳过上传"
+          fi
+      -
+        name: upload_watch_runs
+        identifier: upload_watch_runs
+        if: ${{ always() && steps.package_watch_runs.outputs.has_runs == 'yes' }}
+        uses: obs-upload
+        with:
+          endpoint: "https://obs.cn-north-4.myhuaweicloud.com"
+          bucket: "ascend-ci"
+          artifact-path: |
+            ${{ steps.process_checkout.outputs.path }}/.gitcode/scripts/${{ steps.package_watch_runs.outputs.tar_name }}
+          object-prefix: ${{ env.obs_path }}/presmoke_kirin/runs/
+      -
+        name: show_summary
+        if: ${{ always() }}
+        run: |
+          # 拉取本次运行最新的汇总文件打印到流水线日志（watch.sh 输出位于 .gitcode/scripts/runs/<ts>/）
+          cd ${{ steps.process_checkout.outputs.path }}/.gitcode/scripts
+          latest_dir=$(ls -1dt runs/*/ 2>/dev/null | head -1)
+          if [[ -n "${latest_dir}" && -f "${latest_dir}summary.md" ]]; then
+            echo "#########################查看用例执行结果#########################"
+            cat "${latest_dir}summary.md"
+            echo "#########################打印SN号#########################"
+            hdc list targets
+          else
+            echo "未找到本次运行的 summary.md（runs 目录: ${latest_dir:-无}），请检查 watch.sh 输出"
+          fi
+      -
+        name: clean_workspace
+        identifier: clean_workspace
+        if: ${{ always() }}
+        run: |
+          echo "#########################清空工作目录#########################"
+          rm -rf ${{ steps.process_checkout.outputs.path }}

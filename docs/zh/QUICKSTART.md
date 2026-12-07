@@ -190,7 +190,9 @@ cat > testcase.json <<'EOF'
 EOF
 ```
 
-> **无 pip 时**：`unzip cann_local_lm_engine-*.whl -d . && export PYTHONPATH=.:$PYTHONPATH && export CANN_LM_LIB=./cann_local_lm/lib/libcann_lm_engine.so`
+> **有 Python、无 pip 时**：`unzip cann_local_lm_engine-*.whl -d . && export PYTHONPATH=.:$PYTHONPATH && export CANN_LM_LIB=./cann_local_lm/lib/libcann_lm_engine.so`；此时用 `python -m cann_local_lm.cli generate/chat` 代替下文的 `cllm`。
+>
+> **Kirin 等无 Python 环境**：跳过 wheel 解包与 CLI，按 C++ 黑盒路径用 bbit/smoke 运行（见本页末尾）。
 >
 > **权值目录**：编译时若未设 `GE_EXTERNAL_WEIGHT=2`（内嵌权值），`model_weight_dir_*` 可指向 omc 同目录。
 

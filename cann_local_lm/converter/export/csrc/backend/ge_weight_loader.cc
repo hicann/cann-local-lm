@@ -421,10 +421,21 @@ TensorHolder GeWeightLoader::ReadTensorData(const std::string& name, ValidationR
             AddError(result, "MISSING_WEIGHTS_BIN", "Consolidated weights bin not found", info->record_path);
             return {};
         }
-        const size_t bin_size = static_cast<size_t>(bin_file.tellg());
+        const std::streampos bin_pos = bin_file.tellg();
+        if (bin_pos < 0) {
+            AddError(result, "MISSING_WEIGHTS_BIN", "Failed to determine weights bin file size", info->record_path);
+            return {};
+        }
+        const size_t bin_size = static_cast<size_t>(bin_pos);
         bin_file.seekg(0);
         std::vector<uint8_t> data(bin_size);
-        bin_file.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(bin_size));
+        if (bin_size > 0) {
+            bin_file.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(bin_size));
+        }
+        if (!bin_file || static_cast<size_t>(bin_file.gcount()) != bin_size) {
+            AddError(result, "MISSING_WEIGHTS_BIN", "Failed to read weights bin file completely", info->record_path);
+            return {};
+        }
         cache_it = bin_files_cache_.emplace(info->record_path, std::move(data)).first;
     }
 

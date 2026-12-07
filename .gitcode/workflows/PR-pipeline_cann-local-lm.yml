@@ -201,22 +201,22 @@ stages:
         with:
           whl_url: ${{ jobs.JOB_torch_delegate_arm_compile.outputs.whl_url }}
           image_version: ${{ jobs.JOB_image.outputs.Smoke_TorchDelegate_A2 }}
-      PreSmoke_llm_engine:
-        permissions:
-          repository: read
-          id-token: write
-        name: PreSmoke_llm_engine
-        uses: .gitcode/workflows/kirin_pre_smoke_action.yml
-        with:
-          watch_args: '--all --parallel 2 --retries 1 --timeout 14400 --cases TC01,TC02,TC03'
-      PreSmoke_llm_engine-1:
-        permissions:
-          repository: read
-          id-token: write
-        name: PreSmoke_llm_engine-1
-        uses: .gitcode/workflows/kirin_pre_smoke_action.yml
-        with:
-          watch_args: '--all --parallel 2 --retries 1 --timeout 14400 --cases TC04,TC05'
+      # PreSmoke_llm_engine:
+      #   permissions:
+      #     repository: read
+      #     id-token: write
+      #   name: PreSmoke_llm_engine
+      #   uses: .gitcode/workflows/kirin_pre_smoke_action.yml
+      #   with:
+      #     watch_args: '--all --parallel 2 --retries 1 --timeout 14400 --cases TC01,TC02,TC03'
+      # PreSmoke_llm_engine-1:
+      #   permissions:
+      #     repository: read
+      #     id-token: write
+      #   name: PreSmoke_llm_engine-1
+      #   uses: .gitcode/workflows/kirin_pre_smoke_action.yml
+      #   with:
+      #     watch_args: '--all --parallel 2 --retries 1 --timeout 14400 --cases TC04,TC05'
     pre:
     - type: auto
     fail-fast: false

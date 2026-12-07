@@ -10,7 +10,7 @@
 
 ## 0. 一句话
 
-engine 是纯标准 C++17、零 POSIX 依赖,可在 Linux 本机直接构建跑 UT,也可交叉编译为鸿蒙 musl 目标的 `.so` + 8 个可执行(UT/bbit/smoke)并自签名。**两套构建相互独立**——鸿蒙构建是独立旁路(`cann_local_lm/engine/ohos/` + `scripts/build_ohos.sh` + `scripts/sign_ohos.sh` + `scripts/build_package_ohos.sh`),不改动现有 Linux 构建文件,Linux 构建零风险。鸿蒙一条命令到位:`./scripts/build_ohos.sh`(编译→自动签名),或一键 `./scripts/build_package_ohos.sh`(编译→签名→产签名 wheel)。
+engine 是纯标准 C++17、零 POSIX 依赖,可在 Linux 本机直接构建跑 UT,也可交叉编译为鸿蒙 musl 目标的 `.so` + 8 个可执行(UT/bbit/smoke)并自签名。**两套构建相互独立**——鸿蒙构建是独立旁路(`cann_local_lm/engine/ohos/` + `scripts/cann_lm_engine/build_ohos.sh` + `scripts/cann_lm_engine/sign_ohos.sh` + `scripts/cann_lm_engine/build_package_ohos.sh`),不改动现有 Linux 构建文件,Linux 构建零风险。鸿蒙一条命令到位:`./scripts/cann_lm_engine/build_ohos.sh`(编译→自动签名),或一键 `./scripts/cann_lm_engine/build_package_ohos.sh`(编译→签名→产签名 wheel)。
 
 ---
 
@@ -24,9 +24,9 @@ engine 是纯标准 C++17、零 POSIX 依赖,可在 Linux 本机直接构建跑 
 | `cann_local_lm/engine/ohos/ohos.toolchain.cmake` | **鸿蒙交叉编译工具链**(自包含):本机 clang-18 + OHOS sysroot,flag 照搬官方 toolchain;ar/ranlib 用本机 llvm-18 | 鸿蒙 |
 | `cann_local_lm/engine/ohos/CMakeLists.txt` | **鸿蒙构建**:同一批源码编 SHARED `libcann_lm_engine.so` + **8 个可执行**(UT/bbit/smoke);GTest FetchContent 本地源码;静态 `add_test` | 鸿蒙 |
 | `cann_local_lm/engine/ohos/binary-sign-tool.jar` | **鸿蒙二进制签名工具**(jar,架构无关);自签名 `-selfSign 1`,注入 `.codesign` 段 | 鸿蒙 |
-| `scripts/build_ohos.sh` | **鸿蒙构建+签名入口**:校验 `OHOS_SDK_NATIVE`→cmake build→自动调 `sign_ohos.sh` | 鸿蒙 |
-| `scripts/sign_ohos.sh` | **签名脚本**:对 build_ohos/ 下 .so ×2 + 8 可执行各产 `*_signed` | 鸿蒙 |
-| `scripts/build_package_ohos.sh` | **一键脚本**:预检 java+jar → `build_ohos.sh`(编译+签名) → 拷签名 .so 进 wheel → `pip wheel`(产 `cann_lm_engine-*+signed*.whl`) | 鸿蒙 |
+| `scripts/cann_lm_engine/build_ohos.sh` | **鸿蒙构建+签名入口**:校验 `OHOS_SDK_NATIVE`→cmake build→自动调 `sign_ohos.sh` | 鸿蒙 |
+| `scripts/cann_lm_engine/sign_ohos.sh` | **签名脚本**:对 build_ohos/ 下 .so ×2 + 8 可执行各产 `*_signed` | 鸿蒙 |
+| `scripts/cann_lm_engine/build_package_ohos.sh` | **一键脚本**:预检 java+jar → `build_ohos.sh`(编译+签名) → 拷签名 .so 进 wheel → `pip wheel`(产 `cann_lm_engine-*+signed*.whl`) | 鸿蒙 |
 | `tools/`(含 `binary-sign-tool.jar`) | vendored 签名工具(12MB,jar,**gitignore 不入库**;见 tools/README.md) | 鸿蒙 |
 | `build_ohos/` | **构建产物**(gitignore):交叉编译签名 .so + UT/bbit/smoke 可执行 | 鸿蒙 |
 | `/mnt/workspace/gtest-1.14.0.tar.gz` | GTest 源码(github v1.14.0,867K),OHOS CMake FetchContent 本地引用 | 鸿蒙 |
@@ -149,9 +149,9 @@ sudo cp "$SRC"/{libclang_rt.builtins.a,clang_rt.crtbegin.o,clang_rt.crtend.o} "$
 ```bash
 cd /mnt/workspace/CANN-LM
 export OHOS_SDK_NATIVE=/mnt/workspace/ohos_sdk/ohos_native/native
-./scripts/build_ohos.sh
+./scripts/cann_lm_engine/build_ohos.sh
 ```
-`scripts/build_ohos.sh` 做的事:校验 `OHOS_SDK_NATIVE` → `cmake -G "Unix Makefiles" -DCMAKE_TOOLCHAIN_FILE=... -DOHOS_SDK_NATIVE=... cann_local_lm/engine/ohos` → `cmake --build` → 自动调 `scripts/sign_ohos.sh` 签名。产物:2 个 .so + 8 个可执行 + 各自 `*_signed`。
+`scripts/cann_lm_engine/build_ohos.sh` 做的事:校验 `OHOS_SDK_NATIVE` → `cmake -G "Unix Makefiles" -DCMAKE_TOOLCHAIN_FILE=... -DOHOS_SDK_NATIVE=... cann_local_lm/engine/ohos` → `cmake --build` → 自动调 `scripts/cann_lm_engine/sign_ohos.sh` 签名。产物:2 个 .so + 8 个可执行 + 各自 `*_signed`。
 
 ### 3.4 产物(在 `build_ohos/`)
 
@@ -178,12 +178,12 @@ readelf -h libcann_lm_engine.so | grep Machine
 
 ### 3.6 签名(本机自动完成)
 
-`scripts/build_ohos.sh` 在 build 成功后自动调 `scripts/sign_ohos.sh`,用 `tools/binary-sign-tool.jar` 对每个产物自签名(照 harmony_acl: `-selfSign 1`)。jar 与架构无关,本机 java 21 直接跑,**无需 cert/keystore**(selfSign 模式用 descriptor digest 作签名,注入 ELF 的 `.codesign` 段)。
+`scripts/cann_lm_engine/build_ohos.sh` 在 build 成功后自动调 `scripts/cann_lm_engine/sign_ohos.sh`,用 `tools/binary-sign-tool.jar` 对每个产物自签名(照 harmony_acl: `-selfSign 1`)。jar 与架构无关,本机 java 21 直接跑,**无需 cert/keystore**(selfSign 模式用 descriptor digest 作签名,注入 ELF 的 `.codesign` 段)。
 
 ```bash
 # 单独重跑签名(不重新编译):
-./scripts/sign_ohos.sh                    # 默认对 build_ohos/ 签名
-./scripts/sign_ohos.sh <dir> <jar路径>    # 指定
+./scripts/cann_lm_engine/sign_ohos.sh                    # 默认对 build_ohos/ 签名
+./scripts/cann_lm_engine/sign_ohos.sh <dir> <jar路径>    # 指定
 ```
 签名产出同名 `*_signed`(可执行)与 `*_signed.so`(.so)。
 
@@ -191,7 +191,7 @@ readelf -h libcann_lm_engine.so | grep Machine
 
 **打签名 wheel**(`build_ohos/` 签名 .so → 内嵌进 wheel):
 ```bash
-./scripts/build_package_ohos.sh     # 编译+签名+产 build_out/cann_lm_engine-*+signed*.whl
+./scripts/cann_lm_engine/build_package_ohos.sh     # 编译+签名+产 build_out/cann_lm_engine-*+signed*.whl
 ```
 签名 wheel 内嵌 `.so`(`cann_local_lm/lib/`)。鸿蒙设备上 `pip install` 后 `cllm generate --config testcase.json` 运行推理（详见 [快速入门](../QUICKSTART.md)）。
 
@@ -216,7 +216,7 @@ export LD_LIBRARY_PATH=$(pwd)
 
 | 维度 | Linux 本机 | 鸿蒙 OHOS 交叉 |
 |------|-----------|---------------|
-| 入口 | `cmake <repo> && cmake --build` | `./scripts/build_ohos.sh` |
+| 入口 | `cmake <repo> && cmake --build` | `./scripts/cann_lm_engine/build_ohos.sh` |
 | CMake 真身 | `cann_local_lm/engine/CMakeLists.txt` | `cann_local_lm/engine/ohos/CMakeLists.txt` |
 | 工具链 | 系统 gcc/g++ | `cann_local_lm/engine/ohos/ohos.toolchain.cmake`(clang-18 + sysroot) |
 | 目标 triple | aarch64-linux-gnu(本机) | aarch64-linux-ohos(musl) |
@@ -243,5 +243,5 @@ export LD_LIBRARY_PATH=$(pwd)
 | 变量 | 含义 | 默认/示例 |
 |------|------|----------|
 | `OHOS_SDK_NATIVE` | 提取出的 OHOS SDK `native/` 绝对路径(含 sysroot/llvm) | `/mnt/workspace/ohos_sdk/ohos_native/native` |
-| `BUILD_DIR` | `scripts/build_ohos.sh` 输出目录(可选) | `<repo>/build_ohos` |
+| `BUILD_DIR` | `scripts/cann_lm_engine/build_ohos.sh` 输出目录(可选) | `<repo>/build_ohos` |
 | `CMAKE_BUILD_TYPE` | 构建类型 | Linux:Debug;OHOS:Release |

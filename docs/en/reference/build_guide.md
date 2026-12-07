@@ -10,7 +10,7 @@ English | [简体中文](../../zh/reference/build_guide.md)
 
 ## 0. In One Sentence
 
-The engine is pure standard C++17 with zero POSIX dependencies. It can be built natively on Linux to run UT, and also cross-compiled into a HarmonyOS musl target `.so` + 8 executables (UT/bbit/smoke) with self-signing. **The two build systems are independent of each other** — the HarmonyOS build is a standalone bypass (`cann_local_lm/engine/ohos/` + `scripts/build_ohos.sh` + `scripts/sign_ohos.sh` + `scripts/build_package_ohos.sh`) that does not modify any existing Linux build files, so the Linux build carries zero risk. HarmonyOS build is a single command: `./scripts/build_ohos.sh` (compile → auto-sign), or one-click `./scripts/build_package_ohos.sh` (compile → sign → produce signed wheel).
+The engine is pure standard C++17 with zero POSIX dependencies. It can be built natively on Linux to run UT, and also cross-compiled into a HarmonyOS musl target `.so` + 8 executables (UT/bbit/smoke) with self-signing. **The two build systems are independent of each other** — the HarmonyOS build is a standalone bypass (`cann_local_lm/engine/ohos/` + `scripts/cann_lm_engine/build_ohos.sh` + `scripts/cann_lm_engine/sign_ohos.sh` + `scripts/cann_lm_engine/build_package_ohos.sh`) that does not modify any existing Linux build files, so the Linux build carries zero risk. HarmonyOS build is a single command: `./scripts/cann_lm_engine/build_ohos.sh` (compile → auto-sign), or one-click `./scripts/cann_lm_engine/build_package_ohos.sh` (compile → sign → produce signed wheel).
 
 ---
 
@@ -24,9 +24,9 @@ The engine is pure standard C++17 with zero POSIX dependencies. It can be built 
 | `cann_local_lm/engine/ohos/ohos.toolchain.cmake` | **HarmonyOS cross-compile toolchain** (self-contained): host clang-18 + OHOS sysroot; flags adopted from the official toolchain; ar/ranlib use host llvm-18 | HarmonyOS |
 | `cann_local_lm/engine/ohos/CMakeLists.txt` | **HarmonyOS build**: compiles the same set of sources into SHARED `libcann_lm_engine.so` + **8 executables** (UT/bbit/smoke); GTest FetchContent from local source; static `add_test` | HarmonyOS |
 | `cann_local_lm/engine/ohos/binary-sign-tool.jar` | **HarmonyOS binary signing tool** (jar, architecture-independent); self-signs with `-selfSign 1`, injects the `.codesign` segment | HarmonyOS |
-| `scripts/build_ohos.sh` | **HarmonyOS build + sign entry**: validates `OHOS_SDK_NATIVE` → cmake build → auto-invokes `sign_ohos.sh` | HarmonyOS |
-| `scripts/sign_ohos.sh` | **Signing script**: for each of the 2 .so + 8 executables under build_ohos/, produces a `*_signed` copy | HarmonyOS |
-| `scripts/build_package_ohos.sh` | **One-click script**: pre-checks java+jar → `build_ohos.sh` (compile+sign) → copy signed .so into wheel → `pip wheel` (produces `cann_lm_engine-*+signed*.whl`) | HarmonyOS |
+| `scripts/cann_lm_engine/build_ohos.sh` | **HarmonyOS build + sign entry**: validates `OHOS_SDK_NATIVE` → cmake build → auto-invokes `sign_ohos.sh` | HarmonyOS |
+| `scripts/cann_lm_engine/sign_ohos.sh` | **Signing script**: for each of the 2 .so + 8 executables under build_ohos/, produces a `*_signed` copy | HarmonyOS |
+| `scripts/cann_lm_engine/build_package_ohos.sh` | **One-click script**: pre-checks java+jar → `build_ohos.sh` (compile+sign) → copy signed .so into wheel → `pip wheel` (produces `cann_lm_engine-*+signed*.whl`) | HarmonyOS |
 | `tools/` (contains `binary-sign-tool.jar`) | Vendored signing tool (12MB, jar, **gitignored, not committed**; see tools/README.md) | HarmonyOS |
 | `build_ohos/` | **Build artifacts** (gitignored): cross-compiled signed .so + UT/bbit/smoke executables | HarmonyOS |
 | `/mnt/workspace/gtest-1.14.0.tar.gz` | GTest source (github v1.14.0, 867K); referenced locally via OHOS CMake FetchContent | HarmonyOS |
@@ -149,9 +149,9 @@ sudo cp "$SRC"/{libclang_rt.builtins.a,clang_rt.crtbegin.o,clang_rt.crtend.o} "$
 ```bash
 cd /mnt/workspace/CANN-LM
 export OHOS_SDK_NATIVE=/mnt/workspace/ohos_sdk/ohos_native/native
-./scripts/build_ohos.sh
+./scripts/cann_lm_engine/build_ohos.sh
 ```
-What `scripts/build_ohos.sh` does: validate `OHOS_SDK_NATIVE` → `cmake -G "Unix Makefiles" -DCMAKE_TOOLCHAIN_FILE=... -DOHOS_SDK_NATIVE=... cann_local_lm/engine/ohos` → `cmake --build` → auto-invoke `scripts/sign_ohos.sh` to sign. Artifacts: 2 .so + 8 executables + a `*_signed` copy of each.
+What `scripts/cann_lm_engine/build_ohos.sh` does: validate `OHOS_SDK_NATIVE` → `cmake -G "Unix Makefiles" -DCMAKE_TOOLCHAIN_FILE=... -DOHOS_SDK_NATIVE=... cann_local_lm/engine/ohos` → `cmake --build` → auto-invoke `scripts/cann_lm_engine/sign_ohos.sh` to sign. Artifacts: 2 .so + 8 executables + a `*_signed` copy of each.
 
 ### 3.4 Artifacts (under `build_ohos/`)
 
@@ -178,12 +178,12 @@ readelf -h libcann_lm_engine.so | grep Machine
 
 ### 3.6 Signing (auto-completed on host)
 
-After a successful build, `scripts/build_ohos.sh` automatically invokes `scripts/sign_ohos.sh`, which uses `tools/binary-sign-tool.jar` to self-sign each artifact (following harmony_acl: `-selfSign 1`). The jar is architecture-independent and runs directly on host java 21 — **no cert/keystore needed** (selfSign mode uses the descriptor digest as the signature, injecting it into the ELF's `.codesign` segment).
+After a successful build, `scripts/cann_lm_engine/build_ohos.sh` automatically invokes `scripts/cann_lm_engine/sign_ohos.sh`, which uses `tools/binary-sign-tool.jar` to self-sign each artifact (following harmony_acl: `-selfSign 1`). The jar is architecture-independent and runs directly on host java 21 — **no cert/keystore needed** (selfSign mode uses the descriptor digest as the signature, injecting it into the ELF's `.codesign` segment).
 
 ```bash
 # Re-run signing alone (without recompiling):
-./scripts/sign_ohos.sh                    # Default: sign artifacts under build_ohos/
-./scripts/sign_ohos.sh <dir> <jar_path>   # Specify explicitly
+./scripts/cann_lm_engine/sign_ohos.sh                    # Default: sign artifacts under build_ohos/
+./scripts/cann_lm_engine/sign_ohos.sh <dir> <jar_path>   # Specify explicitly
 ```
 Signing produces a same-named `*_signed` (for executables) and `*_signed.so` (for .so).
 
@@ -191,7 +191,7 @@ Signing produces a same-named `*_signed` (for executables) and `*_signed.so` (fo
 
 **Build the signed wheel** (`build_ohos/` signed .so → embedded in wheel):
 ```bash
-./scripts/build_package_ohos.sh     # compile+sign+produce build_out/cann_lm_engine-*+signed*.whl
+./scripts/cann_lm_engine/build_package_ohos.sh     # compile+sign+produce build_out/cann_lm_engine-*+signed*.whl
 ```
 The signed wheel embeds the `.so` (`cann_local_lm/lib/`). On the HarmonyOS device, `pip install` then `cllm generate --config testcase.json` to run inference (see [Quick Start](../QUICKSTART.md)).
 
@@ -216,7 +216,7 @@ export LD_LIBRARY_PATH=$(pwd)
 
 | Dimension | Native Linux | HarmonyOS OHOS cross-compile |
 |-----------|--------------|------------------------------|
-| Entry point | `cmake <repo> && cmake --build` | `./scripts/build_ohos.sh` |
+| Entry point | `cmake <repo> && cmake --build` | `./scripts/cann_lm_engine/build_ohos.sh` |
 | CMake source of truth | `cann_local_lm/engine/CMakeLists.txt` | `cann_local_lm/engine/ohos/CMakeLists.txt` |
 | Toolchain | System gcc/g++ | `cann_local_lm/engine/ohos/ohos.toolchain.cmake` (clang-18 + sysroot) |
 | Target triple | aarch64-linux-gnu (host) | aarch64-linux-ohos (musl) |
@@ -243,5 +243,5 @@ export LD_LIBRARY_PATH=$(pwd)
 | Variable | Meaning | Default / Example |
 |----------|---------|-------------------|
 | `OHOS_SDK_NATIVE` | Absolute path to the extracted OHOS SDK `native/` (contains sysroot/llvm) | `/mnt/workspace/ohos_sdk/ohos_native/native` |
-| `BUILD_DIR` | Output directory of `scripts/build_ohos.sh` (optional) | `<repo>/build_ohos` |
+| `BUILD_DIR` | Output directory of `scripts/cann_lm_engine/build_ohos.sh` (optional) | `<repo>/build_ohos` |
 | `CMAKE_BUILD_TYPE` | Build type | Linux: Debug; OHOS: Release |

@@ -49,7 +49,7 @@ graph TB
     C4 -.shared_ptr injection.-> L3[L3 underlying runtime unaware]
 ```
 
-Style declaration: **layering + PIMPL interface separation + abstract injection point + serial execution + Continuous Batching data parallel**. Upper layer only calls immediately lower layer; L2 holds only L2→L3 abstract injection point via link-time `CreateModelManager()` factory (backend determined at compile time, D-12); `Tokenizer` (`TokenizerBase` polymorphic base class + factory + BPE/SP derived) / `TextEmbedding` (load+bind) are engine internal modules (M-02 holds TokenizerBase via factory `unique_ptr<TokenizerBase>`, holds TextEmbedding by value, C8 v1.2); `Sampler` is engine internal concrete class (by value); none re-implement underlying, none are underlying injection.
+Style declaration: **layering + PIMPL interface separation + abstract injection point + serial execution + Continuous Batching data parallel**. Upper layer only calls immediately lower layer; L2 holds only L2→L3 abstract injection point via link-time `CreateModelManager()` factory (backend determined at compile time, D-12); `Tokenizer` (`TokenizerBase` polymorphic base class + factory + BPE/SP derived) / `TextEmbedding` (load+bind) are engine internal modules (M-02 holds TokenizerBase via factory ``unique_ptr<TokenizerBase>``, holds TextEmbedding by value, C8 v1.2); `Sampler` is engine internal concrete class (by value); none re-implement underlying, none are underlying injection.
 
 ### §2.2 Runtime Architecture
 
@@ -142,7 +142,7 @@ Memory domain: engine layer does not hold device memory; `Tensor` references und
 | D-09 | Tokenizer/TextEmbedding as engine internal modules (polymorphic/load+bind, M-02 holds via factory unique_ptr/by value); Sampler as engine internal concrete class (by value); none are underlying injection (C8 v1.2 corrects v1.1) | accepted (v1.2 revised) |
 | D-10 | Pipeline as polymorphic base class + factory (PipelineExecutorBase + AutoregressivePipelineExecutor derived + PipelineExecutorFactory, constraint #3) | accepted |
 | D-11 | LifecycleController/ModelLoader already decomposed — M-04 ModelExecutor directly holds Load/Unload/GetMeta control plane (M-05 merged into M-04) | accepted (v0.6) |
-| D-12 | Link-time `CreateModelManager()` factory replaces `shared_ptr<IModelManager>` runtime injection (backend determined at compile time) | accepted (v0.6) |
+| D-12 | Link-time `CreateModelManager()` factory replaces ``shared_ptr<IModelManager>`` runtime injection (backend determined at compile time) | accepted (v0.6) |
 
 ## §8 Code Plan Hints
 
@@ -173,7 +173,7 @@ Memory domain: engine layer does not hold device memory; `Tensor` references und
 | 0.3.0 | 2026-08-13 | C8 v1.2 reconciliation (fix v1.1 overshoot + write back model_executor C3): Tokenizer re-promoted to engine internal polymorphic module (`ITokenizer` base class + `TokenizerFactory` + BPE/SP derived self-registration, per `docs/tokenizer/`), M-02 holds via factory `unique_ptr`, M-06/M-07 via non-owning `ITokenizer*`; TextEmbedding re-defined as engine internal embedding module (load table + bind model, per `model_executor` §4.1.1; tokenId lookup inside om graph, not lookup-produced tensor); Sampler kept as engine internal concrete class (no polymorphism requirement). Write back C3: §11.4 M-04 changed to forward shell + KV ringBuffer cursor + load/unload/LoRA delegation, decode batch pad to max_batch_size (attentionMask shields), §11.3/§6.1 corrected "no padding". Synchronized: §2 mermaid/style/§2.3, §4 contract list, §7/§15 D-09, §11.2 M-02 ctor/holding/test hooks, §11.6 M-06 ITokenizer*, §11.7 M-07, §12.1-12.4 contracts. Linked spec §3.3/§5 NFR/§6.1/§6.3, 基础 v0.7. | spec §3.3/§5/§6.1/§6.3 + C8 + C3(model_executor) |
 | 0.4.0 | 2026-08-13 | Source constraint revision (#1/#2/#3): ① #1 Tokenizer error unified — remove module's own `TokenizerError`, encode/decode/batch_encode/create uniformly return project `Status` (OOV internally maps unk→SUCCESS); ② #2 polymorphic base class `ITokenizer`→`TokenizerBase` (Base suffix replaces I prefix), BPE/SP derived + factory + Registrar synchronized; ③ #3 PipelineExecutor itself polymorphized — add abstract base class `PipelineExecutorBase` + `PipelineExecutorFactory` + `PipelineType` enum, current PipelineExecutor renamed `AutoregressivePipelineExecutor` (autoregressive, currently only derived), reserves extension point for non-autoregressive etc pipelines. Synchronized: §2 mermaid, §3 module list M-02, §7 D-10, §11.2 M-02 base class + factory + derived, §12.1 C-01 contract. Linked spec §3.3/§5 NFR/§6.1, 基础 v0.8. | constraint #1/#2/#3 + linked spec/基础 |
 | 0.5.0 | 2026-08-19 | ModelExecutor architecture refactor: M-04 upgraded to forward shell + control plane (Load/Unload/GetMeta directly exposed, calls link-time CreateModelManager() to self-hold owned IModelManager); M-05 ModelLoader responsibility merged into M-04 (decomposed); §11.4 rewritten, §11.5 marked [decomposed v0.5]. Linked model_executor DESIGN v0.5. | model_executor DESIGN + C3 |
-| 0.6.0 | 2026-08-19 | Hard cut v0.6: remove shared_ptr<IModelManager> runtime injection — PipelineExecutorFactory::create / AutoregressivePipelineExecutor ctor no longer accepts shared_ptr<IModelManager>; ModelExecutor::Load self-calls link-time CreateModelManager() to create owned MM (D-12). M-05 ModelLoader decomposition confirmed (D-11). §2/§11.2/§11.4/§11.5/§12.4 synchronized update. Linked 基础 v0.11. | D-11/D-12 + 基础 v0.11 |
+| 0.6.0 | 2026-08-19 | Hard cut v0.6: remove `shared_ptr<IModelManager>` runtime injection — PipelineExecutorFactory::create / AutoregressivePipelineExecutor ctor no longer accepts `shared_ptr<IModelManager>`; ModelExecutor::Load self-calls link-time CreateModelManager() to create owned MM (D-12). M-05 ModelLoader decomposition confirmed (D-11). §2/§11.2/§11.4/§11.5/§12.4 synchronized update. Linked 基础 v0.11. | D-11/D-12 + 基础 v0.11 |
 
 ---
 
@@ -237,13 +237,13 @@ public:
 class PipelineExecutorFactory {   // factory (constraint #3): selects derived construction by PipelineType
 public:
   static Status create(PipelineType, const ModelArtifactPath&/const ModelArtifact& prefill, decode,
-                       const EngineOptions&, std::unique_ptr<TokenizerBase> tokenizer,
+                       const EngineOptions&, std::`unique_ptr<TokenizerBase>` tokenizer,
                        TextEmbedding, Sampler,
                        std::unique_ptr<PipelineExecutorBase>* out);
 };
 class AutoregressivePipelineExecutor final : public PipelineExecutorBase {   // autoregressive derived (currently only)
   AutoregressivePipelineExecutor(const ModelArtifactPath&/const ModelArtifact& prefill, decode, const EngineOptions&,
-                 std::unique_ptr<TokenizerBase> tokenizer, TextEmbedding text_embedding, Sampler sampler);
+                 std::`unique_ptr<TokenizerBase>` tokenizer, TextEmbedding text_embedding, Sampler sampler);
   // ...override all virtual functions; RunLoop(): M-03.Step(&out) → INVALID_STATE sleep; otherwise per slot post-processing (M-07)
 };
 ```
@@ -251,13 +251,13 @@ Semantics: worker single thread; GenerateAsync non-blocking (returns after Submi
 Errors: each stage failure maps FAILURE; Context not exists → NOT_FOUND.
 
 **Internal structure**:
-- Engine internal modules: `tokenizer_` (`unique_ptr<TokenizerBase>`, factory product) / `text_embedding_` (by value, load+bind) / `sampler_` (by value, concrete class); L2→L3 injection via link-time `CreateModelManager()` factory (D-12, ModelExecutor::Load self-calls to create owned MM, backend determined at compile time).
+- Engine internal modules: `tokenizer_` (``unique_ptr<TokenizerBase>``, factory product) / `text_embedding_` (by value, load+bind) / `sampler_` (by value, concrete class); L2→L3 injection via link-time `CreateModelManager()` factory (D-12, ModelExecutor::Load self-calls to create owned MM, backend determined at compile time).
 - L2 members: `prefill_executor_/decode_executor_/preprocessor_/scheduler_` (M-05 ModelLoader decomposed v0.5, responsibility merged into M-04, D-11).
-- Registries: `histories_`(map<ContextId, shared_ptr<HistoryPromptManager>>) mutex; ContextImpl registry mutex; RequestImpl registry (shared by M-03/M-07/RequestHandle).
+- Registries: `histories_`(map<ContextId, `shared_ptr<HistoryPromptManager>`>) mutex; ContextImpl registry mutex; RequestImpl registry (shared by M-03/M-07/RequestHandle).
 - worker: `std::thread worker_` + `std::atomic<bool> stop_` + condvar wake (selection see §9 risk).
 - Destruction order: stop_=true→wake→join→M-04 destruct calls C-04::Release→release registries.
 
-**Key dependencies and hardware contracts**: holds C-01 (`unique_ptr<TokenizerBase>`, factory) / C-02 (by value, load+bind) / C-03 (by value, concrete class) + C-04 `shared_ptr` (only L2→L3 injection point, 01 §7.2). C-04::Forward sinks concatenation/KV tensor memory to underlying (C5; KV ringBuffer cursor belongs to M-04, see §11.4). No hardware awareness. fake logits injected via mock C-04; TokenizerBase constructed via factory, C-02/C-03 constructed from test data (NFR-015/TC_NFR_001).
+**Key dependencies and hardware contracts**: holds C-01 (``unique_ptr<TokenizerBase>``, factory) / C-02 (by value, load+bind) / C-03 (by value, concrete class) + C-04 `shared_ptr` (only L2→L3 injection point, 01 §7.2). C-04::Forward sinks concatenation/KV tensor memory to underlying (C5; KV ringBuffer cursor belongs to M-04, see §11.4). No hardware awareness. fake logits injected via mock C-04; TokenizerBase constructed via factory, C-02/C-03 constructed from test data (NFR-015/TC_NFR_001).
 
 **Performance budget**:
 
@@ -379,7 +379,7 @@ Semantics: Load calls link-time `CreateModelManager()` to create owned MM (D-12)
 
 **Responsibility**: **Already decomposed** (D-11). M-05 ModelLoader's responsibility (path mode derives omc same-name json → calls C-04::Load → returns ModelHandle) has been merged into M-04 ModelExecutor::Load (v0.5). This section retained as historical index.
 
-> Historical interface (v0.4 and before): `explicit ModelLoader(shared_ptr<IModelManager> mgr)` + `Load(ModelArtifactPath/ModelArtifact, ModelHandle*)`. From v0.5 replaced by M-04 `ModelExecutor::Load`, no longer injects shared_ptr (D-12).
+> Historical interface (v0.4 and before): `explicit ModelLoader(`shared_ptr<IModelManager>` mgr)` + `Load(ModelArtifactPath/ModelArtifact, ModelHandle*)`. From v0.5 replaced by M-04 `ModelExecutor::Load`, no longer injects shared_ptr (D-12).
 
 ### §11.6 M-06 Preprocessor
 
@@ -473,7 +473,7 @@ Semantics: Append appends this turn's generated tokens; Read gets history for ne
 
 **Internal structure**: `std::vector<TokenId> history_`, held by value, grows across turns (C3 large objects held by value; move semantics transfer). Non-copyable shared (each Context independent instance).
 
-**Key dependencies and hardware contracts**: No lower-layer dependency (pure memory). M-02 holds `map<ContextId, shared_ptr<HistoryPromptManager>>` registry. Truncation/sliding window/KV length alignment strategy TBD (currently not supported, reserve extension point, see §9 risk).
+**Key dependencies and hardware contracts**: No lower-layer dependency (pure memory). M-02 holds `map<ContextId, `shared_ptr<HistoryPromptManager>`>` registry. Truncation/sliding window/KV length alignment strategy TBD (currently not supported, reserve extension point, see §9 risk).
 
 **Performance budget**:
 
@@ -517,7 +517,7 @@ public:
 };
 class TokenizerFactory {
 public:
-  static Status create(Algorithm, const LoadParams&, std::unique_ptr<TokenizerBase>* out);
+  static Status create(Algorithm, const LoadParams&, std::`unique_ptr<TokenizerBase>`* out);
   static std::vector<Algorithm> list_registered();
 };
 class BpeTokenizer final : public TokenizerBase { ... };            // M-03
@@ -525,7 +525,7 @@ class SentencePieceTokenizer final : public TokenizerBase { ... }; // M-04
 ```
 Note: error unification (constraint #1) — tokenizer does not return module's own error codes, uniformly uses project `Status` (infra/status.h); out-of-vocabulary (OOV) not failure, internally maps unk then returns `Status::SUCCESS`. Adaptation with pipeline layer `TokenId` (int↔TokenId) done in Preprocessor.
 
-**Timing and sync semantics**: synchronous call. M-02 holds via `TokenizerFactory::create(Algorithm, LoadParams)` returning `std::unique_ptr<TokenizerBase>`; M-06/M-07 access via non-owning `TokenizerBase*` (multi-stage reuse: preprocessing tokenize + post-processing detokenize). Multi-algorithm polymorphic dispatch (BPE/SentencePiece). Self-registration via `REGISTER_TOKENIZER` macro (static initialization period, SIOF backstopped by create assertion).
+**Timing and sync semantics**: synchronous call. M-02 holds via `TokenizerFactory::create(Algorithm, LoadParams)` returning `std::`unique_ptr<TokenizerBase>``; M-06/M-07 access via non-owning `TokenizerBase*` (multi-stage reuse: preprocessing tokenize + post-processing detokenize). Multi-algorithm polymorphic dispatch (BPE/SentencePiece). Self-registration via `REGISTER_TOKENIZER` macro (static initialization period, SIOF backstopped by create assertion).
 
 **Error contract**:
 
@@ -1067,7 +1067,7 @@ Critical path: Submit→PreparePrefill→Prefill Forward→Sample→Write histor
 | ContextImpl registry | M-02 owns | mutex; ContextId isolation |
 | RequestImpl state | worker writes / user thread reads+cancel | mutex + atomic canceled |
 | HistoryPromptManager | each Context independent instance | registry map<ContextId, shared_ptr> |
-| L3 abstract interface C-04 (IModelManager) + engine internal modules C-01 (TokenizerBase)/C-02 (TextEmbedding)/C-03 (Sampler) | M-02 holds shared_ptr<C-04> + factory unique_ptr<TokenizerBase> + by value C-02/C-03 | C-04 cross-Context shared read-only (implementation guarantees thread safety); C-01 via factory unique_ptr belongs to M-02, C-02/C-03 by value belongs to M-02 (C8 v1.2) |
+| L3 abstract interface C-04 (IModelManager) + engine internal modules C-01 (TokenizerBase)/C-02 (TextEmbedding)/C-03 (Sampler) | M-02 holds `shared_ptr<C-04>` + factory `unique_ptr<TokenizerBase>` + by value C-02/C-03 | C-04 cross-Context shared read-only (implementation guarantees thread safety); C-01 via factory unique_ptr belongs to M-02, C-02/C-03 by value belongs to M-02 (C8 v1.2) |
 
 **Key/credential management**: N/A (inference engine does not hold keys; model artifact paths provided by caller, engine does not store credentials).
 
@@ -1112,7 +1112,7 @@ No cross-processor-domain synchronization (pure CPU, unaware of hardware, C5).
 |---|---|---|---|
 | `RequestImpl` output fields | worker writes / user thread reads | mutex | output token_ids/text_buffer |
 | `RequestImpl::canceled` | user thread writes / worker reads | atomic | cancel mechanism |
-| `histories_` registry | worker reads/writes / user destroy | mutex | map<ContextId, shared_ptr<M-8>> |
+| `histories_` registry | worker reads/writes / user destroy | mutex | map<ContextId, `shared_ptr<M-8>`> |
 | ContextImpl registry | worker reads/writes / user create/destroy | mutex | |
 | RequestImpl registry | worker reads/writes / user cancel | mutex | shared by M-03/M-07/RequestHandle |
 | C-04 abstract + C-01 (TokenizerBase polymorphic)/C-02/C-03 | worker serial calls (execution layer serial) | none needed (execution layer serial) | multi-stage reuse same TokenizerBase/TextEmbedding/Sampler instance (C8 v1.2) |
@@ -1201,7 +1201,7 @@ No cross-processor-domain synchronization (pure CPU, unaware of hardware, C5).
 
 ### D-09 Tokenizer/TextEmbedding as Engine Internal Modules; Sampler as Engine Internal Concrete Class (C8 v1.2 Corrects v1.1)
 - **Trade-off options**: underlying abstract interface (`shared_ptr` injection) / engine internal concrete class (by value, v1.1) / engine internal polymorphic module + factory (v1.2)
-- **Selected**: Tokenizer = engine internal polymorphic module (`TokenizerBase` base class + `TokenizerFactory` + BPE/SP derived self-registration, per `docs/tokenizer/`), M-02 holds via factory `unique_ptr<TokenizerBase>`, M-06/M-07 access via non-owning `TokenizerBase*`; TextEmbedding = engine internal embedding module (load table + bind model, per `model_executor` §4.1.1; tokenId lookup inside om graph, not this module produces tensor), M-02 holds by value; Sampler = engine internal concrete class (no sibling module document, no polymorphism requirement), M-02 holds by value. All three are **not underlying injection**; IModelManager remains only L2→L3 injection point.
+- **Selected**: Tokenizer = engine internal polymorphic module (`TokenizerBase` base class + `TokenizerFactory` + BPE/SP derived self-registration, per `docs/tokenizer/`), M-02 holds via factory ``unique_ptr<TokenizerBase>``, M-06/M-07 access via non-owning `TokenizerBase*`; TextEmbedding = engine internal embedding module (load table + bind model, per `model_executor` §4.1.1; tokenId lookup inside om graph, not this module produces tensor), M-02 holds by value; Sampler = engine internal concrete class (no sibling module document, no polymorphism requirement), M-02 holds by value. All three are **not underlying injection**; IModelManager remains only L2→L3 injection point.
 - **Reason**: tokenizer needs multi-algorithm polymorphism (BPE/SentencePiece) + self-registration open-closed (`docs/tokenizer/` DESIGN explicit), v1.1's "concrete class no virtual" conflicts with this module; embedding role clarified via `model_executor` as load+bind (not lookup-produced tensor), v1.1's "lookup-produced tensor" mechanism error; Sampler no polymorphism requirement, no sibling document, kept as concrete class. Multi-stage reuse still satisfied; constructible from test data/factory stubs (NFR-015/TC_NFR_001).
 - **Cost/Impact**: TokenizerBase via factory `unique_ptr` belongs to M-02; TextEmbedding/Sampler by value belongs to M-02; M-06/M-07 via non-owning pointers; L2→L3 injection point only IModelManager.
 - **Coverage spec**: §5 interface contracts / §6.1 underlying abstraction (C8 v1.2)
@@ -1216,10 +1216,10 @@ No cross-processor-domain synchronization (pure CPU, unaware of hardware, C5).
 - **Related modules**: M-04 (originally M-05)
 
 ### D-12 Link-time CreateModelManager() Factory Replaces shared_ptr Runtime Injection (v0.6)
-- **Trade-off options**: runtime `shared_ptr<IModelManager>` injection / link-time free function factory
+- **Trade-off options**: runtime ``shared_ptr<IModelManager>`` injection / link-time free function factory
 - **Selected**: link-time `CreateModelManager()` free function (declared in `i_model_manager.h`, definition provided by backend library selected at compile time for linking)
 - **Reason**: `shared_ptr` runtime injection requires caller to know backend type and create MM instance before constructing EngineExecutor, violates "backend determined at compile time" constraint. Link-time factory makes backend determined at compile/link time, no runtime injection needed; ModelExecutor::Load self-calls factory to create owned MM (unique_ptr), pipeline unaware of backend type.
-- **Cost/Impact**: PipelineExecutorFactory::create / AutoregressivePipelineExecutor ctor no longer accepts shared_ptr<IModelManager>; stub backend provides CreateModelManager() returning nullptr (test period treated as FAILURE).
+- **Cost/Impact**: PipelineExecutorFactory::create / AutoregressivePipelineExecutor ctor no longer accepts `shared_ptr<IModelManager>`; stub backend provides CreateModelManager() returning nullptr (test period treated as FAILURE).
 - **Coverage spec**: 基础需求和约束 v0.11 C8
 - **Related modules**: M-02, M-04, C-04
 
@@ -1248,4 +1248,4 @@ No cross-processor-domain synchronization (pure CPU, unaware of hardware, C5).
 | 0.3.0 | 2026-08-13 | C8 v1.2 reconciliation (fix v1.1 overshoot + write back model_executor C3): Tokenizer re-promoted to engine internal polymorphic module (`ITokenizer` base class + `TokenizerFactory` + BPE/SP derived self-registration, per `docs/tokenizer/`), M-02 holds via factory `unique_ptr`, M-06/M-07 via non-owning `ITokenizer*`; TextEmbedding re-defined as engine internal embedding module (load table + bind model, per `model_executor` §4.1.1; tokenId lookup inside om graph, not lookup-produced tensor); Sampler kept as engine internal concrete class (no polymorphism requirement). Write back C3: §11.4 M-04 changed to forward shell + KV ringBuffer cursor + load/unload/LoRA delegation, decode batch pad to max_batch_size (attentionMask shields), §11.3/§6.1 corrected "no padding". Synchronized: §2 mermaid/style/§2.3, §4 contract list, §7/§15 D-09, §11.2 M-02 ctor/holding/test hooks, §11.6 M-06 ITokenizer*, §11.7 M-07, §12.1-12.4 contracts. Linked spec §3.3/§5 NFR/§6.1/§6.3, 基础 v0.7. | spec §3.3/§5/§6.1/§6.3 + C8 + C3(model_executor) |
 | 0.4.0 | 2026-08-13 | Source constraint revision (#1/#2/#3): ① #1 Tokenizer error unified — remove module's own `TokenizerError`, encode/decode/batch_encode/create uniformly return project `Status` (OOV internally maps unk→SUCCESS); ② #2 polymorphic base class `ITokenizer`→`TokenizerBase` (Base suffix replaces I prefix), BPE/SP derived + factory + Registrar synchronized; ③ #3 PipelineExecutor itself polymorphized — add abstract base class `PipelineExecutorBase` + `PipelineExecutorFactory` + `PipelineType` enum, current PipelineExecutor renamed `AutoregressivePipelineExecutor` (autoregressive, currently only derived), reserves extension point for non-autoregressive etc pipelines. Synchronized: §2 mermaid, §3 module list M-02, §7 D-10, §11.2 M-02 base class + factory + derived, §12.1 C-01 contract. Linked spec §3.3/§5 NFR/§6.1, 基础 v0.8. | constraint #1/#2/#3 + linked spec/基础 |
 | 0.5.0 | 2026-08-19 | ModelExecutor architecture refactor: M-04 upgraded to forward shell + control plane (Load/Unload/GetMeta directly exposed, calls link-time CreateModelManager() to self-hold owned IModelManager); M-05 ModelLoader responsibility merged into M-04 (decomposed); §11.4 rewritten, §11.5 marked [decomposed v0.5]. Linked model_executor DESIGN v0.5. | model_executor DESIGN + C3 |
-| 0.6.0 | 2026-08-19 | Hard cut v0.6: remove shared_ptr<IModelManager> runtime injection — PipelineExecutorFactory::create / AutoregressivePipelineExecutor ctor no longer accepts shared_ptr<IModelManager>; ModelExecutor::Load self-calls link-time CreateModelManager() to create owned MM (D-12). M-05 ModelLoader decomposition confirmed (D-11). §2/§11.2/§11.4/§11.5/§12.4 synchronized update. Linked 基础 v0.11. | D-11/D-12 + 基础 v0.11 |
+| 0.6.0 | 2026-08-19 | Hard cut v0.6: remove `shared_ptr<IModelManager>` runtime injection — PipelineExecutorFactory::create / AutoregressivePipelineExecutor ctor no longer accepts `shared_ptr<IModelManager>`; ModelExecutor::Load self-calls link-time CreateModelManager() to create owned MM (D-12). M-05 ModelLoader decomposition confirmed (D-11). §2/§11.2/§11.4/§11.5/§12.4 synchronized update. Linked 基础 v0.11. | D-11/D-12 + 基础 v0.11 |

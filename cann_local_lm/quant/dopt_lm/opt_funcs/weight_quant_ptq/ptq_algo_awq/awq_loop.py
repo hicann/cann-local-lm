@@ -351,7 +351,7 @@ def awq_sequential(model, dataloader, dev):
                 collector = AdjacencyCollector()
                 handles = []
                 for name, module in layer.named_modules():
-                    if name in subset:
+                    if name in full:
                         handles.append(
                             module.register_forward_pre_hook(
                                 collector.linear_hook(name)

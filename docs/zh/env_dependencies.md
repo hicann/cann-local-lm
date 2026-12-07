@@ -8,7 +8,7 @@
 > 仅"构建分发物"（`bash build.sh --pkg` / `scripts/build.sh wheel|package|cpp`）只装Part 1；要"导出epair / 编omc / 量化 / 出字"才需Part 2。
 > 学GE反复明示的「编译vs运行边界」——GE `quick_install.md` 明确「驱动固件是运行态依赖，若仅编译源码可不安」。
 >
-> 版本来自 `scripts/build.conf` + `build_guide.md` + 2026-10-21本机核验；torch_npu配套来自[官方COMPATIBILITY.md](https://gitcode.com/Ascend/pytorch/blob/master/COMPATIBILITY.md)。与 `scripts/build.sh check` 同源（§3.2）。
+> 版本来自 `scripts/cann_lm_compile/build.conf` + `build_guide.md` + 2026-10-21本机核验；torch_npu配套来自[官方COMPATIBILITY.md](https://gitcode.com/Ascend/pytorch/blob/master/COMPATIBILITY.md)。与 `scripts/build.sh check` 同源（§3.2）。
 
 ---
 

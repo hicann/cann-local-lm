@@ -380,8 +380,9 @@ atc --mode=6 --om=.../kirin_ops_kirinx90.omc
 ```bash
 # 1. Export epair (CPU venv + torchair stubs, SOC-agnostic)
 source scripts/set_env_export.sh
-python examples/test_converter/export_kirin_ops_net/kirin_ops_net.py export  --output .../kirin_ops.pt2
-python examples/test_converter/export_kirin_ops_net/kirin_ops_net.py compile --ep-path .../kirin_ops.pt2 --output-dir .../kirin_ops_epair
+python examples/test_converter/export_kirin_ops_net/add_to_add_net.py export --output .../add_to_add.pt2
+python examples/test_converter/export_kirin_ops_net/add_to_add_net.py compile --ep-path .../add_to_add.pt2 --output-dir .../add_to_add_epair
+# Note: add_to_add_net.py is the in-tree simplified sample and does not cover all workarounds of the original nine-op network
 # 2. Compile OM/OMC (kirinx90)
 source /mnt/workspace/cann-kirinx90/cann-9.2.0/set_env.sh
 export SOC_VERSION=KirinX90; unset GE_FUSION_SWITCH_FILE; export GE_EXTERNAL_WEIGHT=0
@@ -628,7 +629,7 @@ New GE headers mark `GetRegisteredIrDef` deprecated (suggest `GetRegisteredIrDef
 
 | Path | Description |
 |---|---|
-| `examples/test_converter/export_kirin_ops_net/kirin_ops_net.py` | Small network + export/compile/eager CLI; incl. B1/B2 workarounds |
+| `examples/test_converter/export_kirin_ops_net/add_to_add_net.py` | In-tree simplified network + export/compile/golden CLI; does not cover the original nine-op network |
 | `examples/test_converter/export_kirin_ops_net/aicore_only_net.py` | Pure aicore network (zero aicpu, avoids MatMul/BatchMatMul/SoftmaxV2/SplitV) + golden CLI |
 | `examples/test_converter/export_kirin_ops_net/check_op_coverage.py` | Static op coverage check (epair ascend_ir ∩ SOC ops-info json) |
 | `cann_local_lm/converter/export/csrc/tools/compile_main.cc` | mobile path wrap-up (T1: onlinec→.omc rename) + weight separation (T6: ge.externalWeightDir via init_options) |

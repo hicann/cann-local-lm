@@ -578,6 +578,11 @@ class Gemma4TextAttention(nn.Module):
             if self.use_alternative_attention
             else config.num_key_value_heads
         )
+        if num_kv_heads is None or num_kv_heads <= 0:
+            raise ValueError(
+                "num_kv_heads must be positive, got "
+                f"{config.num_global_key_value_heads if self.use_alternative_attention else config.num_key_value_heads}"
+            )
         self.num_key_value_groups = config.num_attention_heads // num_kv_heads
         self.scaling = 1.0
         self.attention_dropout = config.attention_dropout

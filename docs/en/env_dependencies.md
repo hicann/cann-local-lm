@@ -8,7 +8,7 @@ English | [简体中文](../zh/env_dependencies.md)
 > Building distributions only (`bash build.sh --pkg` / `scripts/build.sh wheel|package|cpp`) requires only Part 1; exporting epair / compiling omc / quantizing / generating text requires Part 2.
 > This follows the "compile vs runtime boundary" repeatedly emphasized by GE — GE's `quick_install.md` explicitly states "driver and firmware are runtime dependencies; if you only compile source code, they are not required".
 >
-> Versions come from `scripts/build.conf` + `build_guide.md` + 2026-10-21 local verification; torch_npu compatibility comes from the [official COMPATIBILITY.md](https://gitcode.com/Ascend/pytorch/blob/master/COMPATIBILITY.md). Same source as `scripts/build.sh check` (§3.2).
+> Versions come from `scripts/cann_lm_compile/build.conf` + `build_guide.md` + 2026-10-21 local verification; torch_npu compatibility comes from the [official COMPATIBILITY.md](https://gitcode.com/Ascend/pytorch/blob/master/COMPATIBILITY.md). Same source as `scripts/build.sh check` (§3.2).
 
 ---
 

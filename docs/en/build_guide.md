@@ -316,7 +316,7 @@ Expected output (all ✓):
 
 # Part 3: Quick Reference
 
-## Version Configuration (`scripts/build.conf`)
+## Version Configuration (`scripts/cann_lm_compile/build.conf`)
 
 | Variable | Default | Description |
 |----------|---------|-------------|
@@ -326,7 +326,7 @@ Expected output (all ✓):
 | `CONVERTER_PYTHON` | `${TORCH_DELEGATE_HOME}/.venv/bin/python` | P1 venv python |
 | `DOPT_PYTHON` | _(auto-detected)_ | P2 system python (used for NPU quantization) |
 
-> Any variable already set in the environment is not overridden. To switch versions/paths, edit `scripts/build.conf` or export overrides.
+> Any variable already set in the environment is not overridden. To switch versions/paths, edit `scripts/cann_lm_compile/build.conf` or export overrides.
 
 ## scripts/build.sh subcommand flags
 
@@ -415,7 +415,7 @@ Redundant flags passed by the OHOS toolchain cmake; **harmless** and does not af
 
 - `build.sh` — root build entry (`--pkg` full build + `-u` UT)
 - `scripts/build.sh` — daily development build entry (subcommand dispatch)
-- `scripts/build.conf` — version numbers + path defaults
+- `scripts/cann_lm_compile/build.conf` — version numbers + path defaults
 - `scripts/set_env.sh` — unified converter + compile env
 - `scripts/cann_lm_compile/build_cpp.sh` — C++ build
 - `scripts/cann_lm_compile/package_run.sh` — package the `.run`

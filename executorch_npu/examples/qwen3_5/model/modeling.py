@@ -604,7 +604,10 @@ def eager_attention_forward(
     return attn_output, attn_weights
 
 
-def fused_attention(module, query, key, value, attention_mask, kv_length):
+def fused_attention(
+    module, query, key, value, attention_mask, kv_length, *, dflash=False
+):
+    batch = query.shape[0] if dflash else 1
     mask = (
         None
         if attention_mask is None
@@ -614,11 +617,15 @@ def fused_attention(module, query, key, value, attention_mask, kv_length):
             else attention_mask.ne(0)
         )
     )
-    qlength = torch.ones((1,), dtype=torch.int64, device=query.device) * query.shape[2]
+    qlength = (
+        torch.ones((batch,), dtype=torch.int64, device=query.device) * query.shape[2]
+    )
     kwargs = dict(
         atten_mask=mask,
         num_query_heads=module.config.num_attention_heads,
-        num_key_value_heads=module.config.num_key_value_heads,
+        num_key_value_heads=key.shape[1]
+        if dflash
+        else module.config.num_key_value_heads,
         softmax_scale=module.scaling,
         input_layout="BNSD",
         sparse_mode=0,
@@ -630,7 +637,7 @@ def fused_attention(module, query, key, value, attention_mask, kv_length):
             key,
             value,
             actual_seq_qlen=qlength,
-            actual_seq_kvlen=kv_length.reshape(1),
+            actual_seq_kvlen=kv_length.reshape(batch),
             **kwargs,
         )
     else:
@@ -639,7 +646,7 @@ def fused_attention(module, query, key, value, attention_mask, kv_length):
             key,
             value,
             actual_seq_qlen=qlength.cpu().tolist(),
-            actual_seq_kvlen=kv_length.reshape(1).cpu().tolist(),
+            actual_seq_kvlen=kv_length.reshape(batch).cpu().tolist(),
             **kwargs,
         )
     return output.transpose(1, 2).contiguous(), None
@@ -746,9 +753,17 @@ class Qwen3_5Attention(nn.Module):
             else torch.ones((), dtype=torch.int64, device=key_states.device)
             * key_states.shape[2]
         )
-        attn_output, attn_weights = fused_attention(
-            self, query_states, key_states, value_states, attention_mask, kv_length
-        )
+        if hasattr(past_key_values, "verify_attention"):
+            attn_output, attn_weights = past_key_values.verify_attention(
+                self,
+                (query_states, key_states, value_states),
+                attention_mask,
+                fused_attention,
+            )
+        else:
+            attn_output, attn_weights = fused_attention(
+                self, query_states, key_states, value_states, attention_mask, kv_length
+            )
 
         attn_output = attn_output.reshape(*input_shape, -1).contiguous()
         attn_output = attn_output * torch.sigmoid(gate)
@@ -1335,7 +1350,8 @@ class Qwen3_5TextModel(Qwen3_5PreTrainedModel):
 
         hidden_states = inputs_embeds
         position_embeddings = self.rotary_emb(hidden_states, position_ids)
-
+        auxiliary_ids = kwargs.pop("auxiliary_layer_ids", ())
+        auxiliary = {}
         for i, decoder_layer in enumerate(self.layers[: self.config.num_hidden_layers]):
             hidden_states = decoder_layer(
                 hidden_states,
@@ -1346,12 +1362,17 @@ class Qwen3_5TextModel(Qwen3_5PreTrainedModel):
                 use_cache=use_cache,
                 **kwargs,
             )
+            if i in auxiliary_ids:
+                auxiliary[i] = hidden_states
 
         hidden_states = self.norm(hidden_states)
 
         return Qwen3_5ModelOutputWithPast(
             last_hidden_state=hidden_states,
             past_key_values=past_key_values,
+            hidden_states=tuple(auxiliary[i] for i in auxiliary_ids)
+            if auxiliary_ids
+            else None,
         )
 
 

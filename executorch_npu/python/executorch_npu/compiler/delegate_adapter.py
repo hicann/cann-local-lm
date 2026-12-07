@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 import os
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -21,7 +21,10 @@ from torch.utils._pytree import tree_unflatten
 
 from ..shared.compilation import compile_lock
 from ..shared.symbolic_shape import resolve_symbolic_dimension_range
-from .compatibility import load_torch_delegate as _load_torch_delegate
+from .compatibility import (
+    load_torch_delegate as _load_torch_delegate,
+    torchair_reshape_inference,
+)
 from .compile_spec import AscendCompileOptions
 from .offline import offline_compiler
 
@@ -227,7 +230,17 @@ def lower_to_ge_graph(
         reconstruct_example_inputs(exported_program)
         torch_delegate = _load_torch_delegate(specs.acl_soc_name)
         _initialize_ge(specs.acl_soc_name)
-        contents = torch_delegate.export_to_epair(exported_program)
+        # CANN 9.2 shape inference can lose static widths in mixed dynamic
+        # Reshape targets, including the ordinary prefill's SwiGlu input.
+        dynamic_host_export = bool(exported_program.range_constraints) and (
+            os.environ.get("EXECUTORCH_NPU_HOST_ONLY") == "1"
+        )
+        with (
+            torchair_reshape_inference()
+            if specs.decoding is not None or dynamic_host_export
+            else nullcontext()
+        ):
+            contents = torch_delegate.export_to_epair(exported_program)
         if contents.manifest.converted_nodes != contents.manifest.total_nodes:
             raise RuntimeError(
                 "torch-delegate did not fully convert the delegated graph: "

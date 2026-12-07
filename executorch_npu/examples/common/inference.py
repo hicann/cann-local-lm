@@ -15,6 +15,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from examples.common.dflash_cli import add_provider
+
 
 def run_session(
     *,
@@ -71,6 +73,10 @@ def run_session(
         elif causal_mask:
             command += ["--causal-mask"]
         result = subprocess.run(command, capture_output=True)
+    print_session_output(result, tokenizer)
+
+
+def print_session_output(result, tokenizer):
     stdout = result.stdout.decode("utf-8", errors="replace")
     stderr = result.stderr.decode("utf-8", errors="replace")
     print(stdout, end="")
@@ -93,7 +99,7 @@ def run_session(
 
 
 def main(
-    default_model: Path,
+    default_model: str | Path | None,
     default_pte_dir: Path,
     *,
     min_prefill_len: int,
@@ -102,26 +108,38 @@ def main(
     default_namespace: str,
 ) -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--model-path", type=Path, default=default_model)
-    parser.add_argument("--pte-dir", type=Path, default=default_pte_dir)
     parser.add_argument(
-        "--runner",
+        "--model-path",
         type=Path,
-        default=Path("build/release/executorch_npu_stateful_runner"),
+        default=default_model or None,
+        help="Local target checkpoint directory (defaults to MODEL_PATH).",
     )
+    parser.add_argument("--pte-dir", type=Path, default=default_pte_dir)
+    parser.add_argument("--runner", type=Path)
+    add_provider(parser)
+    parser.add_argument("--draft-tokens", type=int, help="DFlash proposals per round.")
     parser.add_argument("--prompt", default="Hello, how are you?")
     parser.add_argument("--max-new-tokens", type=int, default=32)
-    parser.add_argument("--max-seq-len", type=int, default=2048)
+    parser.add_argument("--max-seq-len", type=int)
     parser.add_argument("--device-id", type=int, default=0)
     parser.add_argument("--state-namespace", default=default_namespace)
     args = parser.parse_args()
+    if args.model_path is None:
+        parser.error("pass --model-path or set MODEL_PATH to the local checkpoint")
+    if args.provider == "dflash":
+        from examples.common.speculative.run import run_dflash_session
+
+        run_dflash_session(args)
+        return
+    if args.draft_tokens is not None:
+        parser.error("--draft-tokens requires --provider dflash")
     run_session(
         model_path=args.model_path,
         pte_dir=args.pte_dir,
         prompt=args.prompt,
-        runner=args.runner,
+        runner=args.runner or Path("build/release/executorch_npu_stateful_runner"),
         max_new_tokens=args.max_new_tokens,
-        max_seq_len=args.max_seq_len,
+        max_seq_len=2048 if args.max_seq_len is None else args.max_seq_len,
         device_id=args.device_id,
         state_namespace=args.state_namespace,
         min_prefill_len=min_prefill_len,

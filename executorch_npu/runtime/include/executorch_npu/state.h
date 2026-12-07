@@ -30,6 +30,34 @@ struct StateTensorData {
   size_t rank = 0;
 };
 
+struct StateTensorLayout {
+  const char *dtype = nullptr;
+  const int64_t *shape = nullptr;
+  size_t rank = 0;
+};
+
+// Device-to-device slice update. All ranges are validated before any write;
+// destinations are published together only after every staging copy succeeds.
+struct StateSliceCopy {
+  const char *source_state = nullptr;
+  const char *destination_state = nullptr;
+  size_t source_offset = 0;
+  size_t destination_offset = 0;
+  size_t nbytes = 0;
+};
+
+// Reserve a fresh request identity; duplicate live namespaces are rejected.
+StateStatus CreateStateNamespace(int device_id, const char *state_namespace);
+// Declare a zero-initialized device-only state before its first method call.
+// Existing states must match the supplied fixed shape and dtype exactly.
+StateStatus EnsureDeviceState(int device_id, const char *state_namespace, const char *state_id,
+                              const StateTensorLayout &layout);
+StateStatus GetStateEpoch(int device_id, const char *state_namespace, uint64_t *epoch);
+// A failed commit preserves the published banks and epoch. A successful commit
+// advances the epoch even if its inactive banks need to be rebuilt on the next commit.
+StateStatus CommitStateSlices(int device_id, const char *state_namespace, uint64_t expected_epoch,
+                              const StateSliceCopy *copies, size_t count);
+
 // Installs an initializer before a stateful method is first executed. The
 // bytes and metadata are copied; the caller retains ownership of the view.
 StateStatus SetStateInitializer(int device_id, const char *state_namespace, const char *state_id,

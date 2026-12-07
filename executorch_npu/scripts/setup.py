@@ -76,6 +76,8 @@ class BuildPyWithSdk(build_py):
             install_root / "lib" / "libexecutorch_npu_manifest.a",
             install_root / "lib" / "libexecutorch_npu_backend.a",
             install_root / "include" / "executorch_npu" / "state.h",
+            install_root / "include" / "executorch_npu" / "decoding.h",
+            install_root / "include" / "nlohmann" / "json.hpp",
         )
         missing = [str(path) for path in required if not path.is_file()]
         if missing:
@@ -89,17 +91,13 @@ class BuildPyWithSdk(build_py):
         sdk_root.mkdir(parents=True)
 
         (sdk_root / "cmake").mkdir()
-        (sdk_root / "include" / "executorch_npu").mkdir(parents=True)
+        shutil.copytree(install_root / "include", sdk_root / "include")
         (sdk_root / "lib").mkdir()
         for cmake_file in (
             "executorch_npu_backend.cmake",
             "executorch_npu_executorch.cmake",
         ):
             shutil.copy2(ROOT / "cmake" / cmake_file, sdk_root / "cmake")
-        shutil.copy2(
-            ROOT / "runtime" / "include" / "executorch_npu" / "state.h",
-            sdk_root / "include" / "executorch_npu",
-        )
         for library in required[:2]:
             shutil.copy2(library, sdk_root / "lib")
         executorch_version, executorch_commit = _executorch_identity()

@@ -4,6 +4,8 @@ English | [简体中文](README.md)
 
 Sliding/full attention; the exported prefill provides sliding_mask and full_mask.
 
+To enable speculative decoding, pass `--provider dflash`. See [Export and run with DFlash](../../docs/dflash_en.md).
+
 ## Directories
 
 - `model/`: model configuration and forward implementation; the Cache implementation for both models is in `examples/common/cache.py`.

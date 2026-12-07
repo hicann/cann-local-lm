@@ -17,6 +17,7 @@ import torch
 import torch_npu  # noqa: F401
 
 from examples.auto import AutoModelForCausalLM
+from examples.common.dflash_cli import add_capture_arguments, capture_dflash
 from examples.common.export import save_pt2
 
 from . import adapter
@@ -98,18 +99,21 @@ def main() -> None:
     parser.add_argument(
         "--max-seq-len", type=int, default=int(os.environ.get("MAX_SEQ_LEN", "2048"))
     )
-    parser.add_argument(
-        "--trace-seq-len", type=int, default=int(os.environ.get("PREFILL_SEQ_LEN", "8"))
-    )
+    parser.add_argument("--trace-seq-len", type=int, default=None)
     parser.add_argument("--device", default=os.environ.get("DEVICE", "cpu"))
     parser.add_argument(
         "--dynamic-prefill",
         action=argparse.BooleanOptionalAction,
         default=os.environ.get("DYNAMIC_PREFILL", "1") != "0",
     )
+    add_capture_arguments(parser)
     args = parser.parse_args()
     if args.model_path is None:
         raise ValueError("set MODEL_PATH or pass --model-path to the local checkpoint")
+    if capture_dflash(args):
+        return
+    if args.trace_seq_len is None:
+        args.trace_seq_len = int(os.environ.get("PREFILL_SEQ_LEN", "8"))
     if args.max_seq_len < 5 or not 4 <= args.trace_seq_len < args.max_seq_len:
         raise ValueError("trace sequence length must be within [4, MAX_SEQ_LEN - 1]")
     device = torch.device(args.device)

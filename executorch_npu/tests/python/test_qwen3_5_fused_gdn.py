@@ -152,7 +152,8 @@ def test_gdn_passes_native_state_layout_through(
     assert torch.equal(result, native_state)
 
 
-def test_converter_survives_builtin_custom_loading(tmp_path):
+@pytest.mark.parametrize("host_only", [True, False])
+def test_converter_survives_builtin_custom_loading(tmp_path, monkeypatch, host_only):
     from unittest.mock import patch
 
     from torchair._ge_concrete_graph.fx2ge_converter import _get_converter
@@ -166,6 +167,28 @@ def test_converter_survives_builtin_custom_loading(tmp_path):
     _get_converter(torch.ops.npu.scatter_update_.default)
     converter = _get_converter(torch.ops.npu.npu_chunk_gated_delta_rule.default)
     assert converter.__module__ == "examples.qwen3_5.export.pte"
+
+    monkeypatch.setenv("EXECUTORCH_NPU_HOST_ONLY", str(int(host_only)))
+    with (
+        patch("torchair.ge.custom_op") as device_op,
+        patch("torchair._ge_concrete_graph.compat_ir.ge_op") as offline_op,
+    ):
+        value = object()
+        emitted = converter(
+            value,
+            value,
+            value,
+            beta=value,
+            initial_state=value,
+            actual_seq_lengths=value,
+            scale=0.125,
+        )
+    expected, unused = (offline_op, device_op) if host_only else (device_op, offline_op)
+    expected.assert_called_once()
+    unused.assert_not_called()
+    assert emitted is expected.return_value
+    assert expected.call_args.args == ("ChunkGatedDeltaRule",)
+    assert expected.call_args.kwargs["outputs"] == ["out", "final_state"]
 
 
 def test_exported_state_io_keeps_bf16_when_compute_is_float32():

@@ -7,6 +7,8 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from executorch.exir._serialize._named_data_store import NamedDataStore
@@ -21,6 +23,45 @@ from .artifacts.builder import check_manifest_set
 from .artifacts.manifest import Manifest
 from .compiler import compile_partition, new_staging_root
 from .compiler.compile_spec import AscendCompileOptions
+from .shared.constants import DISCOVERY_MANIFEST_KEY
+
+
+_compilation_manifests: ContextVar[list[Manifest] | None] = ContextVar(
+    "ascend_compilation_manifests", default=None
+)
+_compilation_store: ContextVar[NamedDataStore | None] = ContextVar(
+    "ascend_compilation_store", default=None
+)
+
+
+@contextmanager
+def compilation_session():
+    """Share compiled weights and validate contracts across sequential methods."""
+    if _compilation_manifests.get() is not None:
+        raise RuntimeError("nested Ascend compilation sessions are unsupported")
+    manifests = []
+    token = _compilation_manifests.set(manifests)
+    store_token = _compilation_store.set(NamedDataStore())
+    try:
+        yield
+        check_manifest_set(manifests)
+    finally:
+        _compilation_store.reset(store_token)
+        _compilation_manifests.reset(token)
+
+
+def _encode_manifest(manifest: Manifest, store: NamedDataStore) -> bytes:
+    payload = manifest.to_bytes()
+    config = manifest.decoding
+    if (
+        config is not None
+        and config.package is not None
+        and manifest.delegate_index == 0
+        and manifest.method == config.methods["prefill"]
+    ):
+        # Make the actual delegate manifest discoverable before loading any NPU methods.
+        store.add_named_data(DISCOVERY_MANIFEST_KEY, payload)
+    return payload
 
 
 class AscendBackend(BackendDetails):
@@ -33,11 +74,15 @@ class AscendBackend(BackendDetails):
     ) -> PreprocessResult:
         """Compile one delegated partition and return its referenced named data."""
         specs = AscendCompileOptions.model_validate_json(bytes(compile_specs[0].value))
-        store = NamedDataStore()
+        store = _compilation_store.get() or NamedDataStore()
         with new_staging_root() as staging:
             manifest = compile_partition(edge_program, specs, store, Path(staging))
+        collection = _compilation_manifests.get()
+        if collection is not None:
+            collection.append(manifest)
+        payload = _encode_manifest(manifest, store)
         return PreprocessResult(
-            processed_bytes=manifest.to_bytes(),
+            processed_bytes=payload,
             data_store_output=store.get_named_data_store_output(),
         )
 
@@ -54,7 +99,7 @@ class AscendBackend(BackendDetails):
         payload. Keep typed manifests until their shared-state metadata and reset
         ownership agree, then serialize each delegate exactly once.
         """
-        store = NamedDataStore()
+        store = _compilation_store.get() or NamedDataStore()
         manifests_by_method: dict[str, list[Manifest]] = {}
         with new_staging_root() as staging:
             staging_root = Path(staging)
@@ -69,17 +114,23 @@ class AscendBackend(BackendDetails):
                     manifest = compile_partition(program, specs, store, staging_root)
                     manifests_by_method[method_name].append(manifest)
 
-        check_manifest_set(
+        manifests = [
             manifest for values in manifests_by_method.values() for manifest in values
-        )
+        ]
+        collection = _compilation_manifests.get()
+        if collection is None:
+            check_manifest_set(manifests)
+        else:
+            collection.extend(manifests)
+        encoded = {
+            name: [_encode_manifest(manifest, store) for manifest in group]
+            for name, group in manifests_by_method.items()
+        }
         output = store.get_named_data_store_output()
         return {
-            method_name: [
-                PreprocessResult(
-                    processed_bytes=manifest.to_bytes(),
-                    data_store_output=output,
-                )
-                for manifest in manifests
+            name: [
+                PreprocessResult(processed_bytes=data, data_store_output=output)
+                for data in group
             ]
-            for method_name, manifests in manifests_by_method.items()
+            for name, group in encoded.items()
         }

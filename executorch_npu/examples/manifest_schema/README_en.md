@@ -10,7 +10,9 @@ named data, and the external weights reside in the PTD named data.
 |---|---|
 | `runtime_protocol.name` | Fixed to `AscendBackend`, identifying the current backend protocol |
 | `runtime_protocol.version` | runtime protocol version, currently `1` |
-| `runtime_protocol.artifact_abi` | artifact ABI version, currently `1` |
+| `runtime_protocol.artifact_abi` | Artifact ABI written by the exporter. Ordinary delegates use `1` and DFlash delegates use `2`. |
+| `decoding` | Optional DFlash contract shared by the four delegates, including the block and verification widths, method names and state commit rules |
+| `decoding.package` | Target and checkpoint identities, context capacity, vocabulary, windows and method signatures. The PTE named data entry `ascend.speculative.manifest` holds the framed prefill delegate manifest for package discovery |
 | `method` | ExecuTorch method name |
 | `delegate_index` | delegate index within the method |
 | `role` | `inference`, `prefill`, or `decode` |

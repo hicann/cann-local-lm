@@ -10,6 +10,8 @@ from typing import Annotated, Any, Final, Literal
 from executorch.exir.backend.compile_spec_schema import CompileSpec
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from ..speculative.config import DecodingConfig
+
 
 NonemptyString = Annotated[str, Field(min_length=1)]
 NonnegativeInt = Annotated[int, Field(ge=0)]
@@ -51,6 +53,8 @@ class AscendCompileOptions(BaseModel):
     """Additional string options forwarded to GE offline compilation."""
     state_io_contract: dict[str, Any] = Field(default_factory=dict)
     """Optional state-binding metadata used to construct the runtime contract."""
+    decoding: DecodingConfig | None = None
+    """Decoding contract shared by all methods in the package."""
 
     @field_validator("acl_soc_name")
     @classmethod
@@ -70,6 +74,6 @@ class AscendCompileOptions(BaseModel):
         return [
             CompileSpec(
                 key="ascend_compile_options",
-                value=self.model_dump_json().encode("utf-8"),
+                value=self.model_dump_json(exclude_none=True).encode("utf-8"),
             )
         ]

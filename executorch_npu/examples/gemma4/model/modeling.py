@@ -1392,8 +1392,11 @@ def fused_rope(x, cos, sin, rotary_dim):
     )
 
 
-def fused_attention(module, query, key, value, attention_mask, kv_length):
+def fused_attention(
+    module, query, key, value, attention_mask, kv_length, *, dflash=False
+):
     # Transformers boolean masks mark allowed positions; CANN marks blocked ones.
+    batch = query.shape[0] if dflash else 1
     mask = (
         None
         if attention_mask is None
@@ -1406,19 +1409,23 @@ def fused_attention(module, query, key, value, attention_mask, kv_length):
     kwargs = dict(
         atten_mask=mask,
         num_query_heads=module.config.num_attention_heads,
-        num_key_value_heads=module.config.num_key_value_heads,
+        num_key_value_heads=key.shape[1]
+        if dflash
+        else module.config.num_key_value_heads,
         softmax_scale=module.scaling,
         input_layout="BNSD",
         sparse_mode=0,
     )
-    qlength = torch.ones((1,), device=query.device, dtype=torch.int64) * query.shape[2]
+    qlength = (
+        torch.ones((batch,), device=query.device, dtype=torch.int64) * query.shape[2]
+    )
     if torch.compiler.is_compiling():
         output, _ = torchair.ops.npu_fused_infer_attention_score_v2(
             query,
             key,
             value,
             actual_seq_qlen=qlength,
-            actual_seq_kvlen=kv_length.reshape(1),
+            actual_seq_kvlen=kv_length.reshape(batch),
             **kwargs,
         )
     else:
@@ -1427,7 +1434,7 @@ def fused_attention(module, query, key, value, attention_mask, kv_length):
             key,
             value,
             actual_seq_qlen=qlength.cpu().tolist(),
-            actual_seq_kvlen=kv_length.reshape(1).cpu().tolist(),
+            actual_seq_kvlen=kv_length.reshape(batch).cpu().tolist(),
             **kwargs,
         )
     return output.transpose(1, 2).contiguous(), None
@@ -1560,9 +1567,23 @@ class Gemma4TextAttention(nn.Module):
             else torch.ones((1,), device=key_states.device, dtype=torch.int64)
             * key_states.shape[2]
         )
-        attn_output, attn_weights = fused_attention(
-            self, query_states, key_states, value_states, attention_mask, kv_length
-        )
+        if hasattr(past_key_values, "verify_attention"):
+            attn_output, attn_weights = past_key_values.verify_attention(
+                self,
+                (query_states, key_states, value_states),
+                attention_mask,
+                fused_attention,
+            )
+        else:
+            attn_output, attn_weights = fused_attention(
+                self,
+                query_states,
+                key_states,
+                value_states,
+                attention_mask,
+                kv_length,
+                dflash=kwargs.get("dflash_attention", False),
+            )
 
         attn_output = attn_output.reshape(*input_shape, -1).contiguous()
         attn_output = self.o_proj(attn_output)
@@ -2072,6 +2093,10 @@ class Gemma4TextModel(Gemma4PreTrainedModel):
         # the same) for fsdp2 support (otherwise, `_apply_to_tensors` rebuilds every dict it recurses into, and `shared_kv_states`
         # is not correctly shared, see https://github.com/pytorch/pytorch/blob/v2.10.0/torch/distributed/utils.py#L223-L255)
         shared_kv_states = kwargs.pop("shared_kv_states", UserDict())
+        auxiliary_ids = kwargs.pop("auxiliary_layer_ids", ())
+        if auxiliary_ids:
+            kwargs["dflash_attention"] = True
+        auxiliary = {}
 
         # decoder layers
         for i, decoder_layer in enumerate(self.layers[: self.config.num_hidden_layers]):
@@ -2090,11 +2115,17 @@ class Gemma4TextModel(Gemma4PreTrainedModel):
                 **kwargs,
             )
 
+            if i in auxiliary_ids:
+                auxiliary[i] = hidden_states
+
         hidden_states = self.norm(hidden_states)
 
         return Gemma4TextModelOutputWithPast(
             last_hidden_state=hidden_states,
             past_key_values=past_key_values,
+            hidden_states=tuple(auxiliary[i] for i in auxiliary_ids)
+            if auxiliary_ids
+            else None,
             shared_kv_states=shared_kv_states
             if kwargs.get("return_shared_kv_states", False)
             else None,

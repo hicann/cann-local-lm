@@ -9,7 +9,9 @@
 |---|---|
 | `runtime_protocol.name` | 固定为 `AscendBackend`，标识当前backend协议 |
 | `runtime_protocol.version` | runtime协议版本，当前为 `1` |
-| `runtime_protocol.artifact_abi` | artifact ABI版本，当前为 `1` |
+| `runtime_protocol.artifact_abi` | 导出器写入的 artifact ABI 版本。普通委托使用 `1`，DFlash 委托使用 `2`。 |
+| `decoding` | 包内各委托共享的可选 DFlash 解码配置，包含草稿块宽度、验证宽度、候选数量上限、方法映射及状态提交规则 |
+| `decoding.package` | 目标模型与权重标识、上下文容量、词表、窗口及方法签名。PTE 的命名数据 `ascend.speculative.manifest` 保存带 ASCD 帧头的 prefill 委托 manifest，供运行时读取模型包配置 |
 | `method` | ExecuTorch method名 |
 | `delegate_index` | method内的delegate序号 |
 | `role` | `inference`、`prefill` 或 `decode` |

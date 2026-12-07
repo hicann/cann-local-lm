@@ -288,9 +288,9 @@ Manifest是编译端和运行端之间的唯一artifact合约。每个delegate�
 
 2. 处理
 
-- 校验EValue数量、顺序、dtype和shape。参数个数等于manifest的binding总数（显式state契约，state槽位在方法签名内），或等于需要主机可见EValue的binding数（module buffer形式的state，device_only槽位由delegate自行持有）。
+- 按 manifest 声明的槽位校验 EValue 的数量、顺序、dtype 和 shape。普通数据和 `synchronized` 状态必须保留原索引。方法可以传入所有槽位，也可以省略末尾连续的部分或全部 `device_only` 状态槽位。
 - 首次调用为普通输入输出创建ACL buffer和dataset并挂在delegate上，后续调用原地更新绑定地址；未取得delegate级invocation互斥锁（并发执行）或模型含系统分配的动态输出时退回调用级创建；复用的容器在执行失败时丢弃，下次重建。
-- 首次使用state时按host visibility和initializer建立current/next；隐式零初始化的state从进程级pinned零缓冲上传。
+- 首次使用状态时，按 host visibility 和 initializer 建立 current/next 双缓冲。隐式零初始化优先从进程共享的锁页主机内存上传，分配失败时回退到普通主机内存。DFlash 通过 `EnsureDeviceState` 预建状态时直接在设备上将两个缓冲区清零。
 - 对 `on_prefill` state仅由显式reset owner执行一次重置。
 - 将状态current/next绑定到设备状态缓存。
 - 调用同步ACL model execute。

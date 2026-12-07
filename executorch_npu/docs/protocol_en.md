@@ -26,7 +26,7 @@ ASCD | uint16_le framing_version=1 | uint32_le json_length | UTF-8 JSON
 
 v1 protocol constraints:
 
-- `runtime_protocol.version=1`, `artifact_abi=1`.
+- `runtime_protocol.version=1`. Ordinary exports use `artifact_abi=1`. Each delegate in a new DFlash export uses `artifact_abi=2`, including the prefill manifest used for discovery. ABI 1 runtimes reject ABI 2 when loading the delegate. The current runtime also reads earlier DFlash manifests written with ABI 1 and applies their decoding contract.
 - `runtime_protocol.name=AscendBackend`.
 - The OM is stored as named data inside the PTE; external weights are stored as PTD named data.
 - Both the OM and weight groups record the full SHA-256 digest and logical byte length.
@@ -47,3 +47,8 @@ For stateful delegate backends, each `state.bindings` entry maps one `state_curr
 `state_next` output; if the delegate backend does not update the state, `next_output_arg=-1` is used. At runtime,
 `(device_id, state_namespace, state_id)` serves as the state key. `on_prefill` allows only one reset
 owner; `explicit` can only be reset through the public state API; `device_only` state is never copied back to the host.
+
+The manifest assigns an `et_arg_index` to every binding. A PTE `DelegateCall` can omit trailing
+`device_only` state slots. Data tensors and `synchronized` states must occupy their declared slots.
+
+Each DFlash delegate manifest carries an optional `decoding` field with `provider=dflash`, the draft block size, verifier width, method names and state slice commit rules. The PTE named data key `ascend.speculative.manifest` contains the framed prefill manifest so the runner can read the contract before loading the graphs. Ordinary packages retain their existing methods and artifact layout and omit this field. See [DFlash speculative decoding](dflash_en.md).

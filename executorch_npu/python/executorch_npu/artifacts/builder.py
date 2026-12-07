@@ -15,12 +15,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, TYPE_CHECKING
 
-from ..shared.constants import PTD_FILE_TAG, WEIGHT_ALIGNMENT
+from ..shared.constants import DFLASH_ARTIFACT_ABI, PTD_FILE_TAG, WEIGHT_ALIGNMENT
 from .io_contract import build_io_contract
 from .manifest import (
     FileConstantBinding,
     Manifest,
     ModelArtifact,
+    RuntimeProtocol,
     WeightGroup,
 )
 from .state import check_shared_states, check_state_role
@@ -58,7 +59,7 @@ _SPILL_ATEXIT_REGISTERED = False
 
 
 def _spill_dir() -> Path:
-    """Process-specific spill dir for file-backed weight blobs.
+    """Process-specific spill dir for file-backed OMs and weights.
 
     Based on EXECUTORCH_NPU_STAGING (same base as the compilation staging
     tree) so the ownership move stays a cheap same-filesystem rename, and a
@@ -83,19 +84,8 @@ def cleanup_spill_dir() -> None:
         pass
 
 
-def _file_backed_weight(path: Path, digest: str):
-    """Move a weight file to the spill dir and hand ownership to the store.
-
-    FileBackedData.move_from renames within the file's own directory, but the
-    staging tree is removed right after the manifest is built, so the file is
-    first moved into the process-specific spill dir (same filesystem base as
-    staging, so a cheap rename). The store's finalizer removes the spilled
-    file once the blob is released, and the PTD writer streams file-backed
-    blobs in chunks (Cord.write_to_file), so external-weight bytes never
-    reside in RAM. Duplicate blobs (identical digest across methods) are
-    rejected by the store's dedup and their spill files are reclaimed by the
-    finalizer.
-    """
+def _file_backed_artifact(path: Path, digest: str):
+    """Move an OM or weight out of staging until its PTE/PTD segment is written."""
     global _SPILL_ATEXIT_REGISTERED
     from executorch.exir._serialize._cord import FileBackedData
 
@@ -108,24 +98,34 @@ def _file_backed_weight(path: Path, digest: str):
 
         atexit.register(cleanup_spill_dir)
         _SPILL_ATEXIT_REGISTERED = True
-    moved = spill / f"{digest[:16]}_{path.name}"
-    shutil.move(str(path), str(moved))
-    return FileBackedData.move_from(str(moved), sha256=bytes.fromhex(digest))
+    fd, owned_path = tempfile.mkstemp(dir=spill)
+    os.close(fd)
+    try:
+        shutil.move(str(path), owned_path)
+        return FileBackedData(owned_path, cleanup=True, sha256=bytes.fromhex(digest))
+    except BaseException:
+        Path(owned_path).unlink(missing_ok=True)
+        raise
 
 
 def register_model(
     store: NamedDataStore,
-    om_bytes: bytes,
+    om_bytes: bytes | Path,
     method_name: str,
     delegate_index: int,
 ) -> ModelArtifact:
-    """Store an OM in PTE named data under a content-addressed model key."""
-    if not om_bytes:
+    """Register OM bytes or take ownership of a compiled OM file in staging."""
+    if isinstance(om_bytes, Path):
+        digest = _stream_sha256(om_bytes)
+        payload = _file_backed_artifact(om_bytes, digest)
+    else:
+        digest = hashlib.sha256(om_bytes).hexdigest()
+        payload = om_bytes
+    if not payload:
         raise ValueError("CANN produced an empty OM")
-    digest = hashlib.sha256(om_bytes).hexdigest()
     key = f"ascend.model.{_key_part(method_name)}.d{delegate_index}.{digest}"
-    store.add_named_data(key, om_bytes, alignment=1, external_tag=None)
-    return ModelArtifact(named_data_key=key, sha256=digest, nbytes=len(om_bytes))
+    store.add_named_data(key, payload, alignment=1, external_tag=None)
+    return ModelArtifact(named_data_key=key, sha256=digest, nbytes=len(payload))
 
 
 def collect_and_register_weights(
@@ -172,7 +172,7 @@ def collect_and_register_weights(
         key = f"ascend.weights.{digest}"
         store.add_named_data(
             key,
-            _file_backed_weight(path, digest),
+            _file_backed_artifact(path, digest),
             alignment=WEIGHT_ALIGNMENT,
             external_tag=ptd_file_tag,
         )
@@ -229,12 +229,15 @@ def build_manifest(
     """Register compiled artifacts and return their typed runtime contract."""
     io_contract, state = build_io_contract(edge_program, specs.state_io_contract)
     check_state_role(state, specs.role)
-    model = register_model(
-        store, om_path.read_bytes(), specs.method_name, specs.delegate_index
-    )
+    # Keep the four compiled DFlash methods on disk until PTE serialization.
+    payload = om_path if specs.decoding is not None else om_path.read_bytes()
+    model = register_model(store, payload, specs.method_name, specs.delegate_index)
     weights = collect_and_register_weights(store, weight_dir, PTD_FILE_TAG)
     weight_groups, bindings = weight_manifest_entries(weights)
     return Manifest(
+        runtime_protocol=RuntimeProtocol(
+            artifact_abi=DFLASH_ARTIFACT_ABI if specs.decoding is not None else 1
+        ),
         method=specs.method_name,
         delegate_index=specs.delegate_index,
         role=specs.role,
@@ -244,6 +247,7 @@ def build_manifest(
         file_constant_bindings=bindings,
         io_contract=io_contract,
         state=state,
+        decoding=specs.decoding,
     )
 
 
@@ -261,6 +265,15 @@ def check_manifest_set(manifests: Iterable[Manifest]) -> None:
             )
         identities.add(identity)
     check_shared_states(manifests)
+    config = manifests[0].decoding
+    if any(manifest.decoding != config for manifest in manifests):
+        raise ValueError("decoding configuration differs across delegates")
+    if config and config.package:
+        if any(manifest.acl_soc_name != config.package.soc for manifest in manifests):
+            raise ValueError("decoding package SoC differs from compiled target")
+        required = {(name, 0) for name in config.methods.values()}
+        if not required <= identities:
+            raise ValueError("decoding package references missing compiled methods")
 
 
 def _key_part(value: str) -> str:

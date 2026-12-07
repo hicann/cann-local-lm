@@ -15,7 +15,7 @@ from examples.common.inference import main as session_main
 
 def main() -> None:
     session_main(
-        Path(os.environ["MODEL_PATH"]),
+        os.environ.get("MODEL_PATH"),
         Path(os.environ.get("PTE_DIR", "/tmp/qwen3_5_executorch_npu")),
         min_prefill_len=4,
         mask_window=None,

@@ -12,9 +12,65 @@ from __future__ import annotations
 import os
 import sys
 from collections import defaultdict
+from contextlib import contextmanager
+from functools import wraps
+from importlib import import_module
 from typing import Any
 
+import torch
+
 from ..shared.compilation import compile_lock
+
+
+def _inferred_reshape_shape(shape):
+    """Use inference only for one symbolic extent with positive static extents."""
+    if not isinstance(shape, (list, tuple)):
+        return shape
+    if sum(not isinstance(dim, int) for dim in shape) != 1:
+        return shape
+    if any(isinstance(dim, int) and dim <= 0 for dim in shape):
+        return shape
+    return [dim if isinstance(dim, int) else -1 for dim in shape]
+
+
+def _reshape_converter(original):
+    @wraps(original)
+    def convert(*args, **kwargs):
+        from torchair import ge
+
+        meta = kwargs.get("meta_outputs")
+        dimensions = tuple(meta.shape) if isinstance(meta, torch.Tensor) else None
+        shape = _inferred_reshape_shape(dimensions)
+        if shape is not dimensions:
+            constant = ge.Const(shape, dtype=ge.DataType.DT_INT64)
+            if len(args) > 1:
+                args = (args[0], constant, *args[2:])
+            else:
+                key = "size" if "size" in kwargs else "shape"
+                kwargs[key] = constant
+        return original(*args, **kwargs)
+
+    return convert
+
+
+@contextmanager
+def torchair_reshape_inference():
+    """Preserve known widths in CANN 9.2 mixed symbolic/constant reshapes."""
+    with compile_lock:
+        for name in ("view", "_unsafe_view"):
+            import_module(f"torchair._ge_concrete_graph.ge_converter.aten.{name}")
+        operations = [
+            getattr(torch.ops.aten, name).default
+            for name in ("view", "reshape", "_unsafe_view")
+        ]
+        originals = [(op, op._ge_converter) for op in operations]
+        try:
+            for op, original in originals:
+                op._ge_converter = _reshape_converter(original)
+            yield
+        finally:
+            for op, original in originals:
+                op._ge_converter = original
 
 
 def _patch_torchair_deterministic_options() -> None:

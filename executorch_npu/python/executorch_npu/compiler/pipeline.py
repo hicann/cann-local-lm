@@ -118,7 +118,8 @@ def compile_partition(
         # NamedDataStore owns the OM/weight bytes now. Do not retain a second
         # disk copy throughout compilation of the remaining model methods.
         shutil.rmtree(weight_dir)
-        om_path.unlink()
+        if specs.decoding is None:
+            om_path.unlink()
         return manifest
 
 

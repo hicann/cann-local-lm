@@ -31,6 +31,7 @@ constexpr char kMagic[] = "ASCD";
 constexpr uint16_t kFramingVersion = 1;
 constexpr uint32_t kRuntimeProtocolVersion = 1;
 constexpr uint32_t kArtifactAbi = 1;
+constexpr uint32_t kDFlashArtifactAbi = 2;
 constexpr size_t kWeightAlignment = 32;
 
 class ManifestParseError : public std::runtime_error {
@@ -236,12 +237,14 @@ std::vector<int64_t> ParseShape(const Json &json, const std::string &path, int64
   return shape;
 }
 
-void ParseRuntimeProtocol(const Json &json) {
+void ParseRuntimeProtocol(const Json &json, bool has_decoding) {
   ObjectReader fields(json, "manifest.runtime_protocol");
   const std::string name = fields.String("name");
   const size_t version = fields.Size("version");
   const size_t artifact_abi = fields.Size("artifact_abi");
-  if (name != "AscendBackend" || version != kRuntimeProtocolVersion || artifact_abi != kArtifactAbi) {
+  // Early DFlash exports used ABI 1. They still require full decoding validation.
+  const bool supported_abi = artifact_abi == kArtifactAbi || (artifact_abi == kDFlashArtifactAbi && has_decoding);
+  if (name != "AscendBackend" || version != kRuntimeProtocolVersion || !supported_abi) {
     Fail("manifest.runtime_protocol: incompatible protocol or artifact ABI");
   }
 }
@@ -480,7 +483,15 @@ Json ParseEnvelope(const void *data, size_t size) {
 Manifest ParseManifestObject(const Json &root) {
   ObjectReader fields(root, "manifest");
   Manifest manifest;
-  ParseRuntimeProtocol(fields.Object("runtime_protocol"));
+  const bool has_decoding = root.contains("decoding");
+  ParseRuntimeProtocol(fields.Object("runtime_protocol"), has_decoding);
+  if (has_decoding) {
+    try {
+      manifest.decoding = speculative::ParseDecoding(root.at("decoding"));
+    } catch (const std::invalid_argument &exception) {
+      Fail(exception.what());
+    }
+  }
   manifest.method = fields.NonEmptyString("method");
   manifest.delegate_index = fields.Size("delegate_index");
   manifest.role = fields.Enum("role", {"inference", "prefill", "decode"});
@@ -528,38 +539,29 @@ size_t ExpectedArgumentCount(const Manifest &manifest) {
   return expected;
 }
 
-namespace {
-
-bool RequiresHostSlot(const IoBinding &binding, const Manifest &manifest) {
-  if (binding.semantic_role == "data") {
-    return true;
-  }
-  for (const StateBinding &state : manifest.state_bindings) {
-    const bool matches =
-        (binding.semantic_role == "state_current" && state.current_input_arg == binding.et_arg_index) ||
-        (binding.semantic_role == "state_next" && state.next_output_arg == binding.et_arg_index);
-    if (matches) {
-      return state.host_visibility == "synchronized";
-    }
-  }
-  return false;
-}
-
-}  // namespace
-
 size_t HostArgumentCount(const Manifest &manifest) {
   size_t count = 0;
-  for (const IoBinding &binding : manifest.inputs) {
-    if (RequiresHostSlot(binding, manifest)) {
+  const auto include_data = [&count](const IoBinding &binding) {
+    if (binding.semantic_role == "data") {
       count = std::max(count, binding.et_arg_index + 1);
     }
-  }
-  for (const IoBinding &binding : manifest.outputs) {
-    if (RequiresHostSlot(binding, manifest)) {
-      count = std::max(count, binding.et_arg_index + 1);
+  };
+  std::for_each(manifest.inputs.begin(), manifest.inputs.end(), include_data);
+  std::for_each(manifest.outputs.begin(), manifest.outputs.end(), include_data);
+  for (const StateBinding &state : manifest.state_bindings) {
+    if (state.host_visibility == "synchronized") {
+      count = std::max(count, state.current_input_arg + 1);
+      if (state.next_output_arg != std::numeric_limits<size_t>::max()) {
+        count = std::max(count, state.next_output_arg + 1);
+      }
     }
   }
   return count;
+}
+
+bool IsValidArgumentCount(const Manifest &manifest, size_t count) {
+  const size_t declared = ExpectedArgumentCount(manifest);
+  return count == declared || (count < declared && count >= HostArgumentCount(manifest));
 }
 
 size_t DtypeElementSize(const std::string &dtype) {

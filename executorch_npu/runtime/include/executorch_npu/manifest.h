@@ -11,8 +11,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
+#include "executorch_npu/decoding.h"
 
 namespace executorch_npu {
 
@@ -81,20 +83,19 @@ struct Manifest {
   std::vector<IoBinding> inputs;
   std::vector<IoBinding> outputs;
   std::vector<StateBinding> state_bindings;
+  std::optional<speculative::DecodingConfig> decoding{};
 };
 
 bool ParseManifest(const void *data, size_t size, Manifest *manifest, std::string *error);
 
-// Number of ExecuTorch argument slots when the method signature carries every
-// binding, as with explicit state contracts: one slot per binding regardless of
-// state host visibility, so a device_only state occupying the trailing slots is
-// counted as well.
+// Number of argument slots declared by all manifest bindings, including device_only states.
 size_t ExpectedArgumentCount(const Manifest &manifest);
 
-// Number of argument slots when ExecuTorch keeps device_only state inside the
-// delegate, as with mutated module buffers: only data bindings and synchronized
-// state occupy slots. An invocation may use either layout.
+// Minimum argument count that preserves the declared indices of all data and synchronized state bindings.
 size_t HostArgumentCount(const Manifest &manifest);
+
+// A DelegateCall may omit a suffix of device_only state slots. All other slots keep their declared indices.
+bool IsValidArgumentCount(const Manifest &manifest, size_t count);
 
 // Byte width of one element of a manifest dtype, or 0 when the name is not one of
 // the supported dtypes. This is the single definition of the supported dtype set.

@@ -15,6 +15,7 @@ import torch
 import torch_npu  # noqa: F401
 
 from examples.auto import AutoModelForCausalLM
+from examples.common.dflash_cli import add_capture_arguments, capture_dflash
 from examples.common.export import save_pt2
 
 from . import adapter
@@ -132,9 +133,12 @@ def main() -> None:
     parser.add_argument(
         "--dynamic-prefill", action=argparse.BooleanOptionalAction, default=None
     )
+    add_capture_arguments(parser)
     args = parser.parse_args()
     if args.model_path is None:
         raise ValueError("set MODEL_PATH or pass --model-path to the local checkpoint")
+    if capture_dflash(args):
+        return
     max_seq_len = args.max_seq_len
     if max_seq_len is None:
         legacy_default = "2048" if args.mode == "unified" else "8"

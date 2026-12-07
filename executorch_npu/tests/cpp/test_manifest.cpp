@@ -91,6 +91,14 @@ int main(int argc, char **argv) {
   assert(manifest.outputs.size() == 1);
   assert(manifest.state_bindings.empty());
 
+  for (const int abi : {2, 3}) {
+    Json ordinary = Json::parse(ManifestJson());
+    ordinary["runtime_protocol"]["artifact_abi"] = abi;
+    const auto bytes = Frame(ordinary.dump());
+    assert(!executorch_npu::ParseManifest(bytes.data(), bytes.size(), &manifest, &error));
+    assert(error.find("artifact ABI") != std::string::npos);
+  }
+
   Json missing_method_json = Json::parse(ManifestJson());
   missing_method_json.erase("method");
   std::vector<uint8_t> missing_method = Frame(missing_method_json.dump());
@@ -198,10 +206,7 @@ int main(int argc, char **argv) {
   assert(!executorch_npu::ParseManifest(misaligned.data(), misaligned.size(), &manifest, &error));
   assert(error.find("range is invalid") != std::string::npos);
 
-  // ExecuTorch allocates one argument slot per binding regardless of state host
-  // visibility, so the count must cover device_only states in trailing slots.
-  // Under-counting them made the backend reject a valid invocation with
-  // Error::InvalidArgument before it ever reached the device.
+  // DelegateCall may carry the full layout or omit trailing device_only slots.
   {
     const auto io = [](size_t index, const char *role) {
       executorch_npu::IoBinding binding;
@@ -211,39 +216,51 @@ int main(int argc, char **argv) {
     };
     const auto state = [](size_t current, size_t next, const char *visibility) {
       executorch_npu::StateBinding binding;
-      binding.state_id = "s";
+      binding.state_id = "state_" + std::to_string(current);
       binding.current_input_arg = current;
       binding.next_output_arg = next;
       binding.host_visibility = visibility;
-      return std::vector<executorch_npu::StateBinding>{binding};
+      return binding;
     };
     executorch_npu::Manifest counted;
+    const auto check_counts = [&counted](size_t required, size_t declared) {
+      assert(executorch_npu::HostArgumentCount(counted) == required);
+      assert(executorch_npu::ExpectedArgumentCount(counted) == declared);
+      for (size_t count = 0; count <= declared + 1; ++count) {
+        assert(executorch_npu::IsValidArgumentCount(counted, count) == (required <= count && count <= declared));
+      }
+    };
 
     // synchronized explicit contract: the state reuses user I/O slots.
     counted.inputs = {io(0, "data"), io(1, "state_current")};
     counted.outputs = {io(2, "data"), io(3, "state_next")};
-    counted.state_bindings = state(1, 3, "synchronized");
-    assert(executorch_npu::ExpectedArgumentCount(counted) == 4);
+    counted.state_bindings = {state(1, 3, "synchronized")};
+    check_counts(4, 4);
 
     // device_only read-only state: there is no state_next slot at all.
     counted.inputs = {io(0, "data"), io(1, "state_current")};
     counted.outputs = {io(2, "data")};
-    counted.state_bindings = state(1, std::numeric_limits<size_t>::max(), "device_only");
-    assert(executorch_npu::ExpectedArgumentCount(counted) == 3);
+    counted.state_bindings = {state(1, std::numeric_limits<size_t>::max(), "device_only")};
+    check_counts(3, 3);
 
-    // device_only mutated buffer: the state occupies the trailing slots and the
-    // manifest lists it before the user data. This is the shape that used to be
-    // under-counted, because every trailing slot is device_only.
+    // Both slots of the mutated buffer follow the host data in the argument list.
     counted.inputs = {io(2, "state_current"), io(0, "data")};
     counted.outputs = {io(3, "state_next"), io(1, "data")};
-    counted.state_bindings = state(2, 3, "device_only");
-    assert(executorch_npu::ExpectedArgumentCount(counted) == 4);
+    counted.state_bindings = {state(2, 3, "device_only")};
+    check_counts(2, 4);
+
+    // A read-only synchronized input still needs its slot when device_only slots follow it.
+    counted.inputs.push_back(io(4, "state_current"));
+    counted.inputs.push_back(io(5, "state_current"));
+    counted.state_bindings.push_back(state(4, std::numeric_limits<size_t>::max(), "synchronized"));
+    counted.state_bindings.push_back(state(5, std::numeric_limits<size_t>::max(), "device_only"));
+    check_counts(5, 6);
 
     // stateless delegate.
     counted.inputs = {io(0, "data")};
     counted.outputs = {io(1, "data")};
     counted.state_bindings.clear();
-    assert(executorch_npu::ExpectedArgumentCount(counted) == 2);
+    check_counts(2, 2);
   }
 
   // Every dtype the manifest accepts must have a byte width, otherwise a

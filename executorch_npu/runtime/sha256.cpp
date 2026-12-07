@@ -8,15 +8,24 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 #include "executorch_npu/sha256.h"
+#include "executorch_npu/decoding.h"
 
 #include <array>
 #include <iomanip>
 #include <memory>
 #include <sstream>
+#include <stdexcept>
 
 #include <openssl/evp.h>
 
 namespace executorch_npu {
+
+std::string DecodingFingerprint(const speculative::DecodingConfig &config) {
+  const auto encoded = config.ToJson().dump();
+  std::string digest, error;
+  if (!Sha256(encoded.data(), encoded.size(), &digest, &error)) throw std::runtime_error(error);
+  return digest;
+}
 
 bool Sha256(const void *data, size_t size, std::string *digest, std::string *error) {
   if (data == nullptr || digest == nullptr) {

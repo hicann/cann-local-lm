@@ -83,6 +83,8 @@ def test_manifest_set_rejects_decode_reset_owner() -> None:
     [
         (("runtime_protocol", "name"), "OtherBackend"),
         (("runtime_protocol", "version"), 2),
+        (("runtime_protocol", "artifact_abi"), 2),
+        (("runtime_protocol", "artifact_abi"), 3),
         (("delegate_index",), "0"),
         (("model", "location"), "file"),
         (("compatibility",), {"required_capabilities": []}),
@@ -200,7 +202,7 @@ def test_shared_state_requires_one_reset_owner(owners) -> None:
 
 
 def test_cpp_runtime_reads_pydantic_payloads(tmp_path) -> None:
-    """Exercise the unchanged C++ parser with representative producer output."""
+    """Exercise the C++ parser with representative producer output."""
     binary = os.environ.get("CANN_MANIFEST_TEST_BINARY")
     if not binary:
         pytest.skip("set CANN_MANIFEST_TEST_BINARY to executorch_npu_manifest_test")
@@ -245,3 +247,21 @@ def test_cpp_runtime_reads_pydantic_payloads(tmp_path) -> None:
         path.write_bytes(Manifest.model_validate(data).to_bytes())
         paths.append(str(path))
     subprocess.run([binary, *paths], check=True, capture_output=True, text=True)
+
+
+def test_cpp_runtime_reads_both_dflash_abis(tmp_path) -> None:
+    from test_dflash_package import compiled_config
+
+    binary = os.environ.get("CANN_MANIFEST_TEST_BINARY")
+    if not binary:
+        pytest.skip("set CANN_MANIFEST_TEST_BINARY to executorch_npu_manifest_test")
+    data = make_manifest() | {"decoding": compiled_config()}
+    encoded = Manifest.model_validate(data).to_bytes()
+    assert b'"artifact_abi":2' in encoded
+    current = tmp_path / "dflash.ascd"
+    legacy = tmp_path / "legacy-dflash.ascd"
+    current.write_bytes(encoded)
+    legacy.write_bytes(encoded.replace(b'"artifact_abi":2', b'"artifact_abi":1'))
+    subprocess.run(
+        [binary, current, legacy], check=True, capture_output=True, text=True
+    )

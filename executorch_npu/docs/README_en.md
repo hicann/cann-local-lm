@@ -28,6 +28,7 @@ A given command or dependency is fully described only in its primary document; o
 | [Build from Source](build_en.md) | Build dependencies, `build.sh`, wheel artifacts, and installation verification |
 | [Model Export](export_en.md) | CPU Torch, TorchAir, torch-delegate, dynamic shapes, PTE/PTD generation |
 | [C++ Runtime](runtime_en.md) | C++ compilation dependencies, on-device runtime dependencies, Module loading and execution |
+| [DFlash speculative decoding](dflash_en.md) | Capture, compile and run Gemma4 and Qwen3.5 with DFlash |
 | [Troubleshooting](troubleshooting_en.md) | Issues categorized by build, export, C++ compilation, and NPU runtime |
 
 ## Reference Documentation

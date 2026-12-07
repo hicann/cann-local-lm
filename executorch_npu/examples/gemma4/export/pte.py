@@ -29,9 +29,15 @@ def main() -> None:
         default=os.environ.get("EXECUTORCH_NPU_HOST_ONLY", "0") == "1",
         help="compile PTE without binding a physical NPU",
     )
+    from examples.common.dflash_cli import add_provider, compile_dflash
+
+    add_provider(parser)
     args = parser.parse_args()
     if args.host_only:
         os.environ["EXECUTORCH_NPU_HOST_ONLY"] = "1"
+
+    if compile_dflash(args):
+        return
 
     from examples.common.export import compile_pte
     from examples.gemma4.model import modeling  # noqa: F401

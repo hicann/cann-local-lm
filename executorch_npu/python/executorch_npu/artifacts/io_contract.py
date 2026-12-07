@@ -126,11 +126,16 @@ def build_io_contract(
         output_args=layout.user_outputs,
     )
     if layout.buffer_states:
-        if bindings:
+        if bindings and not (state_io_contract or {}).get("allow_mixed", False):
             raise ValueError(
                 "explicit state contracts cannot be combined with mutated module buffers"
             )
-        bindings = build_buffer_state_bindings(exported_program, layout.buffer_states)
+        buffer_bindings = build_buffer_state_bindings(
+            exported_program, layout.buffer_states
+        )
+        if {b.state_id for b in bindings} & {b.state_id for b in buffer_bindings}:
+            raise ValueError("explicit and buffer states must have distinct identities")
+        bindings.extend(buffer_bindings)
     state = StateContract(bindings=bindings)
     roles: dict[tuple[Direction, int], SemanticRole] = {}
     for binding in bindings:

@@ -2,6 +2,156 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ascend.example/executorch_npu/manifest-v1.schema.json",
   "$defs": {
+    "CommitRule": {
+      "additionalProperties": false,
+      "properties": {
+        "target": {
+          "minLength": 1,
+          "title": "Target",
+          "type": "string"
+        },
+        "source": {
+          "minLength": 1,
+          "title": "Source",
+          "type": "string"
+        },
+        "shape": {
+          "items": {
+            "exclusiveMinimum": 0,
+            "maximum": 9223372036854775807,
+            "type": "integer"
+          },
+          "title": "Shape",
+          "type": "array"
+        },
+        "axis": {
+          "minimum": 0,
+          "title": "Axis",
+          "type": "integer"
+        },
+        "append": {
+          "title": "Append",
+          "type": "boolean"
+        },
+        "source_width": {
+          "exclusiveMinimum": 0,
+          "maximum": 9223372036854775807,
+          "title": "Source Width",
+          "type": "integer"
+        },
+        "dtype": {
+          "const": "bfloat16",
+          "default": "bfloat16",
+          "title": "Dtype",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "source",
+        "shape",
+        "axis",
+        "append",
+        "source_width"
+      ],
+      "title": "CommitRule",
+      "type": "object"
+    },
+    "DecodingConfig": {
+      "additionalProperties": false,
+      "description": "Chain and block widths, target states and method names embedded in the PTE.",
+      "properties": {
+        "structure": {
+          "const": "chain",
+          "title": "Structure",
+          "type": "string"
+        },
+        "provider": {
+          "const": "dflash",
+          "title": "Provider",
+          "type": "string"
+        },
+        "acceptance": {
+          "const": "greedy",
+          "default": "greedy",
+          "title": "Acceptance",
+          "type": "string"
+        },
+        "max_draft_tokens": {
+          "maximum": 1023,
+          "minimum": 1,
+          "title": "Max Draft Tokens",
+          "type": "integer"
+        },
+        "depth": {
+          "maximum": 1023,
+          "minimum": 1,
+          "title": "Depth",
+          "type": "integer"
+        },
+        "children": {
+          "const": 1,
+          "title": "Children",
+          "type": "integer"
+        },
+        "verify_width": {
+          "maximum": 1024,
+          "minimum": 1,
+          "title": "Verify Width",
+          "type": "integer"
+        },
+        "block_size": {
+          "maximum": 1023,
+          "minimum": 1,
+          "title": "Block Size",
+          "type": "integer"
+        },
+        "mask_token_id": {
+          "minimum": 0,
+          "title": "Mask Token Id",
+          "type": "integer"
+        },
+        "feature_layers": {
+          "items": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "minItems": 1,
+          "title": "Feature Layers",
+          "type": "array"
+        },
+        "methods": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Methods",
+          "type": "object"
+        },
+        "commit_rules": {
+          "items": {
+            "$ref": "#/$defs/CommitRule"
+          },
+          "title": "Commit Rules",
+          "type": "array"
+        },
+        "package": {
+          "$ref": "#/$defs/PackageMetadata"
+        }
+      },
+      "required": [
+        "structure",
+        "provider",
+        "max_draft_tokens",
+        "depth",
+        "children",
+        "verify_width",
+        "block_size",
+        "mask_token_id",
+        "feature_layers"
+      ],
+      "title": "DecodingConfig",
+      "type": "object"
+    },
     "FileConstantBinding": {
       "additionalProperties": false,
       "properties": {
@@ -179,6 +329,31 @@
       "title": "IoContract",
       "type": "object"
     },
+    "MethodSignature": {
+      "additionalProperties": false,
+      "properties": {
+        "inputs": {
+          "items": {
+            "$ref": "#/$defs/SignatureTensor"
+          },
+          "title": "Inputs",
+          "type": "array"
+        },
+        "outputs": {
+          "items": {
+            "$ref": "#/$defs/SignatureTensor"
+          },
+          "title": "Outputs",
+          "type": "array"
+        }
+      },
+      "required": [
+        "inputs",
+        "outputs"
+      ],
+      "title": "MethodSignature",
+      "type": "object"
+    },
     "ModelArtifact": {
       "additionalProperties": false,
       "properties": {
@@ -209,6 +384,127 @@
       "title": "ModelArtifact",
       "type": "object"
     },
+    "PackageMetadata": {
+      "additionalProperties": false,
+      "description": "Deployment properties shared by all delegate manifests in one PTE.",
+      "properties": {
+        "version": {
+          "const": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "target": {
+          "minLength": 1,
+          "title": "Target",
+          "type": "string"
+        },
+        "soc": {
+          "minLength": 1,
+          "title": "Soc",
+          "type": "string"
+        },
+        "precision": {
+          "const": "bfloat16",
+          "title": "Precision",
+          "type": "string"
+        },
+        "model_type": {
+          "minLength": 1,
+          "title": "Model Type",
+          "type": "string"
+        },
+        "execution_abi": {
+          "const": "stateful",
+          "title": "Execution Abi",
+          "type": "string"
+        },
+        "prefill_min_length": {
+          "minimum": 1,
+          "title": "Prefill Min Length",
+          "type": "integer"
+        },
+        "max_seq_len": {
+          "minimum": 2,
+          "title": "Max Seq Len",
+          "type": "integer"
+        },
+        "capacity": {
+          "maximum": 1048576,
+          "minimum": 2,
+          "title": "Capacity",
+          "type": "integer"
+        },
+        "vocab_size": {
+          "minimum": 2,
+          "title": "Vocab Size",
+          "type": "integer"
+        },
+        "eos_ids": {
+          "items": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "title": "Eos Ids",
+          "type": "array"
+        },
+        "window": {
+          "minimum": 0,
+          "title": "Window",
+          "type": "integer"
+        },
+        "checkpoint_files": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "title": "Checkpoint Files",
+          "type": "object"
+        },
+        "checkpoint_weights": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "title": "Checkpoint Weights",
+          "type": "object"
+        },
+        "method_signatures": {
+          "additionalProperties": {
+            "$ref": "#/$defs/MethodSignature"
+          },
+          "title": "Method Signatures",
+          "type": "object"
+        },
+        "state_estimate": {
+          "$ref": "#/$defs/StateEstimate"
+        },
+        "validated_on_device": {
+          "default": false,
+          "title": "Validated On Device",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "version",
+        "target",
+        "soc",
+        "precision",
+        "model_type",
+        "execution_abi",
+        "prefill_min_length",
+        "max_seq_len",
+        "capacity",
+        "vocab_size",
+        "eos_ids",
+        "window"
+      ],
+      "title": "PackageMetadata",
+      "type": "object"
+    },
     "RuntimeProtocol": {
       "additionalProperties": false,
       "properties": {
@@ -227,9 +523,12 @@
           "type": "integer"
         },
         "artifact_abi": {
-          "const": 1,
           "default": 1,
-          "description": "Artifact ABI version; currently ``1``.",
+          "description": "Artifact ABI version. New DFlash exports use 2 and ordinary exports use 1.",
+          "enum": [
+            1,
+            2
+          ],
           "title": "Artifact Abi",
           "type": "integer"
         }
@@ -241,6 +540,40 @@
         "version",
         "artifact_abi"
       ]
+    },
+    "SignatureTensor": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "dtype": {
+          "title": "Dtype",
+          "type": "string"
+        },
+        "shape": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "title": "Shape",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "dtype",
+        "shape"
+      ],
+      "title": "SignatureTensor",
+      "type": "object"
     },
     "StateBinding": {
       "additionalProperties": false,
@@ -345,6 +678,47 @@
       "title": "StateContract",
       "type": "object"
     },
+    "StateEstimate": {
+      "additionalProperties": false,
+      "properties": {
+        "committed_bytes": {
+          "minimum": 0,
+          "title": "Committed Bytes",
+          "type": "integer"
+        },
+        "scratch_bytes": {
+          "minimum": 0,
+          "title": "Scratch Bytes",
+          "type": "integer"
+        },
+        "auxiliary_bytes": {
+          "minimum": 0,
+          "title": "Auxiliary Bytes",
+          "type": "integer"
+        },
+        "double_buffered_device_bytes": {
+          "minimum": 0,
+          "title": "Double Buffered Device Bytes",
+          "type": "integer"
+        },
+        "excludes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Excludes",
+          "type": "array"
+        }
+      },
+      "required": [
+        "committed_bytes",
+        "scratch_bytes",
+        "auxiliary_bytes",
+        "double_buffered_device_bytes",
+        "excludes"
+      ],
+      "title": "StateEstimate",
+      "type": "object"
+    },
     "WeightGroup": {
       "additionalProperties": false,
       "properties": {
@@ -378,6 +752,10 @@
   },
   "additionalProperties": false,
   "properties": {
+    "decoding": {
+      "description": "Optional contract for DFlash block drafting, verification and state commits.",
+      "$ref": "#/$defs/DecodingConfig"
+    },
     "runtime_protocol": {
       "$ref": "#/$defs/RuntimeProtocol",
       "description": "Backend runtime protocol and artifact ABI compatibility information."
@@ -454,5 +832,32 @@
     "state"
   ],
   "title": "Manifest",
-  "type": "object"
+  "type": "object",
+  "if": {
+    "required": [
+      "decoding"
+    ]
+  },
+  "then": {
+    "properties": {
+      "runtime_protocol": {
+        "properties": {
+          "artifact_abi": {
+            "const": 2
+          }
+        }
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "runtime_protocol": {
+        "properties": {
+          "artifact_abi": {
+            "const": 1
+          }
+        }
+      }
+    }
+  }
 }

@@ -14,6 +14,11 @@
 
 namespace executorch_npu {
 
+namespace speculative {
+struct DecodingConfig;
+}
+
 bool Sha256(const void *data, size_t size, std::string *digest, std::string *error);
+std::string DecodingFingerprint(const speculative::DecodingConfig &config);
 
 }  // namespace executorch_npu

@@ -33,7 +33,9 @@
 #include <executorch/runtime/platform/runtime.h>
 
 #include "executorch_npu/state.h"
+#include "session_cases.h"
 #include "session_sampling.h"
+#include "session_timer.h"
 
 namespace {
 
@@ -394,10 +396,13 @@ int RunSession(int argc, char **argv) {
                  "[--temperature VALUE] [--top-k VALUE] [--seed VALUE] "
                  "--max-seq-len VALUE [--eos-token TOKEN_ID] "
                  "[--mask-window W | --causal-mask] "
-                 "[--eval-output DIR --forced-tokens FILE --warmup N --repeats N] [--eval-manifest TSV]\n";
+                 "[--eval-output DIR --forced-tokens FILE --eval-manifest TSV | --benchmark-manifest TSV] "
+                 "[--warmup N] [--repeats N]\n";
     return 2;
   }
   LightEval bench;
+  std::string benchmark_manifest;
+  executorch_npu::SessionTimer timer;
   int start_cache_length = 0;
   int max_new_tokens = 0;
   int device_id = 0;
@@ -418,9 +423,9 @@ int RunSession(int argc, char **argv) {
   bool seen_temperature = false;
   bool seen_top_k = false;
   bool seen_seed = false;
-  bool seen_eos_token = false;
+  std::set<int64_t> eos_tokens;
   bool seen_max_seq_len = false;
-  int eos_token = 0;
+
   int max_seq_len = 0;
   int mask_window = 0;
   bool causal_mask = false;
@@ -438,6 +443,8 @@ int RunSession(int argc, char **argv) {
       bench.output = argv[index + 1];
     } else if (option == "--eval-manifest" && bench.manifest.empty()) {
       bench.manifest = argv[index + 1];
+    } else if (option == "--benchmark-manifest" && benchmark_manifest.empty()) {
+      benchmark_manifest = argv[index + 1];
     } else if (option == "--forced-tokens" && bench.forced_path.empty()) {
       bench.forced_path = argv[index + 1];
     } else if (option == "--repeats") {
@@ -461,11 +468,12 @@ int RunSession(int argc, char **argv) {
         return Fail("seed must be an unsigned integer");
       }
       seen_seed = true;
-    } else if (option == "--eos-token" && !seen_eos_token) {
+    } else if (option == "--eos-token") {
+      int eos_token;
       if (!ParseInt(argv[index + 1], &eos_token)) {
         return Fail("eos token must be an integer");
       }
-      seen_eos_token = true;
+      eos_tokens.insert(eos_token);
     } else if (option == "--max-seq-len" && !seen_max_seq_len) {
       if (!ParseInt(argv[index + 1], &max_seq_len) || max_seq_len < start_cache_length) {
         return Fail("max sequence length must be at least start cache length");
@@ -492,40 +500,35 @@ int RunSession(int argc, char **argv) {
   if (sampling && !seen_seed) {
     seed = std::random_device{}();
   }
+  const bool resident = !benchmark_manifest.empty();
+  if (resident && (bench.enabled() || !bench.manifest.empty() || !bench.forced_path.empty() || !timer.Enabled() ||
+                   sampling || bench.warmup < 1 || max_new_tokens < 1 || decode_elements != 1 ||
+                   bench.repeats > std::numeric_limits<int>::max() - bench.warmup)) {
+    return Fail("resident benchmark requires timing, greedy, positive warmup and output counts, and no eval options");
+  }
   if (bench.enabled()) {
     if (std::filesystem::exists(std::filesystem::path(bench.output) / "trial_0.json"))
       return Fail("evaluation output already contains results");
-    if (sampling || seen_eos_token || max_new_tokens < 2 || decode_elements != 1)
+    if (sampling || !eos_tokens.empty() || max_new_tokens < 2 || decode_elements != 1)
       return Fail("eval requires greedy, no EOS stop, >=2 output tokens and one-token decode");
 
-  } else if (bench.repeats != 1 || bench.warmup || !bench.forced_path.empty() || !bench.manifest.empty()) {
+  } else if (!resident &&
+             (bench.repeats != 1 || bench.warmup || !bench.forced_path.empty() || !bench.manifest.empty())) {
     return Fail("eval options require --eval-output");
   }
-  struct EvalCase {
-    std::string name, tokens, positions, forced;
-    int length;
-  };
-  std::vector<EvalCase> cases;
-  if (!bench.manifest.empty()) {
-    std::ifstream manifest(bench.manifest);
-    if (!manifest) return Fail("cannot open evaluation manifest");
-    std::string line;
-    std::set<std::string> names;
-    while (std::getline(manifest, line)) {
-      if (line.empty()) continue;
-      std::istringstream row(line);
-      EvalCase item;
-      std::string extra;
-      if (!(row >> item.name >> item.tokens >> item.positions >> item.length >> item.forced) || (row >> extra) ||
-          item.length < 1 || item.length > max_seq_len - max_new_tokens || item.name == "." || item.name == ".." ||
-          std::filesystem::path(item.name).filename().string() != item.name || !names.insert(item.name).second)
-        return Fail("invalid or duplicate evaluation manifest row");
-      if (item.forced == "-") item.forced.clear();
-      if (std::filesystem::exists(std::filesystem::path(bench.output) / item.name / "trial_0.json"))
-        return Fail("evaluation case already contains results");
-      cases.push_back(item);
+  std::vector<executorch_npu::SessionCase> cases;
+  if (resident || !bench.manifest.empty()) {
+    try {
+      cases = executorch_npu::ReadSessionCases(resident ? benchmark_manifest : bench.manifest,
+                                               max_seq_len - max_new_tokens);
+    } catch (const std::exception &error) {
+      return Fail(error.what());
     }
-    if (cases.empty()) return Fail("empty evaluation manifest");
+    for (const auto &item : cases) {
+      if (resident && !item.forced.empty()) return Fail("resident benchmark does not accept forced tokens");
+      if (bench.enabled() && std::filesystem::exists(std::filesystem::path(bench.output) / item.name / "trial_0.json"))
+        return Fail("evaluation case already contains results");
+    }
   } else {
     cases.push_back({"", argv[5], argv[6], bench.forced_path, start_cache_length});
   }
@@ -565,8 +568,9 @@ int RunSession(int argc, char **argv) {
     }
   }
 
-  if (!bench.manifest.empty() && !single_decode_method)
-    return Fail("multi-case evaluation requires a single fixed-capacity decode method");
+  if ((resident || !bench.manifest.empty()) && !single_decode_method)
+    return Fail("multi-case session requires a single fixed-capacity decode method");
+  if (resident && module.load_method(argv[4]) != Error::Ok) return Fail("failed to load resident prefill method");
   for (const auto &eval_case : cases) {
     start_cache_length = eval_case.length;
     bench.forced_path = eval_case.forced;
@@ -607,16 +611,31 @@ int RunSession(int argc, char **argv) {
       return Fail("prefill input file size differs from method metadata");
     }
     // Load prefill before timed requests, as decode was loaded above.
-    if (bench.enabled() && module.load_method(argv[4]) != Error::Ok)
+    if (!resident && (bench.enabled() || timer.Enabled()) && module.load_method(argv[4]) != Error::Ok)
       return Fail("failed to load prefill before evaluation");
     if (bench.enabled()) std::cerr << "LIGHT_EVAL ready " << bench.output << std::endl;
     for (int trial = 0; trial < bench.warmup + bench.repeats; ++trial) {
-      if (bench.enabled()) {
-        bench.begin();
+      if (resident) executorch_npu::PrintBenchmarkTrial(eval_case, trial - bench.warmup);
+      if (bench.enabled()) bench.begin();
+      if (resident || bench.enabled()) {
         const auto reset = executorch_npu::ReleaseStateNamespace(device_id, argv[12]);
         if (reset != executorch_npu::StateStatus::kOk && reset != executorch_npu::StateStatus::kNotFound)
           return Fail("failed to reset evaluation state");
       }
+      std::vector<int64_t> timed_tokens;
+      const auto emit_token = [&](size_t index, int64_t id) {
+        if (timer.Enabled())
+          timed_tokens.push_back(id);
+        else
+          std::cout << "ASCEND_SESSION_TOKEN index=" << index << " token_id=" << id << '\n';
+      };
+      const auto finish_timing = [&]() {
+        if (!timer.Enabled()) return;
+        timer.Finish();
+        for (size_t i = 0; i < timed_tokens.size(); ++i)
+          std::cout << "ASCEND_SESSION_TOKEN index=" << i << " token_id=" << timed_tokens[i] << '\n';
+      };
+      if (timer.Enabled()) timer.Start();
       const bool sliding_mask = mask_window > 0;
       const size_t state_base = 2 + (sliding_mask ? 2 : (causal_mask ? 1 : 0));
       if (prefill_metadata->num_inputs() < state_base) {
@@ -687,14 +706,17 @@ int RunSession(int argc, char **argv) {
         return Fail("prefill logits must be valid float32 or bfloat16 with vocabulary last");
       }
 
+      if (timer.Enabled()) timer.FirstToken();
       if (bench.enabled() && !bench.observe(prefill_outputs->front().toTensor(), &token))
         return Fail("invalid prefill logits during evaluation");
       size_t emitted_tokens = 0;
       if (max_new_tokens > 0) {
-        if (!bench.enabled()) std::cout << "ASCEND_SESSION_TOKEN index=0 token_id=" << token << '\n';
+        if (!bench.enabled()) emit_token(0, token);
         emitted_tokens = 1;
-        if (executorch_npu::session_sampling::ShouldStop(token, seen_eos_token, eos_token)) {
+        if (eos_tokens.count(token)) {
+          finish_timing();
           std::cout << "ASCEND_SESSION_OK generated_tokens=" << emitted_tokens << '\n';
+          if (resident) continue;
           return 0;
         }
       }
@@ -757,15 +779,16 @@ int RunSession(int argc, char **argv) {
         }
         if (bench.enabled() && !bench.observe(outputs->front().toTensor(), &token))
           return Fail("invalid decode logits during evaluation");
-        if (!bench.enabled()) std::cout << "ASCEND_SESSION_TOKEN index=" << generated << " token_id=" << token << '\n';
+        if (!bench.enabled()) emit_token(generated, token);
         emitted_tokens = static_cast<size_t>(generated + 1);
-        if (executorch_npu::session_sampling::ShouldStop(token, seen_eos_token, eos_token)) {
+        if (eos_tokens.count(token)) {
           break;
         }
       }
       if (bench.enabled()) {
         if (!bench.finish(trial)) return Fail("failed to save evaluation outputs");
       } else {
+        finish_timing();
         std::cout << "ASCEND_SESSION_OK generated_tokens=" << emitted_tokens << '\n';
       }
     }  // repeated requests, one resident Module

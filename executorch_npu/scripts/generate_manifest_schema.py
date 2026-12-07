@@ -22,13 +22,21 @@ SCHEMA_PATH = ROOT / "examples/manifest_schema/manifest-v1.schema.json"
 
 def manifest_schema() -> dict[str, Any]:
     from executorch_npu.artifacts.manifest import Manifest
+    from executorch_npu.shared.constants import DFLASH_ARTIFACT_ABI
 
     schema = Manifest.model_json_schema(mode="serialization")
     # The wire format always emits the protocol defaults and omits None fields.
     schema["required"] = list(dict.fromkeys(["runtime_protocol", *schema["required"]]))
     protocol = schema["$defs"]["RuntimeProtocol"]
     protocol["required"] = list(protocol["properties"])
-    for definition in schema["$defs"].values():
+    schema["if"] = {"required": ["decoding"]}
+    for branch, abi in (("then", DFLASH_ARTIFACT_ABI), ("else", 1)):
+        schema[branch] = {
+            "properties": {
+                "runtime_protocol": {"properties": {"artifact_abi": {"const": abi}}}
+            }
+        }
+    for definition in (schema, *schema["$defs"].values()):
         for field in definition.get("properties", {}).values():
             alternatives = field.get("anyOf", [])
             if {"type": "null"} in alternatives:

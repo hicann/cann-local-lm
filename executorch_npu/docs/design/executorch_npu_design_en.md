@@ -288,9 +288,9 @@ The runtime side uses synchronous ACL execution. Regular tensors reuse delegate-
 
 2. Processing
 
-- Validate the count, order, dtype, and shape of EValues. The count equals either the number of manifest bindings (explicit state contracts, where the state slots are part of the method signature) or the number of bindings that need host-visible EValues (module-buffer state, whose device_only slots are held by the delegate).
+- Validate the count, order, dtype, and shape of EValues against the manifest. Data and `synchronized` state bindings retain their declared indices. A method may pass every slot or omit some or all trailing `device_only` state slots.
 - Create the ACL buffers and datasets for regular inputs and outputs on the first call and keep them on the delegate; later calls re-point them in place. Executions that do not acquire the delegate-level invocation mutex (concurrent calls) and models with system-allocated dynamic outputs fall back to per-call creation; a reused container is dropped after a failed execution and rebuilt on the next one.
-- On first use of a state, establish current/next according to host visibility and the initializer; implicit zero initializers are uploaded from a process-wide pinned zero buffer.
+- On first use, initialize both state buffers according to host visibility and the initializer. Implicit zero initializers use a process-wide pinned host buffer and fall back to pageable host memory if allocation fails. When DFlash preallocates state with `EnsureDeviceState`, it clears both buffers directly on the device.
 - For `on_prefill` states, perform the reset exactly once, only by the explicit reset owner.
 - Bind the state current/next to the device state cache.
 - Call the synchronous ACL model execute.

@@ -12,9 +12,15 @@ from __future__ import annotations
 import struct
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_validator
 
-from ..shared.constants import FRAMING_MAGIC, FRAMING_VERSION, MAX_MANIFEST_BYTES
+from ..shared.constants import (
+    DFLASH_ARTIFACT_ABI,
+    FRAMING_MAGIC,
+    FRAMING_VERSION,
+    MAX_MANIFEST_BYTES,
+)
+from ..speculative.config import DecodingConfig
 
 
 _HEADER = struct.Struct("<4sHI")
@@ -54,8 +60,8 @@ class RuntimeProtocol(ManifestModel):
     """Always ``AscendBackend``; identifies the backend protocol."""
     version: Literal[1] = 1
     """Runtime protocol version; currently ``1``."""
-    artifact_abi: Literal[1] = 1
-    """Artifact ABI version; currently ``1``."""
+    artifact_abi: Literal[1, 2] = 1
+    """Artifact ABI version. New DFlash exports use 2 and ordinary exports use 1."""
 
 
 class ModelArtifact(ManifestModel):
@@ -144,6 +150,8 @@ class StateContract(ManifestModel):
 
 
 class Manifest(ManifestModel):
+    decoding: DecodingConfig | None = None
+    """Optional contract for DFlash block drafting, verification and state commits."""
     runtime_protocol: RuntimeProtocol = Field(default_factory=RuntimeProtocol)
     """Backend runtime protocol and artifact ABI compatibility information."""
     method: NonemptyString
@@ -164,6 +172,22 @@ class Manifest(ManifestModel):
     """Input and output tensor contract for the delegate."""
     state: StateContract
     """Persistent runtime state contract for the delegate."""
+
+    @model_validator(mode="after")
+    def validate_artifact_abi(self):
+        if (
+            self.runtime_protocol.artifact_abi == DFLASH_ARTIFACT_ABI
+            and self.decoding is None
+        ):
+            raise ValueError("artifact ABI 2 requires a DFlash decoding contract")
+        return self
+
+    @field_serializer("runtime_protocol")
+    def serialize_runtime_protocol(self, protocol: RuntimeProtocol) -> RuntimeProtocol:
+        # Preserve the original ABI when reading a legacy package, upgrade it on write.
+        if self.decoding is not None and protocol.artifact_abi != DFLASH_ARTIFACT_ABI:
+            return RuntimeProtocol(artifact_abi=DFLASH_ARTIFACT_ABI)
+        return protocol
 
     def to_bytes(self) -> bytes:
         """Serialize once, retaining v1 fields, optional-key omission and framing.

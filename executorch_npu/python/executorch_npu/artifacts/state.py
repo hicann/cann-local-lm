@@ -83,6 +83,14 @@ def resolve_state_bindings(
     nodes = {node.name: node for node in exported_program.graph_module.graph.nodes}
     input_names = list(input_args)
     output_names = list(output_args)
+    read_only = [
+        _read_only_binding(binding, input_args, nodes)
+        for binding in bindings
+        if binding.get("access") == "read_only"
+    ]
+    bindings = [binding for binding in bindings if binding.get("access") != "read_only"]
+    if not bindings:
+        return read_only
     state_input_names = {
         str(binding.get("source_input_name"))
         for binding in bindings
@@ -167,7 +175,22 @@ def resolve_state_bindings(
         binding["next_output_arg"] = output_args[output_name]
         binding.pop("source_input_name")
         binding.pop("source_output_arg", None)
-    return [StateBinding(**binding) for binding in bindings]
+    return read_only + [StateBinding(**binding) for binding in bindings]
+
+
+def _read_only_binding(binding, input_args, nodes):
+    binding = dict(binding)
+    name = binding.pop("source_input_name", None)
+    if not (
+        isinstance(name, str)
+        and name in input_args
+        and _matches_state_metadata(nodes.get(name), binding)
+    ):
+        raise ValueError(f"missing or incompatible read-only state input: {name!r}")
+    binding.pop("access")
+    return StateBinding(
+        **binding, current_input_arg=input_args[name], next_output_arg=-1
+    )
 
 
 def _select_state_output(

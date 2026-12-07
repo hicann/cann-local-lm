@@ -10,6 +10,7 @@
 #include <acl/acl.h>
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
@@ -19,8 +20,10 @@
 #include <mutex>
 #include <new>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -329,18 +332,56 @@ struct CachedState {
   void *next = nullptr;
   size_t nbytes = 0;
   bool reset_done = false;
+  bool next_matches_current = true;
 };
+
+uint64_t NextStateEpoch() {
+  static std::atomic<uint64_t> epoch{0};
+  return ++epoch;
+}
 
 struct StateNamespace {
   explicit StateNamespace(int device_id_value) : device_id(device_id_value) {}
+  ~StateNamespace() {
+    if (copy_stream != nullptr) {
+      aclrtSetDevice(device_id);
+      aclrtDestroyStream(copy_stream);
+    }
+  }
 
   int device_id;
+  aclrtStream copy_stream = nullptr;
   bool released = false;
+  uint64_t transaction_epoch = NextStateEpoch();
   std::mutex execution_mutex;
   std::unordered_map<std::string, StateDefinition> definitions;
   std::unordered_map<std::string, StateTensorCopy> initializers;
   std::unordered_map<std::string, std::shared_ptr<CachedState>> states;
 };
+
+struct DeviceCopy {
+  void *destination;
+  const void *source;
+  size_t nbytes;
+};
+
+bool CopyStateBatch(StateNamespace &entry, const std::vector<DeviceCopy> &copies) {
+  if (copies.empty()) return true;
+  if (entry.copy_stream == nullptr && !CheckAcl(aclrtCreateStream(&entry.copy_stream), "create state copy stream"))
+    return false;
+  bool submitted = true;
+  for (const auto &copy : copies) {
+    if (!CheckAcl(aclrtMemcpyAsync(copy.destination, copy.nbytes, copy.source, copy.nbytes, ACL_MEMCPY_DEVICE_TO_DEVICE,
+                                   entry.copy_stream),
+                  "enqueue state copy")) {
+      submitted = false;
+      break;
+    }
+  }
+  // Drain even on an enqueue failure before allowing retry or namespace release.
+  const bool completed = CheckAcl(aclrtSynchronizeStream(entry.copy_stream), "complete state copies");
+  return submitted && completed;
+}
 
 bool StateTensorIsValid(const StateTensorData &tensor) {
   if (tensor.data == nullptr || tensor.nbytes == 0 || tensor.dtype == nullptr || tensor.dtype[0] == '\0' ||
@@ -389,8 +430,51 @@ std::string StateOwnerIdentity(const Manifest &manifest) {
   return manifest.method + "#" + std::to_string(manifest.delegate_index);
 }
 
+struct StateCopyPlan {
+  std::unordered_set<CachedState *> destinations;
+  std::vector<DeviceCopy> staging;
+  std::vector<DeviceCopy> mirrors;
+};
+
+StateStatus PrepareStateCopies(const StateNamespace &entry, const StateSliceCopy *copies, size_t count,
+                               StateCopyPlan &plan) {
+  plan.staging.reserve(count);
+  plan.mirrors.reserve(count);
+  for (size_t i = 0; i < count; ++i) {
+    const auto &copy = copies[i];
+    if (!copy.source_state || !copy.destination_state || copy.nbytes == 0) return StateStatus::kInvalidArgument;
+    auto source = entry.states.find(copy.source_state), target = entry.states.find(copy.destination_state);
+    if (source == entry.states.end() || target == entry.states.end()) return StateStatus::kNotFound;
+    const auto source_def = entry.definitions.find(source->first), target_def = entry.definitions.find(target->first);
+    if (source_def == entry.definitions.end() || target_def == entry.definitions.end())
+      return StateStatus::kInvalidState;
+    if (source_def->second.dtype != target_def->second.dtype || copy.source_offset > source->second->nbytes ||
+        copy.nbytes > source->second->nbytes - copy.source_offset || copy.destination_offset > target->second->nbytes ||
+        copy.nbytes > target->second->nbytes - copy.destination_offset) {
+      return StateStatus::kInvalidArgument;
+    }
+    auto *state = target->second.get();
+    if (plan.destinations.insert(state).second && !state->next_matches_current)
+      plan.staging.push_back({state->next, state->current, state->nbytes});
+    auto *staged = static_cast<uint8_t *>(state->next) + copy.destination_offset;
+    plan.staging.push_back(
+        {staged, static_cast<const uint8_t *>(source->second->current) + copy.source_offset, copy.nbytes});
+    // After publication the old current bank is the mirror and the staged bank is current.
+    plan.mirrors.push_back({static_cast<uint8_t *>(state->current) + copy.destination_offset, staged, copy.nbytes});
+  }
+  return StateStatus::kOk;
+}
+
 class DeviceStateCache {
  public:
+  StateStatus Create(int device_id, const std::string &name) {
+    if (device_id < 0 || name.empty()) return StateStatus::kInvalidArgument;
+    std::lock_guard<std::mutex> lock(namespaces_mutex_);
+    const auto key = NamespaceKey(device_id, name);
+    if (namespaces_.count(key)) return StateStatus::kInvalidState;
+    namespaces_.emplace(key, std::make_shared<StateNamespace>(device_id));
+    return StateStatus::kOk;
+  }
   static DeviceStateCache &Instance() {
     static DeviceStateCache cache;
     return cache;
@@ -448,6 +532,62 @@ class DeviceStateCache {
     std::shared_ptr<CachedState> state = GetOrCreateStateLocked(*entry, state_id, copy, &error);
     if (!state || !CopyToStateBuffers(*state, copy, &error)) {
       return StateStatus::kResourceError;
+    }
+    entry->transaction_epoch = NextStateEpoch();
+    return StateStatus::kOk;
+  }
+
+  StateStatus Ensure(int device_id, const std::string &name, const StateBinding &binding) {
+    if (device_id < 0 || name.empty() || binding.state_id.empty()) return StateStatus::kInvalidArgument;
+    size_t nbytes = 0;
+    if (!StateZeroInitializerBytes(binding, &nbytes)) {
+      return StateStatus::kInvalidArgument;
+    }
+    auto entry = GetOrCreate(device_id, name);
+    std::lock_guard<std::mutex> lock(entry->execution_mutex);
+    if (entry->released) return StateStatus::kInvalidState;
+    auto definition = entry->definitions.find(binding.state_id);
+    if (definition != entry->definitions.end() && !StateDefinitionMatches(definition->second, binding)) {
+      return StateStatus::kInvalidArgument;
+    }
+    if (entry->states.count(binding.state_id)) return StateStatus::kOk;
+    if (entry->initializers.count(binding.state_id)) return StateStatus::kInvalidState;
+    if (!EnsureAclInitialized()) return StateStatus::kResourceError;
+    std::string error;
+    if (!CreateStateLocked(*entry, binding.state_id, nullptr, nbytes, &error)) return StateStatus::kResourceError;
+    entry->definitions.emplace(
+        binding.state_id,
+        StateDefinition{binding.dtype, binding.shape, binding.reset_policy, binding.host_visibility, {}});
+    return StateStatus::kOk;
+  }
+
+  StateStatus Epoch(int device_id, const std::string &name, uint64_t *epoch) {
+    if (epoch == nullptr || device_id < 0 || name.empty()) return StateStatus::kInvalidArgument;
+    auto entry = Find(device_id, name);
+    if (!entry) return StateStatus::kNotFound;
+    std::lock_guard<std::mutex> lock(entry->execution_mutex);
+    if (entry->released) return StateStatus::kNotFound;
+    *epoch = entry->transaction_epoch;
+    return StateStatus::kOk;
+  }
+
+  StateStatus CommitSlices(int device_id, const std::string &name, uint64_t epoch, const StateSliceCopy *copies,
+                           size_t count) {
+    if (device_id < 0 || name.empty() || copies == nullptr || count == 0) return StateStatus::kInvalidArgument;
+    auto entry = Find(device_id, name);
+    if (!entry) return StateStatus::kNotFound;
+    std::lock_guard<std::mutex> lock(entry->execution_mutex);
+    if (entry->released || entry->transaction_epoch != epoch) return StateStatus::kInvalidState;
+    StateCopyPlan plan;
+    const auto status = PrepareStateCopies(*entry, copies, count, plan);
+    if (status != StateStatus::kOk) return status;
+    if (!CheckAcl(aclrtSetDevice(device_id), "aclrtSetDevice(commit)")) return StateStatus::kResourceError;
+    for (auto *state : plan.destinations) state->next_matches_current = false;
+    if (!CopyStateBatch(*entry, plan.staging)) return StateStatus::kResourceError;
+    for (auto *state : plan.destinations) std::swap(state->current, state->next);
+    entry->transaction_epoch = NextStateEpoch();
+    if (CopyStateBatch(*entry, plan.mirrors)) {
+      for (auto *state : plan.destinations) state->next_matches_current = true;
     }
     return StateStatus::kOk;
   }
@@ -542,17 +682,25 @@ class DeviceStateCache {
       }
       return existing->second;
     }
-    if (!CheckAcl(aclrtSetDevice(entry.device_id), "aclrtSetDevice")) {
-      *error = "failed to select device for state";
-      return nullptr;
-    }
+    return CreateStateLocked(entry, state_id, &initializer, nbytes, error);
+  }
+
+  std::shared_ptr<CachedState> CreateStateLocked(StateNamespace &entry, const std::string &state_id,
+                                                 const StateTensorCopy *initializer, size_t nbytes,
+                                                 std::string *error) {
     auto state = std::make_shared<CachedState>(entry.device_id);
     state->nbytes = nbytes;
-    if (!CheckAcl(aclrtMallocAlign32(&state->current, state->nbytes, ACL_MEM_MALLOC_HUGE_FIRST),
-                  "aclrtMallocAlign32(state current)") ||
-        !CheckAcl(aclrtMallocAlign32(&state->next, state->nbytes, ACL_MEM_MALLOC_HUGE_FIRST),
-                  "aclrtMallocAlign32(state next)") ||
-        !CopyToStateBuffers(*state, initializer, error)) {
+    if (!CheckAcl(aclrtSetDevice(entry.device_id), "aclrtSetDevice") ||
+        !CheckAcl(aclrtMallocAlign32(&state->current, nbytes, ACL_MEM_MALLOC_HUGE_FIRST), "allocate state") ||
+        !CheckAcl(aclrtMallocAlign32(&state->next, nbytes, ACL_MEM_MALLOC_HUGE_FIRST), "allocate state mirror")) {
+      *error = "failed to allocate state: " + state_id;
+      return nullptr;
+    }
+    if (initializer != nullptr) {
+      if (!CopyToStateBuffers(*state, *initializer, error)) return nullptr;
+    } else if (!CheckAcl(aclrtMemset(state->current, nbytes, 0, nbytes), "zero state") ||
+               !CheckAcl(aclrtMemset(state->next, nbytes, 0, nbytes), "zero state mirror")) {
+      *error = "failed to zero state: " + state_id;
       return nullptr;
     }
     entry.states.emplace(state_id, state);
@@ -574,16 +722,18 @@ class DeviceStateCache {
     std::shared_ptr<const void> zeros;
     std::vector<uint8_t> pageable_zeros;
     if (source.is_zero) {
-      zeros = PinnedZeroBuffer::Acquire(state.nbytes, error);
+      std::string pinned_error;
+      zeros = PinnedZeroBuffer::Acquire(state.nbytes, &pinned_error);
       if (zeros == nullptr) {
         // Pinned host memory is bounded by the process lock-memory limit.
-        ET_LOG(Info, "Ascend pinned zero buffer unavailable, using pageable zeros: %s", error->c_str());
+        ET_LOG(Info, "Ascend pinned zero buffer unavailable, using pageable zeros: %s", pinned_error.c_str());
         pageable_zeros.assign(state.nbytes, 0);
         data = pageable_zeros.data();
       } else {
         data = zeros.get();
       }
     }
+    state.next_matches_current = false;
     if (data == nullptr ||
         !CheckAcl(aclrtMemcpy(state.current, state.nbytes, data, state.nbytes, ACL_MEMCPY_HOST_TO_DEVICE),
                   "aclrtMemcpy(state current H2D)") ||
@@ -592,6 +742,7 @@ class DeviceStateCache {
       *error = "failed to initialize state buffers";
       return false;
     }
+    state.next_matches_current = true;
     return true;
   }
 
@@ -645,7 +796,9 @@ class StateExecution {
 
   void *Output(size_t argument_index) const {
     const auto iterator = output_by_argument_.find(argument_index);
-    return iterator == output_by_argument_.end() ? nullptr : iterator->second->state->next;
+    if (iterator == output_by_argument_.end()) return nullptr;
+    iterator->second->state->next_matches_current = false;
+    return iterator->second->state->next;
   }
 
   size_t Nbytes(size_t argument_index) const {
@@ -666,6 +819,7 @@ class StateExecution {
     for (PreparedState &prepared : states_) {
       if (HasOutput(*prepared.binding)) {
         std::swap(prepared.state->current, prepared.state->next);
+        prepared.state->next_matches_current = false;
       }
     }
   }
@@ -693,6 +847,11 @@ class StateExecution {
 
       const bool is_owner = binding.reset_owner && definition.reset_owner == current_owner;
       auto existing = state_namespace_->states.find(binding.state_id);
+      if (manifest.decoding && existing != state_namespace_->states.end() && binding.reset_policy == "never" &&
+          binding.host_visibility == "device_only") {
+        Bind(binding, existing->second);
+        continue;
+      }
       if (existing == state_namespace_->states.end() && binding.reset_policy == "on_prefill" && !is_owner) {
         *error = "on_prefill state was consumed before its reset owner: " + binding.state_id;
         return false;
@@ -738,15 +897,16 @@ class StateExecution {
         }
         state->reset_done = true;
       }
-      states_.push_back(PreparedState{&binding, std::move(state)});
-      PreparedState *prepared = &states_.back();
-      input_by_argument_.emplace(binding.current_input_arg, prepared);
-      // Skip output registration if next_output_arg is -1 (state not updated)
-      if (binding.next_output_arg != std::numeric_limits<size_t>::max()) {
-        output_by_argument_.emplace(binding.next_output_arg, prepared);
-      }
+      Bind(binding, std::move(state));
     }
     return true;
+  }
+
+  void Bind(const StateBinding &binding, std::shared_ptr<CachedState> state) {
+    states_.push_back(PreparedState{&binding, std::move(state)});
+    PreparedState *prepared = &states_.back();
+    input_by_argument_.emplace(binding.current_input_arg, prepared);
+    if (HasOutput(binding)) output_by_argument_.emplace(binding.next_output_arg, prepared);
   }
 
   std::shared_ptr<StateNamespace> state_namespace_;
@@ -1135,6 +1295,21 @@ class AscendBackend final : public BackendInterface {
       ET_LOG(Error, "Ascend manifest rejected: %s", error.c_str());
       return Error::DelegateInvalidCompatibility;
     }
+    auto expected_decoding = context.get_runtime_spec<const char *>("decoding_config_sha256");
+    if (expected_decoding.ok()) {
+      try {
+        if (!expected_decoding.get() || !manifest.decoding ||
+            DecodingFingerprint(*manifest.decoding) != expected_decoding.get()) {
+          ET_LOG(Error, "Package decoding contract differs from embedded PTE manifest");
+          return Error::DelegateInvalidCompatibility;
+        }
+      } catch (const std::exception &exception) {
+        ET_LOG(Error, "Invalid requested decoding contract: %s", exception.what());
+        return Error::DelegateInvalidCompatibility;
+      }
+    } else if (expected_decoding.error() != Error::NotFound) {
+      return expected_decoding.error();
+    }
     const char *method_name = context.get_method_name();
     size_t compile_delegate_index = 0;
     std::string spec_method;
@@ -1310,28 +1485,25 @@ class AscendBackend final : public BackendInterface {
       }
       return false;
     };
-    // Two invocation layouts reach the backend: one slot per manifest binding
-    // (explicit state contracts) or host-visible bindings only (module-buffer
-    // state, whose device_only slots ExecuTorch keeps inside the delegate).
-    const size_t argument_count = args.size();
-    if (argument_count != ExpectedArgumentCount(handle->manifest) &&
-        argument_count != HostArgumentCount(handle->manifest)) {
+    if (!IsValidArgumentCount(handle->manifest, args.size())) {
       return Error::InvalidArgument;
     }
-    // 校验素有输入 输出tensor
+    const auto valid_argument = [&](const IoBinding &binding, size_t nbytes) {
+      if (!requires_evalue(binding)) return true;
+      const size_t index = binding.et_arg_index;
+      return index < args.size() && args[index] != nullptr && ValidateTensor(binding, *args[index], nbytes);
+    };
     for (const IoBinding &binding : handle->manifest.inputs) {
       const size_t index = &binding - handle->manifest.inputs.data();
       const size_t nbytes = aclmdlGetInputSizeByIndex(handle->model_desc, index);
-      if (requires_evalue(binding) &&
-          (binding.et_arg_index >= args.size() || !ValidateTensor(binding, *args[binding.et_arg_index], nbytes))) {
+      if (!valid_argument(binding, nbytes)) {
         return Error::InvalidArgument;
       }
     }
     for (const IoBinding &binding : handle->manifest.outputs) {
       const size_t index = &binding - handle->manifest.outputs.data();
       const size_t nbytes = aclmdlGetOutputSizeByIndex(handle->model_desc, index);
-      if (requires_evalue(binding) &&
-          (binding.et_arg_index >= args.size() || !ValidateTensor(binding, *args[binding.et_arg_index], nbytes))) {
+      if (!valid_argument(binding, nbytes)) {
         return Error::InvalidArgument;
       }
     }
@@ -1602,6 +1774,41 @@ StateStatus ReleaseStateNamespace(int device_id, const char *state_namespace) {
     return StateStatus::kInvalidArgument;
   }
   return DeviceStateCache::Instance().Release(device_id, state_namespace);
+}
+
+StateStatus EnsureDeviceState(int device_id, const char *state_namespace, const char *state_id,
+                              const StateTensorLayout &layout) {
+  if (!state_namespace || !state_id || !layout.dtype || !layout.shape || layout.rank == 0)
+    return StateStatus::kInvalidArgument;
+  StateBinding binding;
+  binding.state_id = state_id;
+  binding.dtype = layout.dtype;
+  binding.shape.assign(layout.shape, layout.shape + layout.rank);
+  binding.reset_policy = "never";
+  binding.host_visibility = "device_only";
+  return DeviceStateCache::Instance().Ensure(device_id, state_namespace, binding);
+}
+
+StateStatus CreateStateNamespace(int device_id, const char *state_namespace) {
+  if (!state_namespace) return StateStatus::kInvalidArgument;
+  return DeviceStateCache::Instance().Create(device_id, state_namespace);
+}
+
+StateStatus GetStateEpoch(int device_id, const char *state_namespace, uint64_t *epoch) {
+  if (!state_namespace) return StateStatus::kInvalidArgument;
+  return DeviceStateCache::Instance().Epoch(device_id, state_namespace, epoch);
+}
+
+StateStatus CommitStateSlices(int device_id, const char *state_namespace, uint64_t expected_epoch,
+                              const StateSliceCopy *copies, size_t count) {
+  if (!state_namespace) return StateStatus::kInvalidArgument;
+  try {
+    return DeviceStateCache::Instance().CommitSlices(device_id, state_namespace, expected_epoch, copies, count);
+  } catch (const std::bad_alloc &) {
+    return StateStatus::kResourceError;
+  } catch (const std::length_error &) {
+    return StateStatus::kInvalidArgument;
+  }
 }
 
 }  // namespace executorch_npu

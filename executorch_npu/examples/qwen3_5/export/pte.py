@@ -35,9 +35,7 @@ def register_chunk_gdn_converter(proto_library: Path | None = None) -> None:
         register_fx_node_ge_converter,
     )
 
-    # The caller opts in to this CANN 9.1 registration shim. Do not query
-    # get_registered_ir_def here: its TorchAir session is initialized later,
-    # during lowering. The converter's ge.custom_op validates the IR then.
+    # Register the CANN operator before lowering the graph.
     if proto_library is None:
         proto_library = (
             Path(__file__).resolve().parents[3]
@@ -72,7 +70,13 @@ def register_chunk_gdn_converter(proto_library: Path | None = None) -> None:
             raise ValueError(
                 "ChunkGDR requires beta, initial_state, lengths and explicit scale"
             )
-        return ge.custom_op(
+        operation = ge.custom_op
+        if os.environ.get("EXECUTORCH_NPU_HOST_ONLY") == "1":
+            # Host-only lowering has no device session for TorchAir's IR lookup.
+            from torchair._ge_concrete_graph.compat_ir import ge_op
+
+            operation = ge_op
+        return operation(
             "ChunkGatedDeltaRule",
             inputs={
                 "query": query,
@@ -102,9 +106,15 @@ def main() -> None:
         default=os.environ.get("EXECUTORCH_NPU_HOST_ONLY", "0") == "1",
         help="compile PTE without binding a physical NPU",
     )
+    from examples.common.dflash_cli import add_provider, compile_dflash
+
+    add_provider(parser)
     args = parser.parse_args()
     if args.host_only:
         os.environ["EXECUTORCH_NPU_HOST_ONLY"] = "1"
+
+    if compile_dflash(args):
+        return
 
     from examples.common.export import compile_pte
     from examples.qwen3_5.model import modeling  # noqa: F401

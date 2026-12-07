@@ -44,7 +44,7 @@ if [ "$configure_status" -ne 0 ]; then
 fi
 
 cmake --build "$CANN_ET_BUILD_DIR" -j"$CANN_ET_BUILD_JOBS" \
-  --target executorch_npu_stateful_runner executorch_npu_runner
+  --target executorch_npu_stateful_runner executorch_npu_runner executorch_npu_dflash_runner
 build_status=$?
 echo "[$(date "+%F %T")] BUILD_EXIT=$build_status"
 ls -la "$CANN_ET_BUILD_DIR/executorch_npu_stateful_runner" 2>&1

@@ -4,6 +4,8 @@
 
 Sliding/full attention；导出prefill提供sliding_mask与full_mask。
 
+通过 `--provider dflash` 启用投机推理，完整命令见 [DFlash 导出和运行](../../docs/dflash.md)。
+
 ## 目录
 
 - `model/`：模型配置与前向实现；两个模型的Cache实现在 `examples/common/cache.py`。

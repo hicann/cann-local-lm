@@ -113,6 +113,8 @@ StateStatus ReleaseStateNamespace(
 状态按 `(device_id, state_namespace, state_id)` 隔离。Backend使用current/next
 双缓冲，只有执行成功后才提交状态交换。状态协议见 [产物协议](protocol.md)。
 
+DFlash runner 用 `CreateStateNamespace` 为请求分配独立的命名空间，再用 `EnsureDeviceState` 创建目标和草稿上下文所需的设备缓冲区。在验证一块候选前，runner 通过 `GetStateEpoch` 记录状态版本。验证后，`CommitStateSlices` 使用该版本将已接受位置的状态切片一并提交。请求结束时调用 `ReleaseStateNamespace`。
+
 ## Compatibility metadata
 
 `compatibility.json` 由构建过程生成，记录：

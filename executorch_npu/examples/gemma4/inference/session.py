@@ -15,7 +15,7 @@ from examples.common.inference import main as session_main
 
 def main() -> None:
     session_main(
-        Path(os.environ["MODEL_PATH"]),
+        os.environ.get("MODEL_PATH"),
         Path(os.environ.get("PTE_DIR", "/tmp/gemma4_executorch_npu/pte")),
         min_prefill_len=2,
         mask_window=512,

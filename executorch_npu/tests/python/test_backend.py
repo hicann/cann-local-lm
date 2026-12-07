@@ -503,7 +503,13 @@ def test_compilation_failure_restores_delegate_environment(monkeypatch) -> None:
     assert outputs and not outputs[0].parent.exists()
 
 
-def test_preprocess_adds_backend_owned_dynamic_input_shape(monkeypatch) -> None:
+@pytest.mark.parametrize("host_only", [True, False])
+def test_preprocess_adds_backend_owned_dynamic_input_shape(
+    monkeypatch, host_only
+) -> None:
+    from unittest.mock import patch
+
+    monkeypatch.setenv("EXECUTORCH_NPU_HOST_ONLY", str(int(host_only)))
     _mock_ge_initialization(monkeypatch)
     compiler = _FakeOfflineCompiler()
     monkeypatch.setattr(delegate_adapter, "_load_torch_delegate", _fake_torch_delegate)
@@ -525,8 +531,11 @@ def test_preprocess_adds_backend_owned_dynamic_input_shape(monkeypatch) -> None:
         acl_soc_name="Ascend910_9362",
     ).to_compile_specs()
 
-    result = AscendBackend.preprocess(exported, specs)
-
+    with patch.object(
+        delegate_adapter, "torchair_reshape_inference"
+    ) as reshape_adapter:
+        result = AscendBackend.preprocess(exported, specs)
+    assert reshape_adapter.return_value.__enter__.called is host_only
     assert compiler.build_options == {"input_shape": "2~4,4"}
     manifest = read_manifest_payload(result.processed_bytes)
     assert manifest["io_contract"]["inputs"][0]["shape"] == [-1, 4]

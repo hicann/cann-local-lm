@@ -52,9 +52,13 @@ spec = importlib.util.find_spec("torch")
 if spec and spec.submodule_search_locations:
     libraries.append(str(Path(next(iter(spec.submodule_search_locations))) / "lib"))
 libraries.append(str(Path(sys.prefix) / "lib"))
-print(":".join(p for p in libraries if Path(p).is_dir()))
 spec = importlib.util.find_spec("executorch")
-flatc = Path(next(iter(spec.submodule_search_locations))) / "data/bin/flatc" if spec and spec.submodule_search_locations else None
+flatc = None
+if spec and spec.submodule_search_locations:
+    sdk = Path(next(iter(spec.submodule_search_locations)))
+    libraries.append(str(sdk / "lib"))
+    flatc = sdk / "data/bin/flatc"
+print(":".join(p for p in libraries if Path(p).is_dir()))
 print(str(flatc) if flatc and flatc.is_file() else "-")
 PYTHON
 ) || return

@@ -32,6 +32,20 @@ def test_published_schema_matches_the_typed_contract(schema):
     Draft202012Validator.check_schema(schema)
 
 
+def test_dflash_writer_upgrades_legacy_abi(schema):
+    from test_dflash_package import compiled_config
+
+    legacy = make_manifest()
+    legacy["decoding"] = compiled_config().model_dump(exclude_none=True)
+    manifest = Manifest.model_validate(legacy)
+    assert manifest.runtime_protocol.artifact_abi == 1
+    payload = read_manifest_payload(manifest.to_bytes())
+    assert payload["runtime_protocol"]["artifact_abi"] == 2
+    Draft202012Validator(schema).validate(payload)
+    with pytest.raises(ValidationError):
+        Draft202012Validator(schema).validate(legacy)
+
+
 def test_published_schema_accepts_serialized_double_buffer_state(schema):
     data = make_manifest()
     data["state"]["bindings"] = [

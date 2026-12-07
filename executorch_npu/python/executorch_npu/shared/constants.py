@@ -13,6 +13,18 @@ from typing import Final
 BACKEND_ID: Final[str] = "AscendBackend"
 FRAMING_MAGIC: Final[bytes] = b"ASCD"
 FRAMING_VERSION: Final[int] = 1
+DFLASH_ARTIFACT_ABI: Final = 2
 PTD_FILE_TAG: Final[str] = "ascend.weights.package.ge_aot"
 WEIGHT_ALIGNMENT: Final[int] = 32
 MAX_MANIFEST_BYTES: Final[int] = 1024 * 1024
+DISCOVERY_MANIFEST_KEY: Final[str] = "ascend.speculative.manifest"
+TOKENIZER_VOCAB_FILES: Final = (
+    "tokenizer.model",
+    "spiece.model",
+    "sentencepiece.bpe.model",
+    "vocab.json",
+    "vocab.txt",
+    "merges.txt",
+    "added_tokens.json",
+    "special_tokens_map.json",
+)

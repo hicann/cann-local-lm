@@ -33,6 +33,7 @@ add_library(
 add_library(
   executorch_npu_manifest STATIC
   runtime/manifest.cpp
+  runtime/decoding.cpp
 )
 target_include_directories(
   executorch_npu_manifest PUBLIC
@@ -141,6 +142,14 @@ if(EXECUTORCH_NPU_BUILD_RUNTIME)
 
   if(EXECUTORCH_NPU_BUILD_RUNNER)
     add_executable(
+      executorch_npu_dflash_runner
+      tools/ascend_dflash_runner.cpp tools/dflash_package.cpp tools/dflash_decode.cpp
+    )
+    target_link_libraries(
+      executorch_npu_dflash_runner PRIVATE executorch_npu_backend executorch_npu::executorch_runtime
+    )
+    target_compile_options(executorch_npu_dflash_runner PRIVATE -Wall -Wextra -Werror)
+    add_executable(
       executorch_npu_runner tools/ascend_runner.cpp
     )
     target_link_libraries(
@@ -168,6 +177,44 @@ if(EXECUTORCH_NPU_BUILD_RUNTIME)
 endif()
 
 if(BUILD_TESTING)
+  if(EXECUTORCH_NPU_BUILD_RUNTIME)
+    # Memory-backed ACL calls exercise the real state cache without an NPU.
+    add_executable(
+      executorch_npu_state_transaction_test
+      tests/cpp/test_state_transaction.cpp runtime/sha256.cpp
+    )
+    target_include_directories(
+      executorch_npu_state_transaction_test SYSTEM PRIVATE
+      "${ASCEND_HOME_PATH}/include" ${EXECUTORCH_NPU_EXECUTORCH_INCLUDE_DIRS}
+    )
+    target_compile_definitions(
+      executorch_npu_state_transaction_test PRIVATE C10_USING_CUSTOM_GENERATED_MACROS
+    )
+    target_link_libraries(
+      executorch_npu_state_transaction_test PRIVATE
+      executorch_npu_manifest executorch_npu::executorch_runtime
+      "${ASCENDCL_LIBRARY}" OpenSSL::Crypto
+    )
+    target_compile_options(
+      executorch_npu_state_transaction_test PRIVATE
+      -Wall -Wextra -Werror -UNDEBUG -fexceptions
+    )
+    foreach(symbol
+      _Znwm
+      aclInit aclrtSetDevice aclrtCreateStream aclrtDestroyStream aclrtMallocAlign32
+      aclrtFree aclrtMallocHost aclrtFreeHost aclrtMemset aclrtMemcpy aclrtMemcpyAsync aclrtSynchronizeStream
+    )
+      target_link_options(executorch_npu_state_transaction_test PRIVATE "LINKER:--wrap=${symbol}")
+    endforeach()
+    add_test(
+      NAME executorch_npu_state_transaction_test
+      COMMAND executorch_npu_state_transaction_test
+    )
+  endif()
+  add_executable(executorch_npu_dflash_test tests/cpp/test_dflash.cpp tools/dflash_decode.cpp)
+  target_include_directories(executorch_npu_dflash_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tools")
+  target_compile_options(executorch_npu_dflash_test PRIVATE -Wall -Wextra -Werror -UNDEBUG)
+  add_test(NAME executorch_npu_dflash_test COMMAND executorch_npu_dflash_test)
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/test_session_sampling.cpp")
     add_executable(
       executorch_npu_session_sampling_test tests/cpp/test_session_sampling.cpp
@@ -254,6 +301,8 @@ if(BUILD_TESTING)
 endif()
 
 install(DIRECTORY runtime/include/ DESTINATION include)
+install(DIRECTORY "${EXECUTORCH_NPU_NLOHMANN_JSON_INCLUDE_DIR}/nlohmann" DESTINATION include)
+install(FILES third_party/nlohmann_json/LICENSE.MIT DESTINATION include/nlohmann)
 install(TARGETS executorch_npu_manifest ARCHIVE DESTINATION lib)
 if(TARGET executorch_npu_backend)
   install(TARGETS executorch_npu_backend ARCHIVE DESTINATION lib)
@@ -261,7 +310,7 @@ endif()
 
 if(EXECUTORCH_NPU_BUILD_RUNNER)
   install(
-    TARGETS executorch_npu_runner executorch_npu_stateful_runner
+    TARGETS executorch_npu_runner executorch_npu_stateful_runner executorch_npu_dflash_runner
     RUNTIME DESTINATION bin
   )
 endif()

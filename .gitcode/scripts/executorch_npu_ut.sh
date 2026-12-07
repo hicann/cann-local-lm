@@ -15,7 +15,7 @@
 #
 # 内容: pytest tests/python 全量 (19 文件, P0+P1);
 #       设备相关用例内建 skipif(not torch.npu.is_available()) 自动跳过, 无需 NPU;
-#       torch_npu 装不上/不可 import 时自动降级跳过 3 个 P1 融合模型文件。
+#       torch_npu 不可导入时跳过依赖它的融合模型文件和 DFlash Gemma 用例。
 # 说明: 复用 ARM ndk 镜像条目, python 依赖栈运行时安装 (.venv_ci):
 #       torch 2.11.0+cpu / executorch 1.5.0 / transformers 5.17.0 / torch-npu 2.11.0
 #       / pytest / jsonschema / pydantic / psutil (均已验证华为云或 pytorch 源可得)。
@@ -79,11 +79,12 @@ export PYTHONPATH="${PWD}/python:${PWD}"
 
 TORCH_NPU_SKIP=()
 if ! "${VENV_PY}" -c "import torch_npu" >/dev/null 2>&1; then
-    echo "  [!] torch_npu 不可用, 跳过 P1 融合模型用例 (qwen3_5_fused/gemma4_fused)"
+    echo "  [!] torch_npu 不可用，跳过依赖该扩展的融合模型和 DFlash Gemma 用例"
     TORCH_NPU_SKIP=(
         --ignore=tests/python/test_qwen3_5_fused_model.py
         --ignore=tests/python/test_qwen3_5_fused_gdn.py
         --ignore=tests/python/test_gemma4_fused_model.py
+        --deselect=tests/python/test_dflash.py::test_dflash2_shares_gemma_weights_with_draft_embedding_and_logit_scales
     )
 fi
 

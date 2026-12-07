@@ -4,6 +4,8 @@ English | [简体中文](README.md)
 
 Full/linear attention; the exported prefill provides full_mask, and the linear layers maintain state.
 
+To enable speculative decoding, pass `--provider dflash`. See [Export and run with DFlash](../../docs/dflash_en.md).
+
 ## Directories
 
 - `model/`: model configuration and forward implementation; the Cache implementation for both models is in `examples/common/cache.py`.

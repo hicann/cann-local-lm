@@ -26,7 +26,7 @@ ASCD | uint16_le framing_version=1 | uint32_le json_length | UTF-8 JSON
 
 v1协议约束：
 
-- `runtime_protocol.version=1`，`artifact_abi=1`。
+- `runtime_protocol.version=1`。普通导出使用 `artifact_abi=1`。新导出的 DFlash 包中，每个委托都使用 `artifact_abi=2`，包括用于发现模型包的 prefill 清单。仅支持 ABI 1 的运行时会在加载委托时拒绝 ABI 2。当前运行时也可以读取早期使用 ABI 1 的 DFlash 清单并执行其解码契约。
 - `runtime_protocol.name=AscendBackend`。
 - OM作为PTE内部命名数据保存，外部权重作为PTD命名数据保存。
 - OM和权重组均记录完整的SHA-256摘要及逻辑字节长度。
@@ -47,3 +47,8 @@ ACL描述符可能为边界张量提供别名：输入使用 `arg_<index>`，输
 `state_next` 输出；如果该委托后端不更新状态，则使用 `next_output_arg=-1`。运行时以
 `(device_id, state_namespace, state_id)` 作为状态键。`on_prefill` 只允许有一个重置
 所有者；`explicit` 只能通过公开状态API重置；`device_only` 状态不会复制回主机。
+
+清单为所有绑定保留 `et_arg_index`。PTE 的 `DelegateCall` 可以省略参数列表末尾的
+`device_only` 状态槽。普通张量和 `synchronized` 状态仍须出现在清单声明的位置。
+
+DFlash 包的各个委托清单带有可选的 `decoding` 字段，记录 `provider=dflash`、草稿块长度、验证宽度、方法名和状态切片提交规则。PTE 的命名数据 `ascend.speculative.manifest` 保存带 ASCD 头的 prefill 清单，供 runner 在加载图之前读取。普通包省略此字段，继续使用既有方法和产物布局。见 [DFlash 投机推理](dflash.md)。

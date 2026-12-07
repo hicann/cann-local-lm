@@ -28,6 +28,7 @@
 | [源码构建](build.md) | 构建依赖、`build.sh`、wheel产物和安装验证 |
 | [模型导出](export.md) | CPU Torch、TorchAir、torch-delegate、动态shape、PTE/PTD生成 |
 | [C++ 运行](runtime.md) | C++ 编译依赖、设备运行依赖、Module加载和执行 |
+| [DFlash 投机推理](dflash.md) | Gemma4 和 Qwen3.5 的 DFlash 导出、参数和会话命令 |
 | [故障排查](troubleshooting.md) | 按构建、导出、C++ 编译和NPU运行分类的问题 |
 
 ## 参考文档

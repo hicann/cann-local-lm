@@ -13,7 +13,12 @@ import threading
 import time
 from collections import Counter
 from pathlib import Path
-from typing import Mapping
+from typing import Mapping, TYPE_CHECKING
+
+
+if TYPE_CHECKING:
+    from torch import Tensor
+    from torch.export import ExportedProgram
 
 
 # Serializes the install -> to_edge -> restore window of the EP-release shim
@@ -103,20 +108,62 @@ def _release_eps_after_edge(exported: dict) -> object:
     return restore
 
 
-def _dedup_cross_method_weights(exported: dict) -> int:
-    """Share byte-identical weight storages across methods' ExportedPrograms.
-
-    prefill/decode PT2s embed the same LLM weights; torch.export.load
-    materializes an independent copy per EP. For each tensor pair (same key,
-    shape, dtype, contiguous) verified byte-equal, re-point the later EP's
-    tensor onto the reference storage in place (tensor.set_), so every
-    reference holder sees shared storage and the duplicate pages are freed.
-    Returns bytes freed. Verified: qwen mm pair 3.92GB -> 2.61GB cur RSS,
-    state_dict/range_constraints intact.
-    """
-    import gc
-
+def _owns_contiguous_cpu_storage(tensor: Tensor) -> bool:
     import torch
+
+    return (
+        tensor.device.type == "cpu"
+        and tensor.layout == torch.strided
+        and not tensor.is_quantized
+        and not tensor.is_conj()
+        and not tensor.is_neg()
+        and tensor.is_contiguous()
+        and tensor.storage_offset() == 0
+        and tensor.untyped_storage().nbytes() == tensor.numel() * tensor.element_size()
+    )
+
+
+def _share_weight_storages(
+    reference: Mapping[str, Tensor], weights: Mapping[str, Tensor]
+) -> int:
+    """Rebind matching byte-identical weights to the reference storage."""
+    import torch
+
+    shared = 0
+    for name, tensor in weights.items():
+        ref = reference.get(name)
+        if (
+            ref is None
+            or ref.shape != tensor.shape
+            or ref.dtype != tensor.dtype
+            or not _owns_contiguous_cpu_storage(ref)
+            or not _owns_contiguous_cpu_storage(tensor)
+            or tensor.is_set_to(ref)
+        ):
+            continue
+
+        ref_bytes = ref.detach().view(-1).view(torch.uint8)
+        tensor_bytes = tensor.detach().view(-1).view(torch.uint8)
+        if not torch.equal(ref_bytes, tensor_bytes):
+            continue
+        del ref_bytes, tensor_bytes
+
+        requires_grad = tensor.requires_grad
+        if requires_grad:
+            tensor.requires_grad_(False)
+        try:
+            with torch.no_grad():
+                tensor.set_(ref.untyped_storage(), 0, ref.size(), ref.stride())
+        finally:
+            if requires_grad:
+                tensor.requires_grad_(True)
+        shared += ref.numel() * ref.element_size()
+    return shared
+
+
+def _dedup_cross_method_weights(exported: dict) -> int:
+    """Share weights across the ExportedPrograms loaded for joint compilation."""
+    import gc
 
     def sd_bytes(ep) -> int:
         return sum(t.numel() * t.element_size() for t in ep.state_dict.values())
@@ -125,39 +172,9 @@ def _dedup_cross_method_weights(exported: dict) -> int:
     if len(names) < 2:
         return 0
     ref_sd = exported[names[0]].state_dict
-    freed = 0
-    for name in names[1:]:
-        sd = exported[name].state_dict
-        for key, tensor in sd.items():
-            ref = ref_sd.get(key)
-            if (
-                ref is not None
-                and ref is not tensor
-                and ref.shape == tensor.shape
-                and ref.dtype == tensor.dtype
-                and ref.is_contiguous()
-                and tensor.is_contiguous()
-                # A contiguous view with a non-zero storage offset (or one
-                # sitting inside an oversized storage) would pass the guards
-                # above, while set_(storage, 0, ...) reads from the storage
-                # start - silent weight corruption. Require the reference to
-                # own its storage exactly (also avoids pinning a larger
-                # underlying storage alive).
-                and ref.storage_offset() == 0
-                and ref.untyped_storage().nbytes() == ref.numel() * ref.element_size()
-                and torch.equal(ref, tensor)
-            ):
-                # set_ is an in-place op; autograd rejects it on leaf
-                # tensors that require grad (EPs exported from modules with
-                # trainable params). Toggle the flag off/on around the swap.
-                wanted = tensor.requires_grad
-                if wanted:
-                    tensor.requires_grad_(False)
-                with torch.no_grad():
-                    tensor.set_(ref.untyped_storage(), 0, ref.size(), ref.stride())
-                if wanted:
-                    tensor.requires_grad_(True)
-                freed += ref.numel() * ref.element_size()
+    freed = sum(
+        _share_weight_storages(ref_sd, exported[name].state_dict) for name in names[1:]
+    )
     if freed:
         gc.collect()
         _malloc_trim()
@@ -231,5 +248,153 @@ def compile_pte(
             write_s=time.perf_counter() - compiled,
             total_s=time.perf_counter() - started,
         )
+    print(pte)
+    return pte
+
+
+def write_method_signature(program, output: Path):
+    """Record flattened tensor ABI without reloading a saved copy of the weights."""
+    import json
+
+    nodes = {node.name: node for node in program.graph_module.graph.nodes}
+
+    def describe(name):
+        value = nodes[str(name)].meta["val"]
+        return {
+            "name": str(name),
+            "dtype": str(value.dtype).removeprefix("torch."),
+            "shape": [dim if isinstance(dim, int) else str(dim) for dim in value.shape],
+        }
+
+    signature = {
+        "inputs": [describe(name) for name in program.graph_signature.user_inputs],
+        "outputs": [describe(name) for name in program.graph_signature.user_outputs],
+    }
+    output.with_suffix(".signature.json").write_text(
+        json.dumps(signature, indent=2) + "\n"
+    )
+
+
+def _frozen_parameters(program: ExportedProgram) -> dict[str, Tensor]:
+    weights = program.state_dict
+    return {
+        name: weights[name]
+        for name in program.graph_signature.parameters
+        if not weights[name].requires_grad
+    }
+
+
+def _dflash_delegate_parameters(program: ExportedProgram) -> dict[str, Tensor]:
+    from executorch.exir.lowered_backend_module import LoweredBackendModule
+
+    from executorch_npu.shared.constants import BACKEND_ID
+
+    for module in program.graph_module.modules():
+        if isinstance(module, LoweredBackendModule) and module.backend_id == BACKEND_ID:
+            return _frozen_parameters(module.original_module)
+    return {}
+
+
+def _lower_dflash_method(
+    name,
+    path,
+    decoding,
+    state_contract,
+    *,
+    reference: Mapping[str, Tensor] | None = None,
+):
+    import torch
+    from executorch.exir import to_edge_transform_and_lower
+
+    from executorch_npu import (
+        AscendCompileOptions,
+        AscendPartitioner,
+        aten_edge_compile_config,
+    )
+
+    options = AscendCompileOptions(
+        method_name=name,
+        delegate_index=0,
+        role="inference",
+        acl_soc_name=decoding.package.soc,
+        offline_build_options={"ge.exec.precision_mode_v2": "origin"},
+        state_io_contract=state_contract,
+        decoding=decoding,
+    )
+    exported = {name: torch.export.load(path)}
+    if reference:
+        shared = _share_weight_storages(reference, _frozen_parameters(exported[name]))
+        if shared:
+            _malloc_trim()
+            print(
+                f"[DEDUP] DFlash {name}: {shared / 2**30:.2f} GiB shared before lowering"
+            )
+    with _EDGE_SHIM_LOCK:
+        restore = _release_eps_after_edge(exported)
+        try:
+            manager = to_edge_transform_and_lower(
+                exported,
+                partitioner={name: [AscendPartitioner(options.to_compile_specs())]},
+                compile_config=aten_edge_compile_config(),
+            )
+        finally:
+            restore()
+    program = manager.exported_program(name)
+    if reference:
+        # ExecuTorch retains the delegate's original program for PTE emission.
+        # Share any matching storage recreated during Edge conversion as well.
+        shared = _share_weight_storages(reference, _dflash_delegate_parameters(program))
+        if shared:
+            _malloc_trim()
+    return program
+
+
+def compile_dflash_pte(
+    methods: Mapping[str, Path],
+    output_dir: Path,
+    *,
+    decoding,
+    state_contracts: Mapping[str, dict],
+    register_npu_ops: bool = True,
+) -> Path:
+    """Compile the DFlash methods sequentially into one PTE and a shared PTD."""
+    import gc
+
+    from executorch.exir import EdgeProgramManager
+
+    from executorch_npu import aten_edge_compile_config
+    from executorch_npu.backend import compilation_session
+
+    if decoding.package is None or set(decoding.methods.values()) != set(methods):
+        raise ValueError("DFlash compilation requires a complete package contract")
+    if methods.keys() != state_contracts.keys():
+        raise ValueError("each compiled DFlash method needs its state I/O contract")
+    if register_npu_ops:
+        import torch_npu  # noqa: F401
+        import torchair.ops._npu_fused_infer_attention_score_v2  # noqa: F401
+
+    lowered = {}
+    target_parameters: dict[str, Tensor] = {}
+    draft_method = decoding.methods["draft_block"]
+    with compilation_session():
+        for name, path in methods.items():
+            target_method = name != draft_method
+            lowered[name] = _lower_dflash_method(
+                name,
+                path,
+                decoding,
+                state_contracts[name],
+                reference=target_parameters if target_method else None,
+            )
+            if target_method and not target_parameters:
+                target_parameters = _dflash_delegate_parameters(lowered[name])
+            gc.collect()
+    manager = EdgeProgramManager(lowered, compile_config=aten_edge_compile_config())
+    program = manager.to_executorch()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    pte = output_dir / "model.pte"
+    with pte.open("wb") as stream:
+        program.write_to_file(stream)
+    program.write_tensor_data_to_file(output_dir)
     print(pte)
     return pte

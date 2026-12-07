@@ -152,7 +152,7 @@ cd /path/to/cann-local-lm
 
 # 1. torch-delegate：仓内源码构建（build.sh 自动创建 .venv [torch 2.9.0+cpu] + 编译 whl）
 mkdir -p deps && cp -a torch_delegate deps/torch-delegate
-cd deps/torch-delegate && ./build.sh && .venv/bin/pip install --no-deps output/package/torch_delegate-*.whl
+(cd deps/torch-delegate && ./build.sh && .venv/bin/pip install --no-deps output/package/torch_delegate-*.whl)
 
 # 2. torchair（二选一）：
 ```
@@ -163,6 +163,7 @@ cd deps/torch-delegate && ./build.sh && .venv/bin/pip install --no-deps output/p
 # .venv/bin/pip 即上一步 torch-delegate build.sh 创建的 P1 venv
 cd /path/to/cann-local-lm
 git clone https://gitcode.com/Ascend/torchair.git deps/torchair
+(
 cd deps/torchair
 
 # ⚠️ 两个变量都要设，且不能用 realpath：
@@ -179,9 +180,10 @@ PYTHON_BIN_PATH="$VENV_PY" TARGET_PYTHON_PATH="$VENV_PY" bash build.sh -c
 # 装 whl（--no-deps 避免 pip 拉入 torch_npu；torchair 运行时依赖需手动补）
 ../torch-delegate/.venv/bin/pip install --no-deps output/torchair-*.whl
 ../torch-delegate/.venv/bin/pip install packaging cloudpickle
+)
 ```
 
-> **验证 configure 选对 torch**：构建后 `cat tools/TORCH_VERSION` 应为 `20900`（torch 2.9.0）。若为 `20701`（torch 2.7.1）说明命中了系统 python 的 torch，`_torchair.so` ABI 不匹配，import 时报 `undefined symbol: _ZN2at14RecordFunction6beforeEPKcl`——需清除 `tools/TORCH_VERSION` 缓存后用正确的 `PYTHON_BIN_PATH` 重新构建。
+> **验证 configure 选对 torch**：构建后 `cat deps/torchair/tools/TORCH_VERSION` 应为 `20900`（torch 2.9.0）。若为 `20701`（torch 2.7.1）说明命中了系统 python 的 torch，`_torchair.so` ABI 不匹配，import 时报 `undefined symbol: _ZN2at14RecordFunction6beforeEPKcl`——需清除 `deps/torchair/tools/TORCH_VERSION` 缓存后用正确的 `PYTHON_BIN_PATH` 重新构建。
 
 **方式 B：从 torch_npu whl 提取**（`.so` 来自 torch_npu 官方构建，须匹配 torch 版本）
 

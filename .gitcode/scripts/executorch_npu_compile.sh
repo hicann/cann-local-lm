@@ -32,6 +32,13 @@ cd "${WORKSPACE}/executorch_npu" || exit 1
 
 HUAWEI_INDEX="https://repo.huaweicloud.com/repository/pypi/simple"
 
+# 统一镜像 B 预烘 venv (/opt/venv_executorch: torch 2.11.0+cpu / executorch 1.5.0 / transformers 5.17.0 /
+# torch-npu 2.11.0.post3 / pytest 等, 官方正式版). 存在则零下载, 否则回退原有运行时安装逻辑.
+if [ -d /opt/venv_executorch/bin ]; then
+    export PATH=/opt/venv_executorch/bin:${PATH}
+    VENV_PY=/opt/venv_executorch/bin/python3
+    echo "[INFO] using baked executorch venv: /opt/venv_executorch ($(python3 -c 'import torch;print(torch.__version__)' 2>/dev/null))"
+else
 # 1) venv + 基础构建依赖 (build.sh 经 command -v python 取 venv python)
 python3 -m venv .venv_ci || { echo "deps FAIL: venv"; exit 1; }
 VENV_PY="${PWD}/.venv_ci/bin/python3"
@@ -76,6 +83,8 @@ if ! timeout 600 "${VENV_PY}" -m pip install -q "torch==2.11.0+cpu" ${TORCH_ARGS
 fi
 if ! timeout 600 "${VENV_PY}" -m pip install -q "executorch==1.5.0" -i "${HUAWEI_INDEX}"; then
     echo "deps FAIL: executorch"; exit 1
+fi
+
 fi
 
 # 5) 构建 (cmake + ctest C++ LLT + wheel), 840s 硬兜底

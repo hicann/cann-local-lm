@@ -45,6 +45,13 @@ set +e
 
 cd "${WORKSPACE}/torch_delegate" || exit 1
 
+# 统一镜像 A 预烘 venv (/opt/venv_td: torch 2.9.0+cpu, 与仓库 requirements.txt/build.conf 声明一致)
+# 存在则零下载, 否则回退下方原有运行时安装逻辑 (镜像未就绪时行为不变)
+if [ -d /opt/venv_td/bin ]; then
+    export PATH=/opt/venv_td/bin:${PATH}
+    echo "[INFO] using baked td venv: /opt/venv_td ($(python3 -c 'import torch;print(torch.__version__)' 2>/dev/null))"
+fi
+
 # Python 模式探测: 系统 torch 2.9.x → system_python; 否则 build_test.sh 走 .venv
 PY_FLAGS=""
 TEST_PY="python3"

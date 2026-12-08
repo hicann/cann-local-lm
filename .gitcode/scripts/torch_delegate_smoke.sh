@@ -75,7 +75,17 @@ fi
 # 2) 环境准备 (产品脚本 prepare_env.sh, 不修改): venv_test + torch/torch_npu/triton + whl
 if [ $RET -eq 0 ]; then
     cd examples || RET=1
-    if ! timeout 900 bash prepare_env.sh; then
+    # 统一镜像 S 预烘 venv (/opt/venv_smoke: torch 2.9.0+cpu / torch_npu 2.9.0 / triton 3.5.0 / triton-ascend 3.2.1 /
+    # examples/requirements.txt, 与 td 的 torch 版本一致). 存在则仅安装本轮 whl, 否则回退 prepare_env.sh.
+    if [ -d /opt/venv_smoke/bin ]; then
+        source /opt/venv_smoke/bin/activate
+        ln -sfn /opt/venv_smoke venv_test
+        echo "[INFO] using baked smoke venv: /opt/venv_smoke ($(python3 -c 'import torch;print(torch.__version__)' 2>/dev/null))"
+        if ! pip install -q ../output/package/torch_delegate-*.whl --no-deps --force-reinstall; then
+            echo "SMOKE FAIL: 安装 torch_delegate whl 失败"
+            RET=1
+        fi
+    elif ! timeout 900 bash prepare_env.sh; then
         echo "SMOKE FAIL: prepare_env.sh 失败"
         RET=1
     fi

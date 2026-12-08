@@ -55,6 +55,15 @@ gcc --version
 source /home/jenkins/Ascend/cann/bin/setenv.bash
 set +e
 
+# 统一镜像 A 预烘 venv (/opt/venv_td: torch 2.9.0+cpu + torch_delegate/requirements.txt): 主仓 Python UT (tests/python/dopt_lm 等)
+# 在模块顶层 import torch, 旧 lv6 镜像靠系统 python 预装 torch; 新镜像中 torch 仅在该 venv. 存在则加入 PATH
+# (ctest/pytest 经 python3 使用), 否则沿用系统 python (与旧行为一致).
+if [ -d /opt/venv_td/bin ]; then
+    export PATH=/opt/venv_td/bin:${PATH}
+    python3 -m pytest --version >/dev/null 2>&1 || timeout 300 python3 -m pip install -q pytest -i https://repo.huaweicloud.com/repository/pypi/simple
+    echo "[INFO] using baked td venv for UT_Test: $(python3 -c 'import torch;print(torch.__version__)' 2>/dev/null)"
+fi
+
 bash build.sh -u --cann_3rd_lib_path="/home/jenkins/opensource"
 ret=$?
 if [ $ret -ne 200 ] && [ $ret -ne 0 ]; then

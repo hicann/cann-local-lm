@@ -53,6 +53,8 @@ stages:
               echo "UT_Test: ${{ steps.revise_image.outputs.UT_Test }}"
               echo "UT_TorchDelegate: ${{ steps.revise_image.outputs.UT_TorchDelegate }}"
               echo "Smoke_TorchDelegate_A2: ${{ steps.revise_image.outputs.Smoke_TorchDelegate_A2 }}"
+              echo "Compile_ExecuTorchNPU_ARM: ${{ steps.revise_image.outputs.Compile_ExecuTorchNPU_ARM }}"
+              echo "UT_ExecuTorchNPU: ${{ steps.revise_image.outputs.UT_ExecuTorchNPU }}"
         runs-on: ["self-hosted", "arch=x64", "spec=small"]
         container:
           image: swr.cn-north-4.myhuaweicloud.com/ci_cann/ubuntu20.04.05_x86:k8s_v1.1006
@@ -137,8 +139,8 @@ stages:
           task_name: 'Compile_TorchDelegate_ARM_ubuntu24'
           image_version: ${{ jobs.JOB_image.outputs.Compile_TorchDelegate_ARM }}
           arch: 'arm64'
-      # 镜像复用已注册的 Compile_TorchDelegate_ARM output (同一 ARM ndk 镜像,
-      # 不新增 image-conf 条目); python 依赖栈由脚本运行时安装
+      # executorch 使用独立镜像 B (image-conf 别名见下方 image_version)
+      # 依赖已预烘在镜像内 (/opt/venv_executorch), 脚本存在则直接使用
       JOB_executorch_npu_arm_compile:
         permissions:
           repository: read
@@ -147,7 +149,7 @@ stages:
         uses: .gitcode/workflows/executorch_npu_compile_action.yml
         with:
           task_name: 'Compile_ExecuTorchNPU_ARM_ubuntu24'
-          image_version: ${{ jobs.JOB_image.outputs.Compile_TorchDelegate_ARM }}
+          image_version: ${{ jobs.JOB_image.outputs.Compile_ExecuTorchNPU_ARM }}
           arch: 'arm64'
     pre:
     - type: auto
@@ -175,7 +177,7 @@ stages:
         with:
           ut_type: 'torch_delegate'
           image_version: ${{ jobs.JOB_image.outputs.UT_TorchDelegate }}
-      # 镜像复用已注册的 Compile_TorchDelegate_ARM output (ARM ndk, 同上)
+      # executorch 使用独立镜像 B (image-conf 别名见下方 image_version)
       JOB_executorch_npu_ut:
         permissions:
           repository: read
@@ -184,7 +186,7 @@ stages:
         uses: .gitcode/workflows/executorch_npu_ut_action.yml
         with:
           ut_type: 'executorch_npu'
-          image_version: ${{ jobs.JOB_image.outputs.Compile_TorchDelegate_ARM }}
+          image_version: ${{ jobs.JOB_image.outputs.UT_ExecuTorchNPU }}
     pre:
     - type: auto
     fail-fast: false

@@ -45,6 +45,13 @@ cd "${WORKSPACE}/executorch_npu" || exit 1
 
 HUAWEI_INDEX="https://repo.huaweicloud.com/repository/pypi/simple"
 
+# 统一镜像 B 预烘 venv (/opt/venv_executorch: torch 2.11.0+cpu / executorch 1.5.0 / transformers 5.17.0 /
+# torch-npu 2.11.0.post3 / pytest 等, 官方正式版). 存在则零下载, 否则回退原有运行时安装逻辑.
+if [ -d /opt/venv_executorch/bin ]; then
+    export PATH=/opt/venv_executorch/bin:${PATH}
+    VENV_PY=/opt/venv_executorch/bin/python3
+    echo "[INFO] using baked executorch venv: /opt/venv_executorch ($(python3 -c 'import torch;print(torch.__version__)' 2>/dev/null))"
+else
 # 1) venv + 依赖栈
 python3 -m venv .venv_ci || { echo "deps FAIL: venv"; exit 1; }
 VENV_PY="${PWD}/.venv_ci/bin/python3"
@@ -72,6 +79,8 @@ timeout 600 "${VENV_PY}" -m pip install -q \
 # torch_npu: P1 融合模型用例 import 需要 (无需设备); 失败不阻塞, 下方自动降级
 if ! timeout 600 "${VENV_PY}" -m pip install -q "torch-npu==2.11.0" -i "${HUAWEI_INDEX}"; then
     echo "WARN: torch-npu 安装失败, P1 融合模型用例将被跳过"
+fi
+
 fi
 
 # 2) pytest 全量 (设备用例自动 skip)

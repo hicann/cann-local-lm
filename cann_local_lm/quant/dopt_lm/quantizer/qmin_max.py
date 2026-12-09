@@ -20,6 +20,8 @@ from .qeval import QuantizerFuncFpOffset, QuantizerFuncIntOffset
 class LSQAutograd(torch.autograd.Function):
     @staticmethod
     def forward(x, step, negative_clip, positive_clip):
+        if not torch.isfinite(step).all() or (step <= 0).any():
+            raise ValueError("LSQ step must be finite and positive")
         not_perform_clamp = negative_clip is None and positive_clip is None
         if not (x.requires_grad or step.requires_grad):
             if not_perform_clamp:

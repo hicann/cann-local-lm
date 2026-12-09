@@ -53,7 +53,10 @@ def _load_dataset(*args: Any, **kwargs: Any) -> Any:
 
 
 def _positive_int(value: str) -> int:
-    number = int(value)
+    try:
+        number = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"must be an integer, got '{value}'") from exc
     if number <= 0:
         raise argparse.ArgumentTypeError("must be greater than zero")
     return number

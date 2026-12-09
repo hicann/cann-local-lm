@@ -133,11 +133,17 @@ class FallbackCodegen {
 
   static std::string EmitCustomOpCpp(const std::vector<SchemaInfo> &schemas, const std::vector<OpTarget> &targets,
                                      const std::string &gcc_cmd = "");
+
+  // 解析在线编译使用的 C++ 标准（17 / 20）：环境变量 TORCH_DELEGATE_CODEGEN_CXX_STD 显式指定时优先，
+  // 否则探测已安装 torch 头文件的要求（torch 头文件带 #error 守卫，新版本可能要求 C++20）。
+  static int ResolveCxxStandard(const std::string &torch_dir);
+
   static std::string EmitCMakeLists(const std::string &output_dir, const std::string &torch_dir,
-                                    const std::string &torch_npu_dir);
+                                    const std::string &torch_npu_dir, int cxx_standard);
 
   static std::string BuildGccCommandFromPaths(const std::string &torch_dir, const std::string &torch_npu_dir,
-                                              const std::string &cpp_path, const std::string &so_path);
+                                              const std::string &cpp_path, const std::string &so_path,
+                                              int cxx_standard);
   static void CompileWithGcc(const std::string &gcc_cmd);
 };
 

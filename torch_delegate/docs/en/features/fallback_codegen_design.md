@@ -373,12 +373,13 @@ Regardless of whether a given parameter is provided in the EP JSON, `REG_OP` dec
 The online compilation flow of `GenerateFromTargets` (`fallback_codegen.cc:1422-1601`):
 
 1. **Create a temporary directory**: `mkdtemp("/tmp/fbcg_XXXXXX")`
-2. **Generate `custom_op.cpp`**: `EmitCustomOpCpp(schemas, gcc_cmd)`, with the full g++ command in a comment at the top of the file
-3. **Generate `CMakeLists.txt`**: `EmitCMakeLists(output_dir, torch_pkg_dir, torch_npu_dir)` (written to disk only when `KEEP_ARTIFACTS=1`)
-4. **Build the g++ command**: `BuildGccCommandFromPaths` assembles `-I`/`-L`/`-rpath` and other parameters
-5. **g++ compilation**: `CompileWithGcc(gcc_cmd)`, executed via `popen` with output captured
-6. **dlopen loading**: `dlopen(so_path, RTLD_NOW | RTLD_GLOBAL)`, so that schema and REG_OP are registered globally
-7. **Clean up temporary files**: cleaned up by default; when `KEEP_ARTIFACTS=1`, copied to `${OUTPUT_DIR}/${ge_op_identifier}/`
+2. **Resolve the C++ standard**: `ResolveCxxStandard(torch_pkg_dir)` detects what the torch headers require by default and can be overridden through `TORCH_DELEGATE_CODEGEN_CXX_STD` (see "C++ Standard Selection" below)
+3. **Generate `CMakeLists.txt`**: `EmitCMakeLists(output_dir, torch_pkg_dir, torch_npu_dir, cxx_standard)` (written to disk only when `KEEP_ARTIFACTS=1`)
+4. **Build the g++ command**: `BuildGccCommandFromPaths` assembles `-std`, `-I`/`-L`/`-rpath`, and other parameters
+5. **Generate `custom_op.cpp`**: `EmitCustomOpCpp(schemas, gcc_cmd)`, with the full g++ command in a comment at the top of the file
+6. **g++ compilation**: `CompileWithGcc(gcc_cmd)`, executed via `popen` with output captured
+7. **dlopen loading**: `dlopen(so_path, RTLD_NOW | RTLD_GLOBAL)`, so that schema and REG_OP are registered globally
+8. **Clean up temporary files**: cleaned up by default; when `KEEP_ARTIFACTS=1`, copied to `${OUTPUT_DIR}/${ge_op_identifier}/`
 
 ### g++ Command
 
@@ -404,6 +405,14 @@ g++ -shared -fPIC -std=c++17 -O2 -D_GLIBCXX_USE_CXX11_ABI=1 -g \
     -Wl,--as-needed \
     -o libcust_opapi.so custom_op.cpp
 ```
+
+### C++ Standard Selection
+
+`-std=c++17` in the command is the default value; it becomes `-std=c++20` when the torch headers require C++20. The g++ command and the generated `CMakeLists.txt` share the standard resolved by `ResolveCxxStandard(torch_pkg_dir)`:
+
+1. When `TORCH_DELEGATE_CODEGEN_CXX_STD` is set (`c++17` / `c++20`), it is used as is; any other value is an error
+2. When not set, the standard is detected automatically: preprocess-only trial builds (`g++ -E`) of `<torch/torch.h>` are run with C++17 first and then C++20, and the first standard that passes the `#error` guards in the torch headers is used. Newer torch releases require C++20 in their headers (`#error C++20 or later compatible compiler is required to use PyTorch.`), in which case `-std=c++20` is used
+3. If neither probe passes (for example, `TORCH_PKG_DIR` is invalid or `g++` is unavailable), C++17 is kept and the real compile reports the actual error
 
 ### Generated CMakeLists.txt
 
@@ -442,6 +451,7 @@ struct CodegenResult {
 | Schema not found | `false` | `false` | `schema not found for '...' with overload '...'` |
 | g++ compilation failure | `false` | `false` | `g++ compilation failed: ...` |
 | dlopen failure | `false` | `false` | `dlopen failed: ...` |
+| Invalid `TORCH_DELEGATE_CODEGEN_CXX_STD` value | `false` | `false` | `invalid TORCH_DELEGATE_CODEGEN_CXX_STD='...' (expected c++17 or c++20)` |
 
 ### GeGraphBuilder Integration
 

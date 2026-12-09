@@ -9,6 +9,7 @@
 | `TORCH_NPU_DIR` | `csrc/fallback_codegen/fallback_codegen.cc` (`FallbackCodegen::GenerateFromModelJson()`) | — | torch_npu library directory |
 | `TORCH_DELEGATE_OUTPUT_DIR` | `csrc/fallback_codegen/fallback_codegen.cc` (`FallbackCodegen::GenerateFromModelJson()`) | `./output_dir` | Directory for fallback build artifacts |
 | `TORCH_DELEGATE_KEEP_ARTIFACTS` | `csrc/fallback_codegen/fallback_codegen.cc` (`FallbackCodegen::GenerateFromTargets()`) | `0` (not kept) | Whether to keep `.cpp` / `CMakeLists.txt` / `.so` after compilation |
+| `TORCH_DELEGATE_CODEGEN_CXX_STD` | `csrc/fallback_codegen/fallback_codegen.cc` (`FallbackCodegen::ResolveCxxStandard()`) | Auto-detected | C++ standard used by online compilation (g++) |
 | `TORCH_DELEGATE_DEBUG` | `torch_delegate/core/utils.py` (`_get_logger()`) | `0` (WARN) | Python-side log level switch |
 
 ---
@@ -87,6 +88,23 @@ export TORCH_NPU_DIR=/path/to/libtorch_npu
 **Notes**:
 - When kept, the artifacts include `custom_op.cpp` (header contains the full g++ command in comments), `CMakeLists.txt`, and `libcust_opapi.so`
 - Mainly useful for debugging build issues or for cross-environment deployment
+
+---
+
+## `TORCH_DELEGATE_CODEGEN_CXX_STD`
+
+**Purpose**: explicitly specifies the C++ standard used by Fallback Codegen online compilation (g++).
+
+**Values**:
+- `c++17` or `c++20`
+- Not set or empty: auto-detected (default)
+
+**Notes**:
+- During auto-detection, the same `g++` used for online compilation runs a preprocess-only trial build of `<torch/torch.h>` from the installed torch, and the first standard that passes the `#error` guards in the torch headers is selected (C++17 first, then C++20). Newer torch releases require C++20 in their headers (`#error C++20 or later compatible compiler is required to use PyTorch.`); in that case online compilation automatically switches to `-std=c++20`
+- Once set explicitly, detection is skipped; the value is used even if it conflicts with what the torch headers require, and g++ reports the error
+- Any other value is rejected with `invalid TORCH_DELEGATE_CODEGEN_CXX_STD='...' (expected c++17 or c++20)`
+- When `TORCH_DELEGATE_KEEP_ARTIFACTS=1`, `CMAKE_CXX_STANDARD` in the generated `CMakeLists.txt` matches the standard actually used, and `CMAKE_CXX_STANDARD_REQUIRED` is set so that CMake fails at configure time when the compiler does not support that standard
+- Using C++20 requires `g++` 10 or later
 
 ---
 

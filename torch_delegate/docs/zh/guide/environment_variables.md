@@ -9,6 +9,7 @@
 | `TORCH_NPU_DIR` | `csrc/fallback_codegen/fallback_codegen.cc`（`FallbackCodegen::GenerateFromModelJson()`） | — | torch_npu库目录 |
 | `TORCH_DELEGATE_OUTPUT_DIR` | `csrc/fallback_codegen/fallback_codegen.cc`（`FallbackCodegen::GenerateFromModelJson()`） | `./output_dir` | fallback编译产物保留目录 |
 | `TORCH_DELEGATE_KEEP_ARTIFACTS` | `csrc/fallback_codegen/fallback_codegen.cc`（`FallbackCodegen::GenerateFromTargets()`） | `0`（不保留） | 编译后是否保留 `.cpp` / `CMakeLists.txt` / `.so` |
+| `TORCH_DELEGATE_CODEGEN_CXX_STD` | `csrc/fallback_codegen/fallback_codegen.cc`（`FallbackCodegen::ResolveCxxStandard()`） | 自动探测 | 在线编译（g++）使用的 C++ 标准 |
 | `TORCH_DELEGATE_DEBUG` | `torch_delegate/core/utils.py`（`_get_logger()`） | `0`（WARN） | Python侧日志级别切换 |
 
 ---
@@ -87,6 +88,23 @@ export TORCH_NPU_DIR=/path/to/libtorch_npu
 **说明**：
 - 保留时产物包含 `custom_op.cpp`（头部含完整g++命令注释）、`CMakeLists.txt`、`libcust_opapi.so`
 - 主要用于调试编译问题或跨环境部署
+
+---
+
+## `TORCH_DELEGATE_CODEGEN_CXX_STD`
+
+**作用**：显式指定Fallback Codegen在线编译（g++）使用的C++标准。
+
+**取值**：
+- `c++17` 或 `c++20`
+- 未设置或为空：自动探测（默认）
+
+**说明**：
+- 自动探测时，用与在线编译相同的 `g++` 对已安装torch的 `<torch/torch.h>` 做仅预处理试编译，取第一个能通过torch头文件 `#error` 守卫的标准（先 C++17，其次 C++20）。新版torch的头文件要求C++20（`#error C++20 or later compatible compiler is required to use PyTorch.`），此时在线编译自动改用 `-std=c++20`
+- 显式指定后不再探测；即使与torch头文件的要求冲突也按指定值编译，由g++报错
+- 其他取值直接报错：`invalid TORCH_DELEGATE_CODEGEN_CXX_STD='...' (expected c++17 or c++20)`
+- `TORCH_DELEGATE_KEEP_ARTIFACTS=1` 时生成的 `CMakeLists.txt` 中的 `CMAKE_CXX_STANDARD` 与实际使用的标准一致，同时设置 `CMAKE_CXX_STANDARD_REQUIRED`，编译器不支持该标准时在 configure 阶段报错
+- 使用 C++20 需要 `g++` 10 及以上版本
 
 ---
 

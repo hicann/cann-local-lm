@@ -12,7 +12,9 @@
 #include <cstdlib>
 #include <fstream>
 #include <filesystem>
+#include <optional>
 #include <dlfcn.h>
+#include <unistd.h>
 
 #define private public
 #include "fallback_codegen/fallback_codegen.h"
@@ -1504,4 +1506,160 @@ TEST_F(FallbackCodegenTest, GenerateFromTargets_KeepsTempDirOnFailureWhenKeepArt
       std::filesystem::remove_all(dir, ec);
     }
   }
+}
+
+// ===========================================================================
+// 在线编译 C++ 标准解析（ResolveCxxStandard）
+// ===========================================================================
+
+// 记录环境变量的原值；nullopt 表示原本未设置。
+static std::optional<std::string> SaveEnvVar(const char *name) {
+  const char *value = std::getenv(name);
+  return value == nullptr ? std::nullopt : std::optional<std::string>(value);
+}
+
+// 恢复 SaveEnvVar 记录的原值。
+static void RestoreEnvVar(const char *name, const std::optional<std::string> &original) {
+  if (original.has_value()) {
+    setenv(name, original->c_str(), 1);
+  } else {
+    unsetenv(name);
+  }
+}
+
+// 需要固定 ASCEND_HOME_PATH（BuildGccCommandFromPaths 的入参校验）并使用 C++ 标准环境变量的用例。
+// SetUp 记录并清除这两个变量的外部取值，避免宿主环境影响自动探测；TearDown 恢复原值。
+class FallbackCodegenCxxStandardTest : public FallbackCodegenTest {
+ protected:
+  void SetUp() override {
+    original_ascend_home_ = SaveEnvVar("ASCEND_HOME_PATH");
+    original_cxx_std_ = SaveEnvVar("TORCH_DELEGATE_CODEGEN_CXX_STD");
+    unsetenv("TORCH_DELEGATE_CODEGEN_CXX_STD");
+    setenv("ASCEND_HOME_PATH", "/tmp", 1);
+  }
+
+  void TearDown() override {
+    FallbackCodegenTest::TearDown();
+    RestoreEnvVar("TORCH_DELEGATE_CODEGEN_CXX_STD", original_cxx_std_);
+    RestoreEnvVar("ASCEND_HOME_PATH", original_ascend_home_);
+  }
+
+ private:
+  std::optional<std::string> original_ascend_home_;
+  std::optional<std::string> original_cxx_std_;
+};
+
+// 构造只含 <torch/torch.h> 的最小 torch 包目录，头文件带与真实 torch 同形的 #error 守卫
+// （__cplusplus 低于 guard 即报错）。返回空路径表示创建失败。
+static std::filesystem::path MakeFakeTorchDir(const std::string &guard) {
+  char temp_dir[] = "/tmp/td_fake_torch_XXXXXX";
+  if (mkdtemp(temp_dir) == nullptr) {
+    return {};
+  }
+  const std::filesystem::path torch_inc = std::filesystem::path(temp_dir) / "include/torch/csrc/api/include/torch";
+  std::filesystem::create_directories(torch_inc);
+  std::ofstream(torch_inc / "all.h") << "#if !defined(_MSC_VER) && __cplusplus < " << guard
+                                     << "\n#error C++ standard too old\n#endif\n";
+  std::ofstream(torch_inc / "torch.h") << "#include <torch/all.h>\n";
+  return temp_dir;
+}
+
+// 用例结束时删除假 torch 目录。
+struct FakeTorchDirGuard {
+  explicit FakeTorchDirGuard(const std::string &guard) : path(MakeFakeTorchDir(guard)) {}
+  ~FakeTorchDirGuard() {
+    std::error_code ec;
+    std::filesystem::remove_all(path, ec);
+  }
+  std::filesystem::path path;
+};
+
+// 宿主机的 g++ 是否识别 -std=c++20（GCC 10 起支持）。依赖 C++20 探测的用例在不支持时跳过：
+// 此时产品代码回退到 C++17 并由正式编译报错，是预期行为而不是缺陷。
+static bool HostGxxAcceptsCxx20() {
+  const std::string cmd =
+      "echo 'int main() {}' | ASAN_OPTIONS=detect_leaks=0 g++ -std=c++20 -x c++ -fsyntax-only - >/dev/null 2>&1";
+  FILE *pipe = popen(cmd.c_str(), "r");
+  if (pipe == nullptr) {
+    return false;
+  }
+  return pclose(pipe) == 0;
+}
+
+// torch 头文件只要求 C++17：沿用默认标准。
+TEST_F(FallbackCodegenCxxStandardTest, ResolveCxxStandard_KeepsCxx17WhenTorchHeadersAcceptIt) {
+  FakeTorchDirGuard torch_dir("201703L");
+  ASSERT_FALSE(torch_dir.path.empty());
+  EXPECT_EQ(FallbackCodegen::ResolveCxxStandard(torch_dir.path.string()), 17);
+}
+
+// torch 头文件要求 C++20（新版 torch 的守卫）：自动改用 C++20，不再写死 C++17。
+TEST_F(FallbackCodegenCxxStandardTest, ResolveCxxStandard_FollowsTorchHeadersRequiringCxx20) {
+  if (!HostGxxAcceptsCxx20()) {
+    GTEST_SKIP() << "host g++ does not accept -std=c++20";
+  }
+  FakeTorchDirGuard torch_dir("202002L");
+  ASSERT_FALSE(torch_dir.path.empty());
+  EXPECT_EQ(FallbackCodegen::ResolveCxxStandard(torch_dir.path.string()), 20);
+}
+
+// 环境变量显式指定优先于探测，即使与头文件要求相反也照办（由正式编译报错）。
+TEST_F(FallbackCodegenCxxStandardTest, ResolveCxxStandard_EnvOverrideSkipsDetection) {
+  FakeTorchDirGuard cxx17_dir("201703L");
+  FakeTorchDirGuard cxx20_dir("202002L");
+  setenv("TORCH_DELEGATE_CODEGEN_CXX_STD", "c++20", 1);
+  EXPECT_EQ(FallbackCodegen::ResolveCxxStandard(cxx17_dir.path.string()), 20);
+  setenv("TORCH_DELEGATE_CODEGEN_CXX_STD", "c++17", 1);
+  EXPECT_EQ(FallbackCodegen::ResolveCxxStandard(cxx20_dir.path.string()), 17);
+}
+
+// 非法取值不猜测意图，直接报错并列出合法取值。
+TEST_F(FallbackCodegenCxxStandardTest, ResolveCxxStandard_RejectsInvalidEnvValue) {
+  setenv("TORCH_DELEGATE_CODEGEN_CXX_STD", "c++23", 1);
+  try {
+    FallbackCodegen::ResolveCxxStandard("/nonexistent/torch");
+    FAIL() << "invalid TORCH_DELEGATE_CODEGEN_CXX_STD must be rejected";
+  } catch (const FallbackCodegenError &e) {
+    EXPECT_NE(std::string(e.what()).find("c++17 or c++20"), std::string::npos) << e.what();
+  }
+}
+
+// 探测均未通过（torch 路径为空或无效、g++ 不可用等）：保持默认标准，交由正式编译报告真实错误。
+TEST_F(FallbackCodegenCxxStandardTest, ResolveCxxStandard_FallsBackToCxx17WhenProbeFails) {
+  EXPECT_EQ(FallbackCodegen::ResolveCxxStandard(""), 17) << "empty torch dir must not probe system headers";
+  EXPECT_EQ(FallbackCodegen::ResolveCxxStandard("/nonexistent/torch"), 17);
+}
+
+// 解析出的标准同时写入 g++ 命令与生成的 CMakeLists.txt。
+TEST_F(FallbackCodegenCxxStandardTest, GeneratedBuildFilesUseResolvedCxxStandard) {
+  const std::string gcc_cmd = FallbackCodegen::BuildGccCommandFromPaths("/torch", "/torch_npu", "/tmp/custom_op.cpp",
+                                                                        "/tmp/libcust_opapi.so", 20);
+  EXPECT_NE(gcc_cmd.find("-std=c++20 "), std::string::npos) << gcc_cmd;
+  const std::string cmake = FallbackCodegen::EmitCMakeLists("/tmp/out", "/torch", "/torch_npu", 20);
+  EXPECT_NE(cmake.find("set(CMAKE_CXX_STANDARD 20)\nset(CMAKE_CXX_STANDARD_REQUIRED ON)\n"), std::string::npos)
+      << cmake;
+}
+
+// 端到端（不依赖真实 torch）：torch 头文件要求 C++20 时，正式编译命令使用 C++20，
+// 不再因标准过低被守卫拒绝；显式指定 c++17 则仍被拒绝，证明差异确来自标准选择。
+TEST_F(FallbackCodegenCxxStandardTest, GenerateFromTargets_UsesStandardRequiredByTorchHeaders) {
+  if (!HostGxxAcceptsCxx20()) {
+    GTEST_SKIP() << "host g++ does not accept -std=c++20";
+  }
+  FakeTorchDirGuard torch_dir("202002L");
+  ASSERT_FALSE(torch_dir.path.empty());
+  const auto targets = ParseKernellessNpuTarget();
+  const CodegenResult auto_result =
+      FallbackCodegen::GenerateFromTargets(targets, torch_dir.path.string(), "/nonexistent/torch_npu", "/tmp");
+  EXPECT_FALSE(auto_result.success) << "fake torch headers cannot produce a loadable op library";
+  EXPECT_EQ(auto_result.error_message.find("C++ standard too old"), std::string::npos) << auto_result.error_message;
+  // 正向证据：编译已越过 torch 头文件守卫，失败点是其后缺失的 torch_npu 头文件。
+  EXPECT_NE(auto_result.error_message.find("torch_npu/csrc/aten/common/from_blob.h"), std::string::npos)
+      << auto_result.error_message;
+
+  setenv("TORCH_DELEGATE_CODEGEN_CXX_STD", "c++17", 1);
+  const CodegenResult forced_result =
+      FallbackCodegen::GenerateFromTargets(targets, torch_dir.path.string(), "/nonexistent/torch_npu", "/tmp");
+  EXPECT_FALSE(forced_result.success);
+  EXPECT_NE(forced_result.error_message.find("C++ standard too old"), std::string::npos) << forced_result.error_message;
 }

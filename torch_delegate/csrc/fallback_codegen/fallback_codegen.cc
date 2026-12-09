@@ -12,9 +12,11 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <cstdio>
 #include <array>
@@ -1568,7 +1570,7 @@ std::string FallbackCodegen::EmitCustomOpCpp(const std::vector<SchemaInfo> &sche
 }
 
 std::string FallbackCodegen::EmitCMakeLists(const std::string &output_dir, const std::string &torch_pkg_dir,
-                                            const std::string &torch_npu_dir) {
+                                            const std::string &torch_npu_dir, int cxx_standard) {
   (void)output_dir;  // Reserved for future use
   std::ostringstream os;
 
@@ -1595,7 +1597,8 @@ std::string FallbackCodegen::EmitCMakeLists(const std::string &output_dir, const
   os << "cmake_minimum_required(VERSION 3.16)\n";
   os << "project(cust_opapi LANGUAGES CXX)\n\n";
 
-  os << "set(CMAKE_CXX_STANDARD 17)\n";
+  os << "set(CMAKE_CXX_STANDARD " << cxx_standard << ")\n";
+  os << "set(CMAKE_CXX_STANDARD_REQUIRED ON)\n";
   os << "set(CMAKE_CXX_FLAGS \"${CMAKE_CXX_FLAGS} -fPIC\")\n\n";
 
   os << "# ---------------------------------------------------------------------------\n";
@@ -1691,12 +1694,75 @@ std::string FallbackCodegen::EmitCMakeLists(const std::string &output_dir, const
   return os.str();
 }
 
+namespace {
+
+constexpr int kDefaultCxxStandard = 17;
+// 在线编译的候选标准，按从低到高探测，取第一个能通过 torch 头文件守卫的。
+constexpr int kCandidateCxxStandards[] = {17, 20};
+
+// 用与在线编译相同的 g++ 仅预处理 <torch/torch.h>，判断以 cxx_standard 能否通过 torch 头文件的
+// #error 守卫（如新版 torch 的 "C++20 or later compatible compiler is required"）。
+// 只跑预处理器，不解析、不生成代码，耗时远低于正式编译。
+bool TorchHeadersAcceptCxxStandard(const std::string &torch_pkg_dir, int cxx_standard) {
+  if (torch_pkg_dir.empty()) {
+    return false;
+  }
+  // 宿主进程以 LD_PRELOAD 加载 ASAN 时 g++ 子进程会继承它；编译器进程不释放内部内存池，
+  // LeakSanitizer 会把正常结束的编译判成非零退出，因此对探测用的编译子进程关闭泄漏检测。
+  std::ostringstream cmd;
+  cmd << "echo '#include <torch/torch.h>' | ASAN_OPTIONS=detect_leaks=0 g++ -std=c++" << cxx_standard
+      << " -D_GLIBCXX_USE_CXX11_ABI=1 -E -x c++ -o /dev/null"
+      << " -I\"" << torch_pkg_dir << "/include\""
+      << " -I\"" << torch_pkg_dir << "/include/torch/csrc/api/include\" - >/dev/null 2>&1";
+
+  FILE *pipe = popen(cmd.str().c_str(), "r");
+  if (pipe == nullptr) {
+    return false;
+  }
+  return pclose(pipe) == 0;
+}
+
+// TORCH_DELEGATE_CODEGEN_CXX_STD：显式指定在线编译标准（c++17 / c++20）；未设置或为空表示自动探测。
+std::optional<int> CxxStandardFromEnv() {
+  const char *env = std::getenv("TORCH_DELEGATE_CODEGEN_CXX_STD");
+  if (env == nullptr || env[0] == '\0') {
+    return std::nullopt;
+  }
+  const std::string value(env);
+  if (value == "c++17") {
+    return kDefaultCxxStandard;
+  }
+  if (value == "c++20") {
+    return 20;
+  }
+  throw FallbackCodegenError("invalid TORCH_DELEGATE_CODEGEN_CXX_STD='" + value + "' (expected c++17 or c++20)");
+}
+
+}  // namespace
+
+int FallbackCodegen::ResolveCxxStandard(const std::string &torch_pkg_dir) {
+  if (const auto env_standard = CxxStandardFromEnv()) {
+    TDLOGI("FallbackCodegen C++ standard: C++%d (forced by TORCH_DELEGATE_CODEGEN_CXX_STD)", *env_standard);
+    return *env_standard;
+  }
+  for (const int candidate : kCandidateCxxStandards) {
+    if (TorchHeadersAcceptCxxStandard(torch_pkg_dir, candidate)) {
+      TDLOGI("FallbackCodegen C++ standard: C++%d (accepted by torch headers in %s)", candidate, torch_pkg_dir.c_str());
+      return candidate;
+    }
+  }
+  // 探测未通过（torch 路径无效、g++ 不可用等）：保持默认标准，由随后的正式编译报告真实错误。
+  TDLOGW("FallbackCodegen C++ standard probe failed for torch dir %s, falling back to C++%d", torch_pkg_dir.c_str(),
+         kDefaultCxxStandard);
+  return kDefaultCxxStandard;
+}
+
 std::string FallbackCodegen::BuildGccCommandFromPaths(const std::string &torch_pkg_dir,
                                                       const std::string &torch_npu_dir, const std::string &cpp_path,
-                                                      const std::string &so_path) {
+                                                      const std::string &so_path, int cxx_standard) {
   std::ostringstream cmd;
 
-  cmd << "g++ -shared -fPIC -std=c++17 -O2 -D_GLIBCXX_USE_CXX11_ABI=1 -g";
+  cmd << "g++ -shared -fPIC -std=c++" << cxx_standard << " -O2 -D_GLIBCXX_USE_CXX11_ABI=1 -g";
 
   std::string torch_base = torch_pkg_dir;
 
@@ -1806,7 +1872,8 @@ CodegenResult FallbackCodegen::GenerateFromTargets(const std::vector<OpTarget> &
     }
 
     TDLOGD("Generating custom_op.cpp content");
-    std::string cmake_content = EmitCMakeLists(output_dir, torch_pkg_dir, torch_npu_dir);
+    const int cxx_standard = ResolveCxxStandard(torch_pkg_dir);
+    std::string cmake_content = EmitCMakeLists(output_dir, torch_pkg_dir, torch_npu_dir, cxx_standard);
 
     for (const auto &schema : schemas) {
       result.generated_op_names.push_back(GenerateGeOpIdentifier(schema.full_op_name, schema.overload));
@@ -1862,7 +1929,7 @@ CodegenResult FallbackCodegen::GenerateFromTargets(const std::vector<OpTarget> &
     std::string cmake_path = work_dir + "/CMakeLists.txt";
     std::string so_path = work_dir + "/libcust_opapi.so";
 
-    std::string gcc_cmd = BuildGccCommandFromPaths(torch_pkg_dir, torch_npu_dir, cpp_path, so_path);
+    std::string gcc_cmd = BuildGccCommandFromPaths(torch_pkg_dir, torch_npu_dir, cpp_path, so_path, cxx_standard);
     TDLOGI("Generated g++ command (%zu chars)", gcc_cmd.size());
 
     std::string cpp_content_with_cmd = EmitCustomOpCpp(schemas, targets, gcc_cmd);

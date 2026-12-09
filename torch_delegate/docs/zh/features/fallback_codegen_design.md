@@ -368,12 +368,13 @@ REG_OP(my_ops__dual_inplace_)
 `GenerateFromTargets`（`fallback_codegen.cc:1422-1601`）的在线编译流程：
 
 1. **创建临时目录**：`mkdtemp("/tmp/fbcg_XXXXXX")`
-2. **生成 `custom_op.cpp`**：`EmitCustomOpCpp(schemas, gcc_cmd)`，文件头部包含完整g++命令注释
-3. **生成 `CMakeLists.txt`**：`EmitCMakeLists(output_dir, torch_pkg_dir, torch_npu_dir)`（仅 `KEEP_ARTIFACTS=1` 时落盘）
-4. **构建g++命令**：`BuildGccCommandFromPaths` 拼接 `-I`/`-L`/`-rpath` 等参数
-5. **g++编译**：`CompileWithGcc(gcc_cmd)`，通过 `popen` 执行并捕获输出
-6. **dlopen加载**：`dlopen(so_path, RTLD_NOW | RTLD_GLOBAL)`，让schema和REG_OP全局注册
-7. **清理临时文件**：默认清理；`KEEP_ARTIFACTS=1` 时复制到 `${OUTPUT_DIR}/${ge_op_identifier}/`
+2. **解析C++标准**：`ResolveCxxStandard(torch_pkg_dir)`，默认按 torch 头文件的要求探测，可由 `TORCH_DELEGATE_CODEGEN_CXX_STD` 显式指定（见下文「C++ 标准选择」）
+3. **生成 `CMakeLists.txt`**：`EmitCMakeLists(output_dir, torch_pkg_dir, torch_npu_dir, cxx_standard)`（仅 `KEEP_ARTIFACTS=1` 时落盘）
+4. **构建g++命令**：`BuildGccCommandFromPaths` 拼接 `-std`、`-I`/`-L`/`-rpath` 等参数
+5. **生成 `custom_op.cpp`**：`EmitCustomOpCpp(schemas, gcc_cmd)`，文件头部包含完整g++命令注释
+6. **g++编译**：`CompileWithGcc(gcc_cmd)`，通过 `popen` 执行并捕获输出
+7. **dlopen加载**：`dlopen(so_path, RTLD_NOW | RTLD_GLOBAL)`，让schema和REG_OP全局注册
+8. **清理临时文件**：默认清理；`KEEP_ARTIFACTS=1` 时复制到 `${OUTPUT_DIR}/${ge_op_identifier}/`
 
 ### g++命令
 
@@ -399,6 +400,14 @@ g++ -shared -fPIC -std=c++17 -O2 -D_GLIBCXX_USE_CXX11_ABI=1 -g \
     -Wl,--as-needed \
     -o libcust_opapi.so custom_op.cpp
 ```
+
+### C++ 标准选择
+
+命令中的 `-std=c++17` 是默认取值；torch 头文件要求 C++20 时为 `-std=c++20`。g++ 命令与生成的 `CMakeLists.txt` 共用 `ResolveCxxStandard(torch_pkg_dir)` 解析出的标准：
+
+1. 设置了 `TORCH_DELEGATE_CODEGEN_CXX_STD`（`c++17` / `c++20`）时直接采用，其他取值报错
+2. 未设置时自动探测：依次以 C++17、C++20 对 `<torch/torch.h>` 做仅预处理试编译（`g++ -E`），取第一个能通过 torch 头文件 `#error` 守卫的标准。新版 torch 的头文件要求 C++20（`#error C++20 or later compatible compiler is required to use PyTorch.`），此时改用 `-std=c++20`
+3. 探测均未通过（如 `TORCH_PKG_DIR` 无效、`g++` 不可用）时保持 C++17，由正式编译报告真实错误
 
 ### 生成的CMakeLists.txt
 
@@ -437,6 +446,7 @@ struct CodegenResult {
 | Schema未找到 | `false` | `false` | `schema not found for '...' with overload '...'` |
 | g++编译失败 | `false` | `false` | `g++ compilation failed: ...` |
 | dlopen失败 | `false` | `false` | `dlopen failed: ...` |
+| `TORCH_DELEGATE_CODEGEN_CXX_STD` 取值非法 | `false` | `false` | `invalid TORCH_DELEGATE_CODEGEN_CXX_STD='...' (expected c++17 or c++20)` |
 
 ### GeGraphBuilder集成
 

@@ -91,5 +91,8 @@ def get_optimize_cfg(quant_strategy):
     cfg = copy.deepcopy(strategy_dict.get(quant_strategy, dict()))
 
     if group_size:
-        cfg["weight"]["group_size"] = int(group_size)
+        parsed_group_size = int(group_size)
+        if parsed_group_size <= 0:
+            raise ValueError(f"group_size must be positive, got {parsed_group_size}")
+        cfg["weight"]["group_size"] = parsed_group_size
     return cfg

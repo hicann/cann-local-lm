@@ -13,7 +13,8 @@
 |---|---|---|
 | MiniCPM5-1B (24 layers) | W4A8 (`QuantBatchMatmulV3`) | `bbit flow 28/28 passed`, readable zh/en/ja text |
 | MiniCPM5-2B (42 layers) | fp16 | `bbit flow 28/28 passed`, readable text |
-| MiniCPM-V-4.6 / V-4.7-1B (`linear_attention`) | fp16 | compiles, **not runnable on device** (see §6) |
+| MiniCPM-V-4.6 (24 layers, `linear_attention`) | fp16 | `bbit flow 25/25 passed`, emits text (see §6) |
+| MiniCPM-V-4.7-1B (24 layers, `linear_attention`) | fp16 | `bbit flow 25/25 passed`, emits text (see §6) |
 
 ---
 
@@ -57,6 +58,18 @@ def decode(s):
     return o.decode("utf-8", errors="replace")
 ```
 
+
+**⚠️ Boundary: choosing the right tokenizer is necessary but NOT sufficient.**
+
+Measured on 2026-12-09/10: with `tokenizer_type: "Qwen"`, MiniCPM5-1B, gemma4-E2B,
+MiniCPM-V-4.6 and V-4.7-1B **all** emit semantically incoherent text
+(e.g. `iodiel\ufffdastos experience relianceulkuhu`).
+
+**Diagnostic**: feed two **completely different** prompts. If the output prefix is identical
+(measured: both prompts started with `iodiel`) ⇒ **prompt conditioning is broken**, which is
+unrelated to tokenizer selection. Also verified: applying the GPT-2 inverse mapping **again**
+to the output changes nothing ⇒ the engine's byte-level restoration is correct.
+
 ---
 
 ## 2. Exported state names do not match what the engine expects (`linear_attention`)
@@ -72,12 +85,30 @@ parameter `_drive_layers(..., delta_states=(conv_list, rec_list))`, so `torch.ex
 generates `delta_states_0_<layer>` / `delta_states_1_<layer>`. The engine source contains no
 `delta_states` string, and `make_input_output_names()` currently has no call site.
 
-**⇒ Temporary alignment (rename in the epair before compiling):**
+**⚠️ Do NOT "sed-rename the epair after export"** (this doc suggested it earlier;
+**it is now proven to break the GE build**):
 
-```bash
-sed -i 's/delta_states_0_/conv_state_in_layer_/g; s/delta_states_1_/rstate_in_layer_/g' \
-  prefill_ep_json_with_ascend_ir.json decode_ep_json_with_ascend_ir.json
-```
+| Change | Result |
+|---|---|
+| Rename only KV slots (epair) | `GetGEGraph failed, status: 1` |
+| Rename state + KV slots (epair) | `aclgrphBuildModel failed, status: 1343225857` |
+| Rename only state slots (epair) | `GE Graph extracted successfully`, but `aclgrphBuildModel failed, 1343225857` |
+
+**Why**: names in the epair are bound to internal node/edge/tiling keys, and `cann_lm_compile`
+validates consistency at graph-build time, so post-hoc renaming always breaks.
+
+**⇒ Correct fixes (either one):**
+
+- **Engine side (verified on V-4.6 / V-4.7-1B, ~25 lines)**: add a fallback in
+  `ModelExecutor::RegisterGraphInput` that parses `delta_states_<kind>_<layerOrdinal>` into
+  `(kind, real layer)`, then maps the ordinal to a real layer via `config.layer_types`.
+- **Exporter side (cleaner)**: actually wire up `make_input_output_names()` in
+  `cann_lm/models/qwen3_5/export_wrapper.py` (currently dead code with no call site).
+
+**⇒ Naming convention (measured, kind first)**:
+`delta_states_0_0 … delta_states_0_17` are **conv**, shape `[1,1,6144,4]`;
+`delta_states_1_0 … delta_states_1_17` are **recurrent**, shape `[1,16,128,128]`.
+The second index is the **ordinal** of the `linear_attention` layer, not the real layer index.
 
 ---
 
@@ -137,6 +168,22 @@ CANN_LM_DEBUG_DUMP_TENSORS=1 CANN_LM_DEBUG_DUMP_DIR=/abs/dir/dump/ ./bbit --conf
 
 ---
 
+**⇒ Simpler alternative used in this session (no hilog permission needed)**: change the
+**second** `#ifdef __OHOS__` in `engine/infra/log.h` to `#if 0` (and add `#include <stdio.h>`),
+rebuild the engine, and logs go straight to **stderr**:
+
+```cpp
+// log.h: disable the OHOS branch (which goes through OH_LOG_*) so it falls back to fprintf(stderr, ...)
+#ifdef __OHOS__
+#include <stdio.h>
+#include <hilog/log.h>
+...
+#if 0                    // ★ was #ifdef __OHOS__
+```
+
+**⇒ On device `hilog` often reports `socket connect result : -1` (no permission); this was the
+prerequisite for localizing all four blockers above.**
+
 ## 5. Custom operators: `opp/built-in` vs `opp/vendors` only affects compile time
 
 Example: a self-built fp16 `ChunkGatedDeltaRule` for kirinx90 (`ops-transformer`,
@@ -172,26 +219,101 @@ name (see §6).**
 
 ---
 
-## 6. Device-side blocker for `linear_attention` models (not resolved)
+## 6. Device-side blockers for `linear_attention` models (**resolved**)
 
-Compilation succeeds and the kernel is embedded in the omc (`strings` shows
-`ChunkGatedDeltaRule_`), yet the device reports:
+**⇒ Updated 2026-12-09/10: both MiniCPM-V-4.6 and MiniCPM-V-4.7-1B (`linear_attention` +
+`chunk_gated_delta_rule`) now run on device with `bbit flow 25/25 passed`, and their omc are
+fully native (`AICPU=0`).**
 
+**⇒ Custom operators are accepted by the device via **vendor packages**
+(`ASCEND_CUSTOM_OPP_PATH`), so the earlier claim that there are only two ways
+(A: reuse a known op name; B: add the name to the device-side operator library) does not hold.**
+
+### Blocker 1: the KV slot ordinal must **unconditionally** be mapped to a real layer index
+
+In the KV branch of `model_executor.cpp::RegisterGraphInput`. The omc names KV slots
+`past_key_values_<i>_<0|1>`, where **`i` is the ordinal of the `full_attention` layer (0..5),
+not the real layer index**.
+
+```cpp
+// Correct: unconditional mapping
+int kv_layer = layer;
+if (!config.layer_types.empty()) {
+    int ordinal = -1;
+    for (std::size_t i = 0; i < config.layer_types.size(); ++i) {
+        if (config.layer_types[i] == "full_attention") {
+            ++ordinal;
+            if (ordinal == layer) { kv_layer = static_cast<int>(i); break; }
+        }
+    }
+}
+RegisterKvInput(d, config, kv_layer, is_value);
 ```
-ContainCustomOp: GetBytes(subGraphOpDesc, hiai::SUBGRAPH, subGraphBuffer) is false
-Prepare: graph executor init return error:1443629059, op name:SubGraph_<hash>, type:GraphOp
-→ OH_NNExecutor_Construct failed, failed to get hiai modelId
+
+**⚠️ We first added a guard `config.layer_types[layer] != "full_attention"`, which broke it:**
+ordinal 3 maps to real layer 15, but `layer_types[3]` **is itself** `full_attention` ⇒ no mapping ⇒
+`EnsureKvDesc` is called with layer 3 again ⇒ the re-check hits the same layer and returns early ⇒
+**real layer 15 never gets a desc** ⇒ `KvCachePool::DescLedgerComplete()` stays false ⇒
+`pipeline.create_context: template desc ledger incomplete — 拒绝建 Context（all-or-nothing）`.
+
+### Blocker 2: the buffer for the state output that GE truncates to 2-D must be allocated as 4-D recurrent
+
+GE truncates the **last** state output to 2-D: `output_48_Transpose_276_0 shape=[1,16]`
+(in the epair the node's input is 4-D, `Const_1577` perm is `[0,1,3,2]`, and the aten semantics
+`transpose(-1,-2)` are all correct — the truncation happens in compile-time shape inference).
+It matches neither the conv nor the recurrent shape ⇒ `RegisterStateOutput`'s
+`if (!hit) return SUCCESS` **silently skips it** ⇒ the graph has 49 outputs but only 48 are bound ⇒
+`executor.forward: backend Run failed (st=1)`.
+
+**Fix** (default tensor-creation branch of `model_executor.cpp::RegisterGraphOutputs`):
+
+```cpp
+TensorDesc d_alloc = d;
+if (state_om && shapes.recurrent && d.dataType == shapes.recurrent->dataType &&
+    d.dims.size() == 2) {            // ★ only promote rank==2
+    d_alloc.dims = shapes.recurrent->dims;
+}
+CreateTensor(d_alloc, ...);
 ```
 
-"omc packaging" was ruled out: compared against the working MiniCPM5-1B, the **GraphOp has
-the same 19 attrs, the same `cl_name = NPUCL`, nothing missing or extra**; the only
-difference is which operators live in the subgraph.
+**⇒ Three pitfalls:**
+- Using `rank < 4` also promotes **logits** (rank=3, `[1,1,248094]`) ⇒ flow drops to `17/20`;
+- Appending the missing slot after the loop yields **50 outputs** (the graph has 49) ⇒ still fails;
+- You must **replace dims in place** and keep the output count unchanged.
 
-**⇒ There are only two ways to run a custom operator on the device:**
+### Blocker 3: device-side weight layout is `weight_0.weight` + `SubGraph_*.weight` + `meta.json`
 
-- **A. Reuse an operator name the device already knows, changing only implementation/precision**
-  (like the ViT int8×int8 matmul, where the name stays `MatMulV3`);
-- **B. Add the new name to the device-side operator library** (`hiaiserver`).
+**⇒ `delegate_graph_weight_combined` is only a **compile-time** input of `cann_lm_compile`;
+the device does not need it.**
+**⇒ Shipping only that file yields
+`loader.load.init_weights: backend InitWeights failed (st=1)`.**
+**⇒ Replacing it with `weight_0.weight` (1,503,442,432 B) + 2×`SubGraph_*.weight` (68,026,368 B)
++ `meta.json` makes it succeed immediately.**
+**⇒ Rule of thumb: look at the `weight/` directory of a model known to work (e.g. MiniCPM5-1B)
+and mirror the file kinds you find there.**
+
+### Blocker 4: `model.json` must contain a `tokenizer_config` section
+
+`pipeline_executor.cpp::ParseTokenizerSection` requires 8 keys (any missing one downgrades the
+whole section to defaults): `tokenizer_file` / `bos_token_id` / `eos_token_id` / `bos_token` /
+`eos_token` / `add_bos` / `add_eos` / `special_tokens`.
+
+**⇒ Without it, `bbit flow` drops from `25/25` to `16/18` (the second sentence and the async
+stream return status 3).**
+**⇒ Correct values for V-4.6 / V-4.7-1B (from `added_tokens` in `tokenizer.json`, at the end of
+the vocab):**
+
+```json
+"tokenizer_config": {
+  "tokenizer_file": "",
+  "bos_token_id": 248045, "eos_token_id": 248046,
+  "bos_token": "<|im_start|>", "eos_token": "<|im_end|>",
+  "add_bos": true, "add_eos": false, "special_tokens": {}
+}
+```
+
+**⇒ It differs per model: MiniCPM5-1B / 2B (vocab 130560) use `bos=0` / `eos=1`
+(`<bos>` / `<eos>`).**
 
 ---
 

@@ -31,6 +31,13 @@ python -m pip install \
 python -m pip install "executorch==1.5.0"
 ```
 
+Additional dependencies for multimodal evaluation (`examples/common/mm_eval/`, `requirements-examples.txt`), pinned to the acceptance-run versions:
+
+```bash
+python -m pip install "pyarrow==26.0.0" "soundfile==0.14.0" \
+  "opencv-python-headless==5.1.0" "sacrebleu==2.6.0"
+```
+
 Validated model dependency combinations:
 
 | Torch | Torchvision |

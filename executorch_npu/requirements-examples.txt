@@ -16,3 +16,14 @@ transformers==5.17.0
 # supported Torch releases need the matching Torchvision version documented in
 # docs/supported_versions.md.
 torchvision==0.26.0+cpu
+
+# Multimodal evaluation support (examples/common/mm_eval): dataset readers,
+# audio decode/resample, video frame sampling, BLEU. Prepare/scoring-side only — the
+# compiled artifacts and the runner have no Python dependency. Pinned to the
+# versions used for the recorded acceptance runs (docs/design/multimodal
+# README K3): sacrebleu fixes the BLEU tokenizer, opencv the MVBench frame
+# sampling — both influence reported scores.
+pyarrow==26.0.0
+soundfile==0.14.0
+opencv-python-headless==5.1.0
+sacrebleu==2.6.0

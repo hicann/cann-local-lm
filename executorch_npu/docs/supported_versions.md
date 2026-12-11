@@ -31,6 +31,13 @@ python -m pip install \
 python -m pip install "executorch==1.5.0"
 ```
 
+多模态评测（`examples/common/mm_eval/`，`requirements-examples.txt`）额外依赖，钉验收跑批版本：
+
+```bash
+python -m pip install "pyarrow==26.0.0" "soundfile==0.14.0" \
+  "opencv-python-headless==5.1.0" "sacrebleu==2.6.0"
+```
+
 已验证的模型依赖组合：
 
 | Torch | Torchvision |

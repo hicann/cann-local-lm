@@ -34,7 +34,7 @@
 | `--mode`　　　　　　 | `prefill-decode` | `single` / `prefill-decode`　　　　　　　　　　　　　　　　　　　　　　　　　　|
 | `--num-layers`　　　 | —　　　　　　　　| 仅导出前 N 层（切片/调试，None=全部）　　　　　　　　　　　　　　　　　　　　 |
 | `--quant-path`　　　 | —　　　　　　　　| CANN 轻量化工具 GPTQ 产物路径（量化接入，详见 [INDEX.md](../quant/INDEX.md)）　　　　　　 |
-| `--quant-method`　　 | —　　　　　　　　| 量化算法（当前仅 gptq；自动 spawn 轻量化工具，场景 2，已实现；与 --quant-path 互斥）|
+| `--quant-method`　　 | —　　　　　　　　| 量化算法，可选 `gptq` 或 `awq`。场景 2 自动启动轻量化工具子进程。与 `--quant-path` 互斥。|
 
 > 完整参数说明见 [cli_design.md](./cli_design.md) "命令行参数"。
 

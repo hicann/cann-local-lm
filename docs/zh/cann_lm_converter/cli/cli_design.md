@@ -150,7 +150,7 @@ def parse_args():
     quant_group = parser.add_mutually_exclusive_group()
     quant_group.add_argument("--quant-path", default=None,
                              help="轻量化工具 GPTQ 产物路径 (场景 1). 与 --quant-method 互斥")
-    quant_group.add_argument("--quant-method", default=None, choices=["gptq"],
+    quant_group.add_argument("--quant-method", default=None, choices=["gptq", "awq"],
                              help="量化算法 (场景 2, 自动 spawn 轻量化工具, NPU/GPU/CPU). 与 --quant-path 互斥")
     return parser.parse_args()
 ```
@@ -168,8 +168,8 @@ def parse_args():
 | `--max-file-size`　　| 50GB　　　　　　 | 单个 `weights_*.bin` 最大字节数　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　 |
 | `--mode`　　　　　　 | `prefill-decode` | `single` / `prefill-decode`　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　 |
 | `--num-layers`　　　 | `None`　　　　　 | 只导出前 N 层（截层调试）；`None` = 全部；截 `model.model.layers`，`config.num_hidden_layers` 不变 |
-| `--quant-path`　　　 | `None`　　　　　 | 轻量化工具 GPTQ 产物路径（场景 1，自动推断 group_size/embed；与 `--quant-method gptq` 互斥）　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　 |
-| `--quant-method`　　 | `None`　　　　　 | 量化算法（当前仅 gptq；自动 spawn 轻量化工具 subprocess 跑 GPTQ，场景 2；与 `--quant-path` 互斥）　　　　　　　　　　　　　　　　　　　　　　　　　　 |
+| `--quant-path`　　　 | `None`　　　　　 | 轻量化工具 GPTQ 产物路径（场景 1，自动推断 group_size/embed；与 `--quant-method` 互斥）　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　 |
+| `--quant-method`　　 | `None`　　　　　 | 量化算法，可选 `gptq` 或 `awq`。场景 2 自动启动轻量化工具子进程。与 `--quant-path` 互斥。　　　　　　　　　　　　　　　　　　　　　　　　　　 |
 
 > **load_model 写死 CPU**（融合算子只在 CPU 实现），故**不暴露 `--device` CLI 参数**。GPTQ 跑在 NPU/GPU/CPU subprocess（dopt_lm 支持 CPU float32），通过 `--quant-method gptq` + subprocess 隔离（subprocess 设备由 `_detect_device_type` 自动检测）。
 

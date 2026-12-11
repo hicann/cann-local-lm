@@ -34,7 +34,7 @@ English | [简体中文](../../../zh/cann_lm_converter/cli/INDEX.md)
 | `--mode` | `prefill-decode` | `single` / `prefill-decode` |
 | `--num-layers` | — | Export only the first N layers (slicing/debugging, None=all) |
 | `--quant-path` | — | CANN lightweight tool GPTQ output path (quantization integration, see [INDEX.md](../quant/INDEX.md)) |
-| `--quant-method` | — | Quantization algorithm (currently only gptq; auto-spawns lightweight tool, scenario 2, implemented; mutually exclusive with --quant-path) |
+| `--quant-method` | — | Quantization algorithm, either `gptq` or `awq`. Scenario 2 launches the lightweight tool in a subprocess. Mutually exclusive with `--quant-path`. |
 
 > For full parameter descriptions, see [cli_design.md](./cli_design.md) "Command-Line Parameters".
 

@@ -150,7 +150,7 @@ def parse_args():
     quant_group = parser.add_mutually_exclusive_group()
     quant_group.add_argument("--quant-path", default=None,
                              help="Lightweight tool GPTQ output path (scenario 1). Mutually exclusive with --quant-method")
-    quant_group.add_argument("--quant-method", default=None, choices=["gptq"],
+    quant_group.add_argument("--quant-method", default=None, choices=["gptq", "awq"],
                              help="Quantization algorithm (scenario 2, auto-spawns lightweight tool, NPU/GPU/CPU). Mutually exclusive with --quant-path")
     return parser.parse_args()
 ```
@@ -168,8 +168,8 @@ def parse_args():
 | `--max-file-size` | 50GB | Max bytes per single `weights_*.bin` |
 | `--mode` | `prefill-decode` | `single` / `prefill-decode` |
 | `--num-layers` | `None` | Export only the first N layers (truncate for debugging); `None` = all; truncates `model.model.layers`, `config.num_hidden_layers` unchanged |
-| `--quant-path` | `None` | Lightweight tool GPTQ output path (scenario 1, auto-infers group_size/embed; mutually exclusive with `--quant-method gptq`) |
-| `--quant-method` | `None` | Quantization algorithm (currently only gptq; auto-spawns lightweight tool subprocess for GPTQ, scenario 2; mutually exclusive with `--quant-path`) |
+| `--quant-path` | `None` | Lightweight tool GPTQ output path (scenario 1, auto-infers group_size/embed; mutually exclusive with `--quant-method`) |
+| `--quant-method` | `None` | Quantization algorithm, either `gptq` or `awq`. Scenario 2 launches the lightweight tool in a subprocess. Mutually exclusive with `--quant-path`. |
 
 > **load_model is hardwired to CPU** (fused ops only implemented on CPU), so **no `--device` CLI parameter is exposed**. GPTQ runs in an NPU/GPU/CPU subprocess (dopt_lm supports CPU float32), isolated via `--quant-method gptq` + subprocess (subprocess device is auto-detected by `_detect_device_type`).
 

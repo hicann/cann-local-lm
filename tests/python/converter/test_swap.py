@@ -681,7 +681,19 @@ def test_swap_linear_from_sd_w8a8_rejects_grouped_scale():
         _swap_linear_from_sd(model, sd, param_map=param_map)
 
 
-def test_swap_linear_from_sd_routes_bit4_to_w4a16_on_ascend():
+@pytest.mark.parametrize(
+    "target_soc",
+    [
+        "Ascend910_9362",
+        "Ascend910_9381",
+        "Ascend950DT_9575",
+        "ascend950dt_9575",
+        "Ascend910_9562",
+        "Ascend350_354f",
+        "ascend350_355e",
+    ],
+)
+def test_swap_linear_from_sd_routes_bit4_to_w4a16_on_ascend(target_soc):
     # W4A16 packs 8 int4 lanes along N, so N (out_features) must be a multiple of 8.
     class _WideOut(nn.Module):
         def __init__(self):
@@ -690,11 +702,47 @@ def test_swap_linear_from_sd_routes_bit4_to_w4a16_on_ascend():
 
     model = _WideOut()
     sd = _make_q_proj_sd(out_f=8, in_f=8, group=4)
-    info = _swap_linear_from_sd(model, sd, target_soc="Ascend910_9362")
+    info = _swap_linear_from_sd(model, sd, target_soc=target_soc)
 
     assert info["scheme"] == "W4A16-antiquant"
     assert info["op"] == "cann_local_lm::weight_quant_matmul"
     assert info["act_quant"] is False
+
+
+def test_ascend_soc_predicates():
+    from cann_local_lm.converter import (
+        is_ascend_a3,
+        is_ascend_a5,
+        is_ascend_datacenter,
+        is_ascend_edge,
+    )
+
+    assert is_ascend_a3("Ascend910_9362")
+    assert is_ascend_a3("ascend910_9381")  # 大小写不敏感
+    assert not is_ascend_a3("Ascend910B")  # A2 不属于 A3
+    assert not is_ascend_a3("Ascend950Dt")
+
+    assert is_ascend_a5("Ascend950DT_9575")
+    assert is_ascend_a5("ascend950dt_9575")  # 大小写不敏感
+    assert is_ascend_a5("Ascend910_9562")  # torchair is_arch35 设备名口径
+    assert not is_ascend_a5("Ascend910_9362")
+    assert not is_ascend_a5("KirinX90")
+
+    assert is_ascend_datacenter("Ascend910_9362")
+    assert is_ascend_datacenter("Ascend950DT_9575")
+    assert not is_ascend_datacenter("Ascend910B")  # A2 保持 W4A8 存量行为
+    assert not is_ascend_datacenter("KirinX90")
+    assert not is_ascend_datacenter(None)
+    assert not is_ascend_datacenter("")
+
+    assert is_ascend_edge("Ascend350_354f")
+    assert is_ascend_edge("ascend350_355e")  # 大小写不敏感
+    assert not is_ascend_edge("Ascend950DT_9575")
+    assert not is_ascend_edge("KirinX90")
+    assert not is_ascend_edge(None)
+    assert not is_ascend_edge("")
+    # 350 是边缘契约 (非 datacenter): 静态 attention、非 preserve_optional_slots
+    assert not is_ascend_datacenter("Ascend350_354f")
 
 
 @pytest.mark.parametrize("target_soc", ["Ascend910B", "KirinX90"])

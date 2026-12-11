@@ -27,7 +27,7 @@ from pathlib import Path
 
 import torch
 
-from cann_local_lm.converter import is_ascend_a3
+from cann_local_lm.converter import is_ascend_datacenter, is_ascend_edge
 import torch.nn as nn
 
 from cann_local_lm.converter.export.quant_swap.materialize import (
@@ -395,7 +395,9 @@ def _swap_linear_from_sd(
                 )
             weight_q, weight_scale = materialize_int8_w8a8(w_gptq, s_flat)
             kernel_group_size = 0
-        elif bit == 4 and is_ascend_a3(target_soc):
+        elif bit == 4 and (
+            is_ascend_datacenter(target_soc) or is_ascend_edge(target_soc)
+        ):
             layer_scheme = "w4a16"
             weight_q, weight_scale = materialize_int4_w4a16(
                 w_gptq, scale2d, group_size, scale_dtype=torch.bfloat16

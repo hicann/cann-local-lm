@@ -101,7 +101,7 @@ cann_lm_compile <model_json_path> <weights_index_path> [output_name]
 
 | 变量 | 作用 |
 |------|------|
-| `SOC_VERSION` | 目标 SoC（如 `KirinX90`、`Ascend910_9362`；注意大小写匹配 platform_config `.ini`） |
+| `SOC_VERSION` | 目标 SoC（如 `KirinX90`、`Ascend910_9362`（A3）、`Ascend950DT_9575`（A5）、`Ascend350_354f`（边缘）；注意大小写匹配 platform_config `.ini`）。A3/A5 走数据中心分支：`ge.exec.precision_mode=must_keep_origin_dtype`。`GE_EXTERNAL_WEIGHT` 仍是外置总开关（`ge.externalWeight` 对所有 SoC 透传）；A3/A5/350 均不设 externalWeightDir，开启外置时由 GE 自动完成：session tmp 目录 → 保存期搬家 `<om>/weight` + location 记纯文件名，OM 目录可整体搬移 |
 | `GE_FUSION_SWITCH_FILE` | 融合开关配置文件路径（默认 `fusion_autoub_off.cfg`） |
 | `GE_BUFFER_OPT` | `ge.bufferOptimize`（`off_optimize`/`l1_optimize`/`l2_optimize`） |
 | `GE_OO_LEVEL` | `ge.oo.level`（`O1`/`O3`） |
@@ -116,7 +116,7 @@ cann_lm_compile <model_json_path> <weights_index_path> [output_name]
 `=2`：`.om`/`.omc` 仅含结构，权值存 `<output 目录>/weight/<model>_weight_combined`，运行时 `aclmdlLoadWithConfig` 自动加载旁路 weight/ 目录。
 `=1`：per-file（kirinx90 mobile 路径不支持，BuildModel 失败）。
 
-**注意**：`ge.externalWeightDir`（权值落盘目录）走 `init_options`（`aclgrphBuildInitialize`），不走 `build_options`（会被拒 50331649）。compile_main 已处理：`GE_EXTERNAL_WEIGHT!=0` 时自动设 `ge.externalWeightDir = <output>/weight/`。
+**注意**：`ge.externalWeightDir`（权值落盘目录）走 `init_options`（`aclgrphBuildInitialize`），不走 `build_options`（会被拒 50331649）。compile_main 仅对 Kirin 设 `ge.externalWeightDir = <output>/weight/`（A3/A5/350 均排除）；**Ascend 系不得显式设置**——GE 保存期只把 `tmp_weight_` 前缀路径的 FileConstant location 改写为纯文件名，显式 extDir 的 location 保留目录前缀，加载侧 `file_constant_kernel` 又无条件拼 `<om_dir>/weight/` → 路径重复 → `aclmdlLoadFromFile 500002`（gemma4 实测复现）。
 
 ### 保存 .air（SAVE_AIR_FILE / SAVE_AIR）
 

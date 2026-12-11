@@ -37,8 +37,9 @@ if str(_PROJECT_ROOT) not in sys.path:
 def _derive_dtype(target_soc: str) -> torch.dtype:
     """Derive weight dtype from --target-soc.
 
-    Ascend family (910/950) → bfloat16: ChunkGatedDeltaRule (qwen3.5 linear_attn)
-    op-info on Ascend declares input dtype=bfloat16 only (no float16 kernel).
+    Ascend family (910/950/350) → bfloat16: ChunkGatedDeltaRule (qwen3.5 linear_attn)
+    op-info on Ascend declares input dtype=bfloat16 only (no float16 kernel);
+    Ascend350 op-info (FIA/RmsNorm/RotaryPositionEmbedding/MatMulV3) also declares bf16.
     Kirin (KirinX90) → float16: kirinx90 op-info supports float16.
     """
     s = (target_soc or "").lower()
@@ -185,7 +186,11 @@ def parse_args() -> argparse.Namespace:
         "--target-soc",
         default="KirinX90",
         help="Target SoC for epair export (default: KirinX90). Determines dtype: "
-        "Ascend→bfloat16, Kirin→float16.",
+        "Ascend→bfloat16, Kirin→float16. Examples: KirinX90, Ascend910_9362 (A3), "
+        "Ascend950DT_9575 (A5), Ascend350_354f (edge). A3/A5 share the datacenter "
+        "export contract: 4-bit weights export as W4A16, dynamic FIA kvlen, bf16 KV "
+        "cache. Ascend350 uses the edge attention contract with bf16 dtype/KV cache "
+        "and 4-bit→W4A16.",
     )
     parser.add_argument(
         "--max-file-size",

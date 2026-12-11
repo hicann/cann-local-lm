@@ -64,12 +64,12 @@ CANN是**外部预置**（用户先source其 `set_env.sh` 设 `ASCEND_HOME_PATH`
 | 组件 | 版本 | 获取 |
 |------|------|------|
 | CANN toolkit | >= 9.3.0 | [master下载](https://ascend.devcloud.huaweicloud.com/artifactory/cann-run-mirror/software/master)或官网发布版，详见 `build_guide.md`「安装CANN包」 |
-| CANN ops | 按SOC | Ascend910 → `Ascend910-ops`；kirinx90 → `ops-nn`/`ops-math`/`ops-transformer`；950DT → `950-ops` |
+| CANN ops | 按SOC | Ascend910 → `Ascend910-ops`；kirinx90 → `ops-nn`/`ops-math`/`ops-transformer`；950DT → `950-ops`；Ascend350 → `Ascend-cann-350-ops`（toolkit 自带 `config/ascend350` 仅 ops-info 无 kernel，必须叠加 350-ops 包，`check_env.sh` 有前置校验） |
 
 **版本配套**（`build.conf` 信息性）：
 ```
 CANN_VERSION=9.3.0
-SOC_VERSION=KirinX90      # kirinx90; 910 用 Ascend910_9362; 950DT 用 Ascend950DT_9575
+SOC_VERSION=KirinX90      # kirinx90; 910 用 Ascend910_9362; 950DT 用 Ascend950DT_9575; 350 用 Ascend350_354f
 ```
 
 **安装三步**：

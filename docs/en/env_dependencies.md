@@ -64,12 +64,12 @@ CANN is **externally pre-installed** (the user first sources its `set_env.sh` to
 | Component | Version | How to get |
 |------|------|------|
 | CANN toolkit | >= 9.3.0 | [master download](https://ascend.devcloud.huaweicloud.com/artifactory/cann-run-mirror/software/master) or official release; see `build_guide.md` "Installing CANN packages" |
-| CANN ops | per SOC | Ascend910 → `Ascend910-ops`; kirinx90 → `ops-nn`/`ops-math`/`ops-transformer`; 950DT → `950-ops` |
+| CANN ops | per SOC | Ascend910 → `Ascend910-ops`; kirinx90 → `ops-nn`/`ops-math`/`ops-transformer`; 950DT → `950-ops`; Ascend350 → `Ascend-cann-350-ops` (the toolkit-bundled `config/ascend350` carries ops-info only, no kernels — the 350-ops package is mandatory; `check_env.sh` guards this) |
 
 **Version compatibility** (`build.conf` informational):
 ```
 CANN_VERSION=9.3.0
-SOC_VERSION=KirinX90      # kirinx90; 910 uses Ascend910_9362; 950DT uses Ascend950DT_9575
+SOC_VERSION=KirinX90      # kirinx90; 910 uses Ascend910_9362; 950DT uses Ascend950DT_9575; 350 uses Ascend350_354f
 ```
 
 **Three-step install**:

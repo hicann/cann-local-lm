@@ -25,9 +25,30 @@
 Mirrors torchair custom/npu_rotary_mul.py: arch35 (davinci 3.5) -> ge.RotaryPositionEmbedding
 (mode), else -> ge.RotaryMul. cann_local_lm::rotary_mul migrated from cann_local_lm::rotary_mul (avoid
 torch_npu duplicate-registration); CPU impl only supports rotary_mode='half'.
+
+arch35 is decided by LiteConfig.target_soc: the runtime-device probe (torchair
+is_arch35) is unavailable in the CPU export venv, and Ascend950* has no plain
+RotaryMul kernel.
 """
 
 from typing import Any
+
+
+def _target_is_arch35() -> bool:
+    """目标 SoC 是否走 RotaryPositionEmbedding（A5 族与 ascend350 均无 plain
+    RotaryMul kernel，复用 is_ascend_a5/is_ascend_edge 谓词保持全链路口径一致）；
+    full 模式（无 LiteConfig）回退 torchair 运行时探测。"""
+    from torch_delegate.lite_context import active_config
+
+    cfg = active_config()
+    soc = (cfg.target_soc if cfg is not None else "") or ""
+    if soc:
+        from cann_local_lm.converter import is_ascend_a5, is_ascend_edge
+
+        return is_ascend_a5(soc) or is_ascend_edge(soc)
+    from torchair._utils.check_platform import is_arch35
+
+    return is_arch35()
 
 
 def convert_rotary_mul(
@@ -41,9 +62,8 @@ def convert_rotary_mul(
     """cann_local_lm::rotary_mul(Tensor self, Tensor r1, Tensor r2, str rotary_mode) -> Tensor out."""
     del meta_outputs
     from torchair._ge_concrete_graph import ge_apis as ge
-    from torchair._utils.check_platform import is_arch35
 
-    if is_arch35():
+    if _target_is_arch35():
         modes = {"half": 0, "interleave": 1, "quarter": 2, "interleave-half": 3}
         if rotary_mode not in modes:
             raise NotImplementedError(

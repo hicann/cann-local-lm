@@ -150,3 +150,22 @@ def register_ge_converters() -> None:
         from ._kirin_converter_patches import register_kirin_patches
 
         register_kirin_patches()
+
+    # A5 (Ascend950*) patches (last-write-wins, 判断同 kirin): 950 L2Normalize 无 bf16 kernel。
+    # A5_CONVERTER_PATCHES=1 可 force-on; rotary_mul 的 arch35 已在 _rotary_mul_converter 按 target_soc 处理。
+    from cann_local_lm.converter import is_ascend_a5
+
+    if is_ascend_a5(_soc) or os.environ.get("A5_CONVERTER_PATCHES", "") == "1":
+        from ._a5_converter_patches import register_a5_patches
+
+        register_a5_patches()
+
+    # Ascend350 (Ascend350*) patches (last-write-wins, 判断同上): 350 无 plain
+    # MatMul kernel (走 MatMulV3)、L2Normalize 无 bf16 kernel (Cast 包裹)。
+    # A350_CONVERTER_PATCHES=1 可 force-on。
+    from cann_local_lm.converter import is_ascend_edge
+
+    if is_ascend_edge(_soc) or os.environ.get("A350_CONVERTER_PATCHES", "") == "1":
+        from ._a350_converter_patches import register_a350_patches
+
+        register_a350_patches()

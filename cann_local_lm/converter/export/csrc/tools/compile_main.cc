@@ -199,16 +199,39 @@ int main(int argc, char* argv[])
     const std::string soc_version = (soc_env != nullptr) ? std::string(soc_env) : std::string("KirinX90");
     std::map<ge::AscendString, ge::AscendString> init_options = GlobalOptionsWithSoc(soc_version);
 
-    // On A3 GE packages its temporary external weights under <om>/weight and
-    // stores a relative FileConstant location, so the OM directory can be moved.
-    const bool is_a3 = soc_version.rfind("Ascend910_93", 0) == 0;
-    if (is_a3) {
-        // A3 ChunkGatedDeltaRule requires a BF16 recurrent state. GE can
-        // promote it to FP32 and select a kernel unavailable on this device.
-        init_options.emplace(ge::AscendString("ge.exec.precision_mode"), ge::AscendString("must_keep_origin_dtype"));
+    // Case-insensitive, matching Python is_ascend_a3/is_ascend_a5/is_ascend_edge.
+    std::string soc_lower = soc_version;
+    for (auto& ch : soc_lower) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
     }
+    const bool is_kirin = soc_lower.rfind("kirin", 0) == 0;
+    const bool is_a3 = soc_lower.rfind("ascend910_93", 0) == 0;
+    // ascend910_95: keep in sync with Python is_ascend_a5 (torchair is_arch35 naming).
+    const bool is_a5 = soc_lower.rfind("ascend950", 0) == 0 || soc_lower.rfind("ascend910_95", 0) == 0;
+    const bool is_edge350 = soc_lower.rfind("ascend350", 0) == 0;
+    const bool is_ascend_dc = is_a3 || is_a5;
+    // All Ascend SoCs here (A3/A5 datacenter + 350 edge) save a plain .om via the
+    // GE offline flow and auto-relocate external weights; only Kirin goes mobile (.omc).
+    const bool is_ascend = is_ascend_dc || is_edge350;
+    if (is_ascend_dc) {
+        // ChunkGatedDeltaRule requires a BF16 recurrent state on datacenter SoCs.
+        // GE can promote it to FP32 and select a kernel unavailable on the device.
+        init_options.emplace(ge::AscendString("ge.exec.precision_mode"), ge::AscendString("must_keep_origin_dtype"));
+    } else if (is_edge350) {
+        // 350 qwen3.5 no-ops decomposition computes chunk_gated_delta_rule in FP32
+        // (Neumann doubling). GE's default precision mode downgrades FP32
+        // BatchMatMulV3 to FP16 on ascend350 (peak |A^2^j| intermediates can
+        // overflow fp16 range on real weight distributions) — keep origin dtype.
+        init_options.emplace(ge::AscendString("ge.exec.precision_mode"), ge::AscendString("must_keep_origin_dtype"));
+        std::cout << "[INFO] ascend350: ge.exec.precision_mode=must_keep_origin_dtype" << std::endl;
+    }
+    // Weight externalization: only Kirin sets ge.externalWeightDir explicitly; Ascend
+    // SoCs (A3/A5/350/A2) must NOT — GE there auto-relocates weights to <om>/weight,
+    // gated only by the ge.externalWeight build option. An explicit extDir leaves a
+    // dir prefix in the FileConstant location that the load side prepends again
+    // (file_constant_kernel) -> aclmdlLoadFromFile 500002.
     std::string weight_dir_path;
-    if (const char* w = std::getenv("GE_EXTERNAL_WEIGHT"); w != nullptr && w[0] != '0' && !is_a3) {
+    if (const char* w = std::getenv("GE_EXTERNAL_WEIGHT"); w != nullptr && w[0] != '0' && is_kirin) {
         std::filesystem::path weight_dir = std::filesystem::path(output_name).parent_path() / "weight";
         std::filesystem::create_directories(weight_dir);
         weight_dir_path = weight_dir.string();
@@ -303,16 +326,17 @@ int main(int argc, char* argv[])
 
     // kirinx90里面调用aclgrphSaveModel流程里面自己调用的SaveToOmModel流程
     const std::string mobile_tmp = "onlinec";
-    if (!is_a3 && std::filesystem::exists(mobile_tmp)) {
-        const std::string out_ext = (soc_version.rfind("Kirin", 0) == 0) ? ".omc" : ".om";
-        const std::string dst = output_name + out_ext;
+    if (is_kirin && std::filesystem::exists(mobile_tmp)) {
+        const std::string dst = output_name + ".omc";
         std::filesystem::rename(mobile_tmp, dst);
         std::cout << "[PASS] mobile model path: renamed " << mobile_tmp << " -> " << dst
                   << " (size: " << std::filesystem::file_size(dst) << " bytes)" << std::endl;
     } else {
         std::cout << "[INFO] model size: " << model.length << " bytes" << std::endl;
-        ge::graphStatus save_status = is_a3 ? SaveA3Model(output_name, model) :
-                                              ge::aclgrphSaveModel(output_name.c_str(), model);
+        // Ascend (A3/A5/350): GE may append a host os/arch suffix to the OM;
+        // SaveA3Model normalizes it back to <output_name>.om.
+        ge::graphStatus save_status = is_ascend ? SaveA3Model(output_name, model) :
+                                                  ge::aclgrphSaveModel(output_name.c_str(), model);
         if (save_status != ge::GRAPH_SUCCESS) {
             std::cerr << "[ERROR] aclgrphSaveModel failed, status: " << save_status << std::endl;
             ge::aclgrphBuildFinalize();

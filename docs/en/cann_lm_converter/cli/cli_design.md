@@ -136,7 +136,11 @@ def parse_args():
     parser.add_argument("--output-dir", required=True, help="epair output directory")
     parser.add_argument("--target-soc", default="KirinX90",
                         help="Target SoC for epair export (default: KirinX90). Determines dtype: "
-                             "Ascend→bfloat16, Kirin→float16.")
+                             "Ascend→bfloat16, Kirin→float16. Examples: KirinX90, "
+                             "Ascend910_9362 (A3), Ascend950DT_9575 (A5), Ascend350_354f (edge). "
+                             "A3/A5 share the datacenter export contract: 4-bit weights export as W4A16, "
+                             "dynamic FIA kvlen, bf16 KV cache. Ascend350 uses the edge attention contract "
+                             "with bf16 dtype/KV cache and 4-bit→W4A16.")
     parser.add_argument("--max-file-size", type=int, default=50*1024*1024*1024)
     parser.add_argument("--mode", default="prefill-decode", choices=["single", "prefill-decode"],
                         help="single: one shape-specialized graph; prefill-decode: prefill+decode two graphs + shared weights (default)")
@@ -152,12 +156,15 @@ def parse_args():
 ```
 
 > dtype is derived from `--target-soc` (`_derive_dtype`): Ascend→bfloat16 (`ChunkGatedDeltaRule` op-info only declares bfloat16), Kirin→float16. No CLI override.
+>
+> SoC family predicates (`cann_local_lm/converter/__init__.py`, all prefixes case-insensitive): `is_ascend_a3` (prefix `Ascend910_93`), `is_ascend_a5` (prefix `Ascend950` or `Ascend910_95`, the latter aligned with torchair `is_arch35()` device naming), `is_ascend_edge` (prefix `Ascend350`, edge family), `is_ascend_datacenter` (A3 ∪ A5). Datacenter families (A3/A5) share the export contract: 4-bit weights → W4A16 (weight-only dequant), 8-bit → W8A8, dynamic FIA kvlen (`static_attention=False`), optional input slots preserved in epair, bf16 KV cache; **Ascend350 uses the edge attention contract** (static FA, no optional-slot preservation) with bf16 dtype/KV cache, and **4-bit weights route to W4A16** just like A3/A5 (`DAV_3510` has no `int8×int4` QBMV4 kernel, so W4A8 is unsupported), 8-bit → W8A8; Kirin keeps W4A8 + the static FA contract; A2 (Ascend910B) keeps the existing W4A8 behavior.
+> **A3/A5/350 status**: Verified end-to-end on device across A3 (Ascend910_9362, qwen3.5/gemma4 bf16 & qwen3.5 W4A16/W8A8), A5 (Ascend950PR_9589, qwen3.5/gemma4 bf16 & W4A16, embedded/external weights), and Ascend350 (Ascend350_354f, gemma4 35-layer bf16 embedded/external & W8A8/W4A16, plus qwen3.5 bf16); since CANN 9.3.0 `350-ops` does not yet ship `ChunkGatedDeltaRule` (tracked in `ops-transformer#9400`), `_a350_converter_patches.py` decomposes it into basic ops (1-step Decode + chunked Neumann doubling Prefill, default `A350_CGDR_CHUNK=16`) paired with `must_keep_origin_dtype` in `compile_main.cc`.
 
 | Parameter | Default | Description |
 |------|------|------|
 | `--hf-path` | (required) | HuggingFace model local directory |
 | `--output-dir` | (required) | epair output directory |
-| `--target-soc` | `KirinX90` | Target SoC (determines dtype derivation + swap packing format; Ascend→bfloat16, Kirin→float16) |
+| `--target-soc` | `KirinX90` | Target SoC (determines dtype derivation + swap packing format; Ascend→bfloat16, Kirin→float16; A3=`Ascend910_9362`, A5=`Ascend950DT_9575` (datacenter contract: 4-bit→W4A16, 8-bit→W8A8), 350=`Ascend350_354f` (edge attention contract + bf16 + 4-bit→W4A16, 8-bit→W8A8)) |
 | `--max-file-size` | 50GB | Max bytes per single `weights_*.bin` |
 | `--mode` | `prefill-decode` | `single` / `prefill-decode` |
 | `--num-layers` | `None` | Export only the first N layers (truncate for debugging); `None` = all; truncates `model.model.layers`, `config.num_hidden_layers` unchanged |
@@ -298,6 +305,10 @@ output_dir/
 | `CONVERTER_PYTHON` | converter venv python (set after export for developer use) | `${TORCH_DELEGATE_HOME}/.venv/bin/python` |
 | `SOC_VERSION` | OM compile target SOC (om mode) | `Ascend910_9362` |
 | `GE_FUSION_SWITCH_FILE` | OM compile fusion switch config (disable AUB fusion) | `/tmp/fusion_autoub_off.cfg` |
+| `KIRIN_CONVERTER_PATCHES` | `=1` force-loads the Kirin GE converter patches (auto-loaded when `target_soc` contains kirin) | _(unset)_ |
+| `A5_CONVERTER_PATCHES` | `=1` force-loads the A5 patches (L2Norm bf16 Cast wrap; auto-loaded via `is_ascend_a5`) | _(unset)_ |
+| `A350_CONVERTER_PATCHES` | `=1` force-loads the Ascend350 patches (MatMulV3 + L2Norm Cast + CGDR decomposition; auto-loaded via `is_ascend_edge`) | _(unset)_ |
+| `A350_CGDR_CHUNK` | Prefill sub-chunk size for Ascend350 `chunk_gated_delta_rule` decomposition (bounds Neumann intermediate magnitude) | `16` |
 
 > For full environment configuration instructions, see `AGENTS.md` "Runtime Environment Setup (converter, verified)".
 

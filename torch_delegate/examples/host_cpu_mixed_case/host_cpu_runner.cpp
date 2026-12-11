@@ -172,7 +172,9 @@ bool RunEpairModel(const std::string &epair_path) {
     }
     out_tensor.MutableFormat() = gert::StorageFormat(ge::FORMAT_ND, ge::FORMAT_ND, {});
     out_tensor.SetDataType(ge::DT_FLOAT);
-    aclrtMalloc(&prealloc_out_ptr, out_size, ACL_MEM_MALLOC_HUGE_FIRST);
+    if (aclrtMalloc(&prealloc_out_ptr, out_size, ACL_MEM_MALLOC_HUGE_FIRST) != ACL_ERROR_NONE) {
+      throw std::runtime_error("aclrtMalloc failed");
+    }
     gert::TensorData out_data(prealloc_out_ptr, nullptr, out_size, gert::kOnDeviceHbm);
     out_tensor.SetData(std::move(out_data));
     outputs.push_back(std::move(out_tensor));
@@ -203,7 +205,10 @@ bool RunEpairModel(const std::string &epair_path) {
 
   const std::string out_path = dir + "/delegate_output_" + prefix + ".bin";
   std::vector<float> host_buf(out_element_count);
-  aclrtMemcpy(host_buf.data(), out_size, outputs[0].GetAddr(), out_size, ACL_MEMCPY_DEVICE_TO_HOST);
+  if (aclrtMemcpy(host_buf.data(), out_size, outputs[0].GetAddr(), out_size, ACL_MEMCPY_DEVICE_TO_HOST) !=
+      ACL_ERROR_NONE) {
+    throw std::runtime_error("aclrtMemcpy D2H failed");
+  }
   std::ofstream out_file(out_path, std::ios::binary);
   out_file.write(reinterpret_cast<const char *>(host_buf.data()), static_cast<std::streamsize>(out_size));
   std::cout << "  Writing output to: " << out_path << std::endl;

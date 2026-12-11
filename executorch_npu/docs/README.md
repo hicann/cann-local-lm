@@ -50,5 +50,10 @@
 | [架构栈图](design/executorch_npu_stack.md) | 端到端组件分层和代码映射 |
 | [Qwen3.5 static-state](design/qwen3_5_export_design.md) | Qwen Prefill/Decode state契约 |
 | [Gemma4 static-state](design/gemma4_e2b_it_export_design.md) | Gemma4 state adapter设计 |
+| [多模态设计·总览](design/multimodal/README.md) | 框架公共约定 C1-C6、关键变更 K1-K3（值→结构三分派 / PTE 归一与交付拓扑 / 验收数据集与判据） |
+| [多模态设计·单图](design/multimodal/single_image.md) | 单图 image→text：双画布路线、手术规范 SUR-SI、G0-G6 验收 |
+| [多模态设计·音频](design/multimodal/audio.md) | 音频 audio→text：audio_encode 定长窗协议、手术规范 SUR-AU（含官方参照门禁）、多窗与容量 |
+| [多模态设计·多图与视频](design/multimodal/multi_image_video.md) | 多图/视频：N 段 packed 视觉、scatter 动态 N 融合、视频归约为多图、SUR-MV |
+| 多模态评测支撑（`examples/common/mm_eval/README.md`） | 四基准（OCRBench/MMMU/CoVoST/MVBench）数据准备、eager 参照、计分脚本与一键驱动；数据集来源与依赖版本 |
 
 `docs/passes/` 保存开发和调试材料，不属于用户安装、导出或运行主路径。

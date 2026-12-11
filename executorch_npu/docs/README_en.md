@@ -50,5 +50,10 @@ The field-level Manifest reference schema is located at
 | [Architecture Stack Diagram](design/executorch_npu_stack_en.md) | End-to-end component layering and code mapping |
 | [Qwen3.5 static-state](design/qwen3_5_export_design_en.md) | Qwen Prefill/Decode state contract |
 | [Gemma4 static-state](design/gemma4_e2b_it_export_design_en.md) | Gemma4 state adapter design |
+| [Multimodal design · overview](design/multimodal/README_en.md) | Framework conventions C1-C6, key changes K1-K3 (value→structure dispatches / PTE unification & delivered topology / acceptance datasets & criteria) |
+| [Multimodal design · single image](design/multimodal/single_image_en.md) | image→text: dual-canvas routes, surgery specs SUR-SI, G0-G6 acceptance |
+| [Multimodal design · audio](design/multimodal/audio_en.md) | audio→text: audio_encode fixed-window protocol, surgery specs SUR-AU (incl. official-reference gate), multi-window & capacity |
+| [Multimodal design · multi-image & video](design/multimodal/multi_image_video_en.md) | N-segment packed vision, scatter dynamic-N fusion, video reduced to multi-image, SUR-MV |
+| Multimodal evaluation support (`examples/common/mm_eval/README_en.md`) | Dataset preparation, eager references, scorers and one-shot drivers for the four benchmarks (OCRBench/MMMU/CoVoST/MVBench); dataset sources and pinned dependency versions |
 
 `docs/passes/` holds development and debugging materials and is not part of the main user path for installation, export, or runtime.

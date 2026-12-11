@@ -65,27 +65,45 @@ if not _HAS_TORCH_NPU:
 
     @torch.library.register_fake("cann_local_lm::scatter_nd_update_")
     def _scatter_inplace_meta(self, indices, updates):
-        return torch.empty_like(self)
+        return self
+
+    def _apply_scatter_nd_cpu(target, indices, updates):
+        if indices.dim() == 1:
+            target.index_copy_(2, indices.to(torch.int64), updates)
+            return target
+        if indices.dim() < 2 or indices.shape[-1] == 0:
+            raise ValueError(
+                f"indices must be [..., K] with K >= 1, got {tuple(indices.shape)}"
+            )
+        k = indices.shape[-1]
+        if k > target.dim():
+            raise ValueError(
+                f"indices last dim ({k}) exceeds target rank ({target.dim()})"
+            )
+        expected_upd = (*indices.shape[:-1], *target.shape[k:])
+        if updates.shape != expected_upd:
+            raise ValueError(
+                f"updates shape {tuple(updates.shape)} != expected {expected_upd}"
+            )
+        flat_idx = indices.to(torch.int64).reshape(-1, k)
+        flat_upd = updates.reshape((flat_idx.shape[0], *target.shape[k:]))
+        bounds = target.shape[:k]
+        if flat_idx.numel() > 0:
+            bounds_t = torch.tensor(bounds, dtype=torch.int64, device=flat_idx.device)
+            if bool(((flat_idx < 0) | (flat_idx >= bounds_t)).any()):
+                raise IndexError(
+                    f"scatter_nd_update index out of bounds for bounds {bounds}"
+                )
+        for i in range(flat_idx.shape[0]):
+            target[tuple(flat_idx[i].tolist())] = flat_upd[i]
+        return target
 
     @register_cpu_impl("cann_local_lm::scatter_nd_update")
     def _scatter_cpu(self, indices, updates):
         """CPU eager: 用 index_copy 实现 scatter_nd_update (按 indices 坐标写入)."""
-        out = self.clone()
-        if indices.dim() == 1:
-            out.index_copy_(2, indices.to(torch.int64), updates)
-        else:
-            for i in range(indices.shape[0]):
-                idx = indices[i]
-                out[tuple(idx.tolist())] = updates[i]
-        return out
+        return _apply_scatter_nd_cpu(self.clone(), indices, updates)
 
     @register_cpu_impl("cann_local_lm::scatter_nd_update_")
     def _scatter_inplace_cpu(self, indices, updates):
         """CPU eager (in-place): 直接修改 self."""
-        if indices.dim() == 1:
-            self.index_copy_(2, indices.to(torch.int64), updates)
-        else:
-            for i in range(indices.shape[0]):
-                idx = indices[i]
-                self[tuple(idx.tolist())] = updates[i]
-        return self
+        return _apply_scatter_nd_cpu(self, indices, updates)

@@ -225,6 +225,31 @@ def test_npu_scatter_nd_update_2d_indices():
     torch.testing.assert_close(out, expected)
 
 
+def test_npu_scatter_nd_update_3d_indices_bounds_and_inplace_alias():
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    with FakeTensorMode():
+        fc = torch.empty(1, 2, 4, 2)
+        fi = torch.empty((1, 2, 3), dtype=torch.int64)
+        fu = torch.empty(1, 2, 2)
+        fo = torch.ops.cann_local_lm.scatter_nd_update_(fc, fi, fu)
+    assert fo is fc
+
+    cache = torch.zeros(1, 2, 4, 2, dtype=torch.float32)
+    idx3 = torch.tensor([[[0, 0, 1], [0, 1, 2]]], dtype=torch.int64)
+    upd3 = torch.tensor([[[1.0, 2.0], [3.0, 4.0]]], dtype=torch.float32)
+    out = torch.ops.cann_local_lm.scatter_nd_update(cache, idx3, upd3)
+    assert torch.equal(out[0, 0, 1], torch.tensor([1.0, 2.0]))
+    assert torch.equal(out[0, 1, 2], torch.tensor([3.0, 4.0]))
+
+    before = cache.clone()
+    bad_idx = torch.tensor([[0, 0, 1], [0, 0, -1]], dtype=torch.int64)
+    bad_upd = torch.ones(2, 2, dtype=torch.float32)
+    with pytest.raises(IndexError, match="out of bounds"):
+        torch.ops.cann_local_lm.scatter_nd_update_(cache, bad_idx, bad_upd)
+    assert torch.equal(cache, before)
+
+
 # ---------------------------------------------------------------------------
 # 6. npu::npu_quant_matmul  (quant_matmul.py)  -- W4A8 unpacked PoC kernel
 #    schema: npu_quant_matmul(Tensor x1, Tensor x2, Tensor scale, *, offset,

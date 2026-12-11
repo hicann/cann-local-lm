@@ -31,23 +31,23 @@ SOC_VERSION=Ascend910_9362 GE_EXTERNAL_WEIGHT=2 bash run_e2e_pipeline.sh \
 ## 前置检查（不跑全流程）
 
 ```bash
-bash run_e2e_pipeline.sh --check-env --model-type gemma4 --hf-path <gemma4_model_dir>
+bash run_e2e_pipeline.sh --check-env --model-type gemma4 --hf-path "/path/to/gemma-4-E2B-it"
 ```
 
 ## 跑端到端
 
 ```bash
 # gemma4
-bash run_e2e_pipeline.sh --model-type gemma4 --hf-path <gemma4_model_dir> --prompt "Hello, my name is"
+bash run_e2e_pipeline.sh --model-type gemma4 --hf-path "/path/to/gemma-4-E2B-it" --prompt "Hello, my name is"
 
 # qwen3.5
-bash run_e2e_pipeline.sh --model-type qwen3_5 --hf-path <qwen3.5_model_dir> --prompt "Hello, my name is"
+bash run_e2e_pipeline.sh --model-type qwen3_5 --hf-path "/path/to/Qwen3.5-0.8B" --prompt "Hello, my name is"
 
 # 跳过 ③（无 NPU，仅 ①②）
-bash run_e2e_pipeline.sh --model-type gemma4 --hf-path <dir> --skip-npu
+bash run_e2e_pipeline.sh --model-type gemma4 --hf-path "/path/to/gemma-4-E2B-it" --skip-npu
 
 # 复用已有 epair，只跑 ②③
-bash run_e2e_pipeline.sh --model-type gemma4 --hf-path <dir> --skip-export --output-dir ./output/e2e_gemma4
+bash run_e2e_pipeline.sh --model-type gemma4 --hf-path "/path/to/gemma-4-E2B-it" --skip-export --output-dir ./output/e2e_gemma4
 ```
 
 > converter 后台运行可能在 GE finalize 处挂起（已知），脚本用后台+轮询+kill 绕过。

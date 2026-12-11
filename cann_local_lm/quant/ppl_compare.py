@@ -161,7 +161,7 @@ def main():
         print(f"      ppl={results[tag][0]:.4f} (n_pred={results[tag][1]})")
 
     fp, qp = results["float"][0], results["quant"][0]
-    print(f"[ppl] 量化影响: {fp:.4f} -> {qp:.4f}  (+{(qp - fp) / fp * 100:.2f}%)")
+    print(f"[ppl] 量化影响: {fp:.4f} -> {qp:.4f}  ({(qp - fp) / fp * 100:+.2f}%)")
 
 
 if __name__ == "__main__":

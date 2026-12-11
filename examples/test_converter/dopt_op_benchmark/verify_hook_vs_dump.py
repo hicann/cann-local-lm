@@ -80,7 +80,12 @@ def build_quant_model(hf_path, quant_dir, num_layers=3, seq_len=8):
             if wkey in sd and skey in sd:
                 w_fp = sd[wkey].float()
                 out_f, in_f = w_fp.shape
-                groups = sd[skey].numel() // out_f
+                scale_numel = sd[skey].numel()
+                if out_f <= 0 or scale_numel == 0 or scale_numel % out_f != 0:
+                    raise ValueError(
+                        f"{name}: scale numel {scale_numel} is not divisible by out_f {out_f}"
+                    )
+                groups = scale_numel // out_f
                 gs = in_f // groups
                 scale2d = sd[skey].reshape(out_f, groups)
                 wq, wsc = materialize_int4_per_group_symmetric(

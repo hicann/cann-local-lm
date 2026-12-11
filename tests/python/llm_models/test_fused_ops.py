@@ -414,6 +414,40 @@ def test_npu_chunk_gated_delta_rule_shape_finite():
     assert torch.isfinite(final_state).all()
 
 
+def test_npu_chunk_gated_delta_rule_none_state_and_multibatch():
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    torch.manual_seed(0)
+    t, nk, nv, dk, dv = 6, 2, 2, 8, 12
+    with FakeTensorMode():
+        fout, fstate = torch.ops.cann_local_lm.chunk_gated_delta_rule(
+            torch.empty(t, nk, dk),
+            torch.empty(t, nk, dk),
+            torch.empty(t, nv, dv),
+            actual_seq_lengths=torch.empty(2, dtype=torch.int32),
+            initial_state=None,
+        )
+    assert fout.shape == (t, nv, dv)
+    assert fstate.shape == (2, nv, dv, dk)
+
+    q = torch.randn(4, nk, dk, dtype=torch.float32)
+    k = torch.randn(4, nk, dk, dtype=torch.float32)
+    v = torch.randn(4, nv, dv, dtype=torch.float32)
+    beta = torch.rand(4, nv, dtype=torch.float32) * 0.1
+    g = torch.zeros(4, nv, dtype=torch.float32)
+
+    out1, st1 = torch.ops.cann_local_lm.chunk_gated_delta_rule(
+        q, k, v, beta=beta, g=g, initial_state=None
+    )
+    assert out1.shape == (4, nv, dv) and st1.shape == (1, nv, dv, dk)
+
+    init_b2 = torch.zeros(2, nv, dv, dk, dtype=torch.float32)
+    out2, st2 = torch.ops.cann_local_lm.chunk_gated_delta_rule(
+        q, k, v, beta=beta, g=g, initial_state=init_b2, actual_seq_lengths=None
+    )
+    assert out2.shape == (4, nv, dv) and st2.shape == (2, nv, dv, dk)
+
+
 # ---------------------------------------------------------------------------
 # 8. npu::npu_fused_infer_attention_score_v2  (fused_infer_attention_score.py)
 #    schema: npu_fused_infer_attention_score_v2(Tensor query, Tensor key,

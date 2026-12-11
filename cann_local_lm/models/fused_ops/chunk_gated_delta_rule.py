@@ -66,11 +66,15 @@ if not _HAS_TORCH_NPU:
         scale: float | None = None,
         g: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        del key, beta, actual_seq_lengths, g, scale
+        del beta, g, scale
         # out: THD (T, Nv, Dv) — T from query[0], Nv/Dv from value
         out = query.new_empty((query.shape[0], value.shape[1], value.shape[2]))
         # final_state: like initial_state (B, Nv, Dv, Dk)
-        final_state = initial_state.new_empty(initial_state.shape)
+        if initial_state is not None:
+            final_state = initial_state.new_empty(initial_state.shape)
+        else:
+            b = actual_seq_lengths.shape[0] if actual_seq_lengths is not None else 1
+            final_state = value.new_empty((b, *value.shape[1:], key.shape[2]))
         return out, final_state
 
 
@@ -100,8 +104,17 @@ def _chunk_gated_delta_rule_cpu(
     )
 
     # THD (T,N,D) -> BSHD (B,seq,N,D): T=B*seq, 从 actual_seq_lengths 推 B
-    b = actual_seq_lengths.shape[0] if actual_seq_lengths is not None else 1
+    if actual_seq_lengths is not None:
+        b = actual_seq_lengths.shape[0]
+    else:
+        b = initial_state.shape[0] if initial_state is not None else 1
     t = query.shape[0]
+    if b <= 0 or t % b != 0:
+        raise ValueError(f"query length ({t}) must be divisible by batch ({b})")
+    if initial_state is not None and initial_state.shape[0] != b:
+        raise ValueError(
+            f"initial_state batch ({initial_state.shape[0]}) != expected ({b})"
+        )
     seq = t // b
     q_bshd = query.reshape(b, seq, query.shape[1], query.shape[2])
     k_bshd = key.reshape(b, seq, key.shape[1], key.shape[2])
@@ -109,7 +122,7 @@ def _chunk_gated_delta_rule_cpu(
     beta_bshd = beta.reshape(b, seq, beta.shape[1]) if beta is not None else None
     g_bshd = g.reshape(b, seq, g.shape[1]) if g is not None else None
     # initial_state NPU (B,Nv,Dv,Dk) -> torch_chunk (B,Nv,Dk,Dv)
-    init_bshd = initial_state.transpose(-1, -2)
+    init_bshd = initial_state.transpose(-1, -2) if initial_state is not None else None
 
     out_bshd, final_state = torch_chunk_gated_delta_rule(
         q_bshd,
@@ -126,9 +139,10 @@ def _chunk_gated_delta_rule_cpu(
     # out BSHD (B,seq,Nv,Dv) -> THD (T,Nv,Dv)
     out = out_bshd.reshape(t, out_bshd.shape[2], out_bshd.shape[3])
     # final_state torch_chunk (B,Nv,Dk,Dv) -> NPU (B,Nv,Dv,Dk)
-    final_state_npu = (
-        final_state.transpose(-1, -2).contiguous()
-        if final_state is not None
-        else initial_state
-    )
+    if final_state is not None:
+        final_state_npu = final_state.transpose(-1, -2).contiguous()
+    elif initial_state is not None:
+        final_state_npu = initial_state
+    else:
+        final_state_npu = value.new_zeros((b, *value.shape[1:], key.shape[2]))
     return out, final_state_npu

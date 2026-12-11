@@ -22,8 +22,8 @@
 只需设置模型路径（`DOPT_PYTHON` 由 `set_env.sh --npu` 自动探测）：
 
 ```bash
-export GEMMA4_MODEL_PATH=<runtime_gemma4_model_dir>
-export QWEN3_5_MODEL_PATH=<runtime_qwen3_5_model_dir>
+export GEMMA4_MODEL_PATH="/path/to/runtime_gemma4_model"
+export QWEN3_5_MODEL_PATH="/path/to/runtime_qwen3_5_model"
 
 bash examples/test_converter/dopt_quantization_st/run.sh run
 ```
@@ -32,8 +32,8 @@ bash examples/test_converter/dopt_quantization_st/run.sh run
 
 ```bash
 bash examples/test_converter/dopt_quantization_st/run.sh run \
-  --gemma4-model <runtime_gemma4_model_dir> \
-  --qwen3-5-model <runtime_qwen3_5_model_dir>
+  --gemma4-model "/path/to/runtime_gemma4_model" \
+  --qwen3-5-model "/path/to/runtime_qwen3_5_model"
 ```
 
 仅运行一个模型：
@@ -41,7 +41,7 @@ bash examples/test_converter/dopt_quantization_st/run.sh run \
 ```bash
 bash examples/test_converter/dopt_quantization_st/run.sh run \
   --models gemma4 \
-  --gemma4-model <runtime_gemma4_model_dir>
+  --gemma4-model "/path/to/runtime_gemma4_model"
 ```
 
 ## 真实权重快速冒烟
@@ -61,11 +61,11 @@ bash examples/test_converter/dopt_quantization_st/run.sh run --profile smoke
 ```bash
 # 默认：截前 2 层 + 8 条样本
 bash examples/test_converter/dopt_quantization_st/run.sh run \
-  --models qwen3_5 --qwen3-5-model <runtime_qwen3_5_model_dir> --device npu
+  --models qwen3_5 --qwen3-5-model "/path/to/runtime_qwen3_5_model" --device npu
 
 # 全量模型 + 自定义样本数
 bash examples/test_converter/dopt_quantization_st/run.sh run \
-  --models qwen3_5 --qwen3-5-model <runtime_qwen3_5_model_dir> \
+  --models qwen3_5 --qwen3-5-model "/path/to/runtime_qwen3_5_model" \
   --num-layers 0 --ptq-samples 64 --device npu
 ```
 

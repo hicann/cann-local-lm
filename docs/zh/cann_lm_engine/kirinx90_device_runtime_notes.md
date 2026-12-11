@@ -11,7 +11,8 @@
 |---|---|---|
 | MiniCPM5-1B（24 层） | W4A8（`QuantBatchMatmulV3`） | `bbit flow 28/28 passed`，出中/英/日可读文字 |
 | MiniCPM5-2B（42 层） | fp16 | `bbit flow 28/28 passed`，出可读文字 |
-| MiniCPM-V-4.6 / V-4.7-1B（含 `linear_attention`） | fp16 | 编译通过，**设备侧未跑通**（见 §6）|
+| MiniCPM-V-4.6（24 层，含 `linear_attention`） | fp16 | `bbit flow 25/25 passed`，出字（见 §6）|
+| MiniCPM-V-4.7-1B（24 层，含 `linear_attention`） | fp16 | `bbit flow 25/25 passed`，出字（见 §6）|
 
 ---
 
@@ -53,6 +54,16 @@ def decode(s):
     return o.decode("utf-8", errors="replace")
 ```
 
+
+**⚠️ 边界：选对 tokenizer 是**必要但不充分**。**
+
+2026-12-09/10 实测：`tokenizer_type: "Qwen"` 下，MiniCPM5-1B、gemma4-E2B、MiniCPM-V-4.6、
+V-4.7-1B **全部**输出语义不连贯（例：`iodiel\ufffdastos experience relianceulkuhu`）。
+
+**判别手法**：换两个**完全不同**的 prompt，若输出开头相同（实测两个 prompt 都以 `iodiel` 开头）
+⇒ 是 **prompt 条件化失效**，与 tokenizer 选型无关。
+另已验证：对输出再做一次上面的 GPT-2 逆映射后**结果不变** ⇒ 引擎的 byte 还原是正确的。
+
 ---
 
 ## 2. 导出端状态命名与引擎期望不一致（`linear_attention` 模型）
@@ -68,12 +79,29 @@ inline constexpr char kConvStateInPrefix[] = "conv_state_in_layer_";   // 对应
 `torch.export` 自动生成为 `delta_states_0_<layer>` / `delta_states_1_<layer>`。
 引擎源码里没有 `delta_states` 字样，`make_input_output_names()` 当前也没有调用点。
 
-**⇒ 临时对齐（导出后改 epair 再编译）：**
+**⚠️ 不要用"导出后 sed 改 epair"的办法**（本文早期版本曾这样建议，**已实测会破坏 GE 编译**）：
 
-```bash
-sed -i 's/delta_states_0_/conv_state_in_layer_/g; s/delta_states_1_/rstate_in_layer_/g' \
-  prefill_ep_json_with_ascend_ir.json decode_ep_json_with_ascend_ir.json
-```
+| 改动 | 结果 |
+|---|---|
+| 只改 KV 名（epair 层） | `GetGEGraph failed, status: 1` |
+| 改 state + KV 名（epair 层） | `aclgrphBuildModel failed, status: 1343225857` |
+| 只改 state 名（epair 层） | `GE Graph extracted successfully`，但 `aclgrphBuildModel failed, 1343225857` |
+
+**原因**：epair 里的名字与图内部 node/edge/tiling 键绑定，`cann_lm_compile` 在图构建阶段校验一致性，
+事后改名必破。
+
+**⇒ 正确修法（二选一）：**
+
+- **引擎侧（已在 V-4.6 / V-4.7-1B 验证，约 25 行改动）**：在
+  `ModelExecutor::RegisterGraphInput` 里加 fallback，把 `delta_states_<kind>_<layerOrdinal>`
+  解析成 `(kind, 真实层号)`；层号再按 `config.layer_types` 从"线性层序数"折成真实层号。
+- **导出侧（更正统）**：在 `cann_lm/models/qwen3_5/export_wrapper.py` 真正接上
+  `make_input_output_names()`（当前是死代码、无调用点）。
+
+**⇒ 命名规律（实测确认，kind 在前）**：
+`delta_states_0_0 … delta_states_0_17` 是 **conv**，形状 `[1,1,6144,4]`；
+`delta_states_1_0 … delta_states_1_17` 是 **recurrent**，形状 `[1,16,128,128]`。
+第二下标是 `linear_attention` 层的**序数**，不是真实层号。
 
 ---
 
@@ -132,6 +160,21 @@ CANN_LM_DEBUG_DUMP_TENSORS=1 CANN_LM_DEBUG_DUMP_DIR=/abs/dir/dump/ ./bbit --conf
 
 ---
 
+**⇒ 更简单的方法（本会话采用，不需要 hilog 权限）**：把 `engine/infra/log.h` 里
+**第二个** `#ifdef __OHOS__` 改成 `#if 0`（并补 `#include <stdio.h>`），重编引擎后日志直接进
+**stderr**：
+
+```cpp
+// log.h：把 OHOS 分支（走 OH_LOG_*）关掉，落到 fprintf(stderr, ...)
+#ifdef __OHOS__
+#include <stdio.h>
+#include <hilog/log.h>
+...
+#if 0                    // ★ 原为 #ifdef __OHOS__
+```
+
+**⇒ 设备上 `hilog` 常报 `socket connect result : -1`（无权限），此法是本次定位全部四个卡点的前提。**
+
 ## 5. 自定义算子：`opp/built-in` 与 `opp/vendors` 只影响编译期
 
 以 kirinx90 自建 fp16 版 `ChunkGatedDeltaRule` 为例（`ops-transformer` 的
@@ -164,23 +207,90 @@ kernel 入口按 `ORIG_DTYPE_QUERY` 派发。
 
 ---
 
-## 6. `linear_attention` 模型的设备侧卡点（未跑通）
+## 6. `linear_attention` 模型的设备侧卡点（**已跑通**，四个真实卡点）
 
-编译通过、内核已内嵌进 omc（`strings` 可见 `ChunkGatedDeltaRule_`），但设备报：
+**⇒ 2026-12-09/10 更新：MiniCPM-V-4.6 与 MiniCPM-V-4.7-1B（`linear_attention` +
+`chunk_gated_delta_rule`）均已跑通，`bbit flow 25/25 passed`，omc 全原生 `AICPU=0`。**
 
+**⇒ 自定义算子是**通过 vendor 包（`ASCEND_CUSTOM_OPP_PATH`）被设备正常接受**的 ——
+本文早期版本"自定义算子上设备只有 A（复用设备已知算子名）/ B（设备侧算子库新增）两条路"的判断不成立。**
+
+### 卡点 1：KV 槽名里的"序数"必须**无条件**折成真实层号
+
+`model_executor.cpp::RegisterGraphInput` 的 KV 分支。omc 的 KV 槽名是
+`past_key_values_<i>_<0|1>`，其中 **`i` 是 `full_attention` 层的序数（0..5），不是真实层号**。
+
+```cpp
+// 正确写法：无条件折算
+int kv_layer = layer;
+if (!config.layer_types.empty()) {
+    int ordinal = -1;
+    for (std::size_t i = 0; i < config.layer_types.size(); ++i) {
+        if (config.layer_types[i] == "full_attention") {
+            ++ordinal;
+            if (ordinal == layer) { kv_layer = static_cast<int>(i); break; }
+        }
+    }
+}
+RegisterKvInput(d, config, kv_layer, is_value);
 ```
-ContainCustomOp: GetBytes(subGraphOpDesc, hiai::SUBGRAPH, subGraphBuffer) is false
-Prepare: graph executor init return error:1443629059, op name:SubGraph_<hash>, type:GraphOp
-→ OH_NNExecutor_Construct failed, failed to get hiai modelId
+
+**⚠️ 我们最初多加了 `config.layer_types[layer] != "full_attention"` 前置条件，结果：**
+序数 3 对应的真实层是 15，但 `layer_types[3]` **本来就是** `full_attention` ⇒ 不折算 ⇒
+仍按 layer 3 调 `EnsureKvDesc` ⇒ 复验同层直接返回 ⇒ **真实层 15 的 desc 永远缺失** ⇒
+`KvCachePool::DescLedgerComplete()` 恒 false ⇒
+`pipeline.create_context: template desc ledger incomplete — 拒绝建 Context（all-or-nothing）`。
+
+### 卡点 2：被 GE 截断成 2 维的 state 输出，其**缓冲**要按 recurrent 4 维分配
+
+GE 会把**最后一个** state 输出截成 2 维：`output_48_Transpose_276_0 shape=[1,16]`
+（epair 里该节点输入是 4 维、`Const_1577` perm=`[0,1,3,2]`、aten 语义 `transpose(-1,-2)` 都正确，
+是编译期的 shape 推导截断）。它既不匹配 conv 也不匹配 recurrent 形状 ⇒
+`RegisterStateOutput` 里 `if (!hit) return SUCCESS` **静默跳过** ⇒ 图有 49 个输出但只绑了 48 个 ⇒
+`executor.forward: backend Run failed (st=1)`。
+
+**修法**（`model_executor.cpp::RegisterGraphOutputs` 默认建 tensor 分支）：
+
+```cpp
+TensorDesc d_alloc = d;
+if (state_om && shapes.recurrent && d.dataType == shapes.recurrent->dataType &&
+    d.dims.size() == 2) {            // ★ 只提升 rank==2
+    d_alloc.dims = shapes.recurrent->dims;
+}
+CreateTensor(d_alloc, ...);
 ```
 
-已排除"omc 打包"：与可跑的 MiniCPM5-1B 逐项对比，**GraphOp 的 19 个 attr 完全一致、
-`cl_name` 都是 `NPUCL`、无缺无多**，差别只在子图里有什么算子。
+**⇒ 三个坑：**
+- 写成 `rank < 4` 会把 **logits**（rank=3, `[1,1,248094]`）也提升 ⇒ flow 掉到 `17/20`；
+- 写成"循环结束后末尾补绑"会变 **50 个输出**（图是 49）⇒ 仍失败；
+- 必须**原地替换 dims**、保持输出数量不变。
 
-**⇒ 结论：自定义算子上设备只有两条路** ——
+### 卡点 3：设备侧权重布局是 `weight_0.weight` + `SubGraph_*.weight` + `meta.json`
 
-- **A. 复用设备已知算子名，只换实现/精度**（类似 ViT 的 int8×int8 matmul，名字仍是 `MatMulV3`）；
-- **B. 设备侧算子库新增该名字**（`hiaiserver` 侧）。
+**⇒ `delegate_graph_weight_combined` 只是 `cann_lm_compile` 的**编译期**输入，设备侧不需要。**
+**⇒ 只传它会报 `loader.load.init_weights: backend InitWeights failed (st=1)`。**
+**⇒ 换成 `weight_0.weight`（1,503,442,432 B）+ 2×`SubGraph_*.weight`（68,026,368 B）+ `meta.json` 后立刻成功。**
+**⇒ 判断方法：拿一个已知能跑的模型（如 MiniCPM5-1B）的 `weight/` 目录，看有哪几类文件名，照抄。**
+
+### 卡点 4：`model.json` 必须有 `tokenizer_config` 段
+
+`pipeline_executor.cpp::ParseTokenizerSection` 要求 8 个键（缺一即整段降级为默认）：
+`tokenizer_file` / `bos_token_id` / `eos_token_id` / `bos_token` / `eos_token` /
+`add_bos` / `add_eos` / `special_tokens`。
+
+**⇒ 缺失时 `bbit flow` 从 `25/25` 掉到 `16/18`（第二个 sentence 与 async 流式返回 status 3）。**
+**⇒ V-4.6 / V-4.7-1B 的正确取值（从 `tokenizer.json` 的 `added_tokens` 查得，在词表末尾）：**
+
+```json
+"tokenizer_config": {
+  "tokenizer_file": "",
+  "bos_token_id": 248045, "eos_token_id": 248046,
+  "bos_token": "<|im_start|>", "eos_token": "<|im_end|>",
+  "add_bos": true, "add_eos": false, "special_tokens": {}
+}
+```
+
+**⇒ 各模型不同：MiniCPM5-1B / 2B（词表 130560）是 `bos=0` / `eos=1`（`<bos>` / `<eos>`）。**
 
 ---
 

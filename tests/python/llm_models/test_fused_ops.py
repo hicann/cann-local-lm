@@ -141,20 +141,46 @@ def test_npu_dynamic_quant_shape_dtype_and_roundtrip():
 
     assert y.shape == x.shape
     assert y.dtype == torch.int8
+    assert scale.shape == x.shape[:-1]
     assert scale.dtype == torch.float32
     assert (scale > 0).all()
     assert torch.isfinite(y.float()).all()
 
     expected_scale = (x.abs().amax(-1, keepdim=True) / 127.0).clamp(min=1e-8)
     torch.testing.assert_close(
-        scale, expected_scale.to(torch.float32), rtol=1e-5, atol=1e-6
+        scale, expected_scale.squeeze(-1).to(torch.float32), rtol=1e-5, atol=1e-6
     )
     expected_y = torch.clamp(torch.round(x / expected_scale), -128, 127).to(torch.int8)
     torch.testing.assert_close(y, expected_y, rtol=0, atol=0)
 
     # dequant round-trip: |y*scale - x| <= scale/2 (within one quantum step)
-    deq = y.float() * scale.float()
+    deq = y.float() * scale.unsqueeze(-1).float()
     assert torch.allclose(deq, x.float(), atol=scale.max().item())
+
+
+def test_npu_dynamic_quant_smooth_scales_and_meta_parity():
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    for shape in ((4,), (2, 4), (1, 2, 4)):
+        numel = torch.Size(shape).numel()
+        x = torch.arange(1, numel + 1, dtype=torch.float32).reshape(shape)
+        smooth = torch.full((shape[-1],), 2.0, dtype=torch.float32)
+        y, scale = torch.ops.cann_local_lm.dynamic_quant(x, smooth_scales=smooth)
+        with FakeTensorMode():
+            fy, fscale = torch.ops.cann_local_lm.dynamic_quant(
+                torch.empty(shape, dtype=torch.float32),
+                smooth_scales=torch.empty((shape[-1],), dtype=torch.float32),
+            )
+        assert y.shape == fy.shape
+        assert scale.shape == fscale.shape == x.shape[:-1]
+        scaled = x * smooth
+        expected_scale = (scaled.abs().amax(-1, keepdim=True) / 127.0).clamp(min=1e-8)
+        y_q = torch.round(scaled / expected_scale).clamp(-128, 127)
+        expected_y = y_q.to(torch.int8)
+        torch.testing.assert_close(
+            scale, expected_scale.squeeze(-1), rtol=1e-5, atol=1e-6
+        )
+        torch.testing.assert_close(y, expected_y, rtol=0, atol=0)
 
 
 # ---------------------------------------------------------------------------

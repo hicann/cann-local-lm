@@ -74,8 +74,10 @@ if not _HAS_TORCH_NPU:
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Per-token symmetric int8: scale = max|x|/127 along last dim;
         y = clamp(round(x/scale), -128, 127) as int8."""
-        del smooth_scales, group_index, dst_type, quant_mode, dst_type_max
+        del group_index, dst_type, quant_mode, dst_type_max
         xf = input.float()
+        if smooth_scales is not None:
+            xf = xf * smooth_scales.float()
         scale = (xf.abs().amax(-1, keepdim=True) / 127.0).clamp(min=1e-8)
         y = torch.clamp(torch.round(xf / scale), -128, 127).to(torch.int8)
-        return y, scale.to(torch.float32)
+        return y, scale.squeeze(-1).to(torch.float32)

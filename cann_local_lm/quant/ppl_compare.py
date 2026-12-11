@@ -69,7 +69,14 @@ def parse_args():
     p.add_argument(
         "--dtype", default="auto", choices=["auto", "float32", "float16", "bfloat16"]
     )
-    return p.parse_args()
+    args = p.parse_args()
+    if args.max_tokens < 2:
+        p.error("--max-tokens must be at least 2")
+    if args.seq_len < 2:
+        p.error("--seq-len must be at least 2")
+    if args.stride is not None and args.stride < 1:
+        p.error("--stride must be positive")
+    return args
 
 
 def resolve_dtype(name: str) -> torch.dtype:
@@ -130,7 +137,7 @@ def load_model(path: str, dtype: torch.dtype):
 
 def main():
     args = parse_args()
-    stride = args.stride or args.seq_len
+    stride = args.seq_len if args.stride is None else args.stride
     dtype = resolve_dtype(args.dtype)
     print(
         f"[ppl] device={DEVICE} dtype={str(dtype).removeprefix('torch.')} "
@@ -139,6 +146,10 @@ def main():
 
     tokenizer = AutoTokenizer.from_pretrained(args.float_model, trust_remote_code=True)
     ids = build_tokens(tokenizer, args.data, args.max_tokens)
+    if len(ids) < 2:
+        raise SystemExit(
+            "PPL evaluation requires at least two tokens after tokenization."
+        )
     print(f"[ppl] data={args.data} tokens={len(ids)}")
 
     results = {}

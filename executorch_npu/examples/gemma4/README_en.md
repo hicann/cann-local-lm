@@ -121,3 +121,46 @@ python -m examples.gemma4.mmlu.report --benchmark mmmlu \
 
 The MMMLU report includes the overall accuracy, per-language accuracy, language×subject accuracy, and the number of truncated questions.
 The samples and reports of MMMLU and of the English MMLU should be placed in different run directories.
+
+## Multimodal (image→text)
+
+See `docs/design/multimodal/README_en.md` for the design and validation results. Text artifacts and export paths are completely unchanged (double-artifact bypass, purely additive files); multimodal is a separate entry:
+
+- `export/vision.py`: vision tower surgery (the single surgery point `hidden[pooler_mask]` → host slot indices + in-graph gather, bitwise-equivalent; `modeling.py` untouched) and the vision weight loader (`model.vision_tower.*`+`model.embed_vision.*`). **Native dynamic-K strategy (default, zero stretching)**: the processor resizes aspect-preservingly with tail padding; K = valid_patches/9 varies per image (a dynamic dim riding the slot_indices input length). The stretched fixed canvas remains as a legacy option (`--canvas-mode fixed`).
+- `export/mm.py`: three-input concat fusion (E4) + the PLE contract (`per_layer_inputs` and `image_ids` both host-built and passed explicitly — avoiding the 111GiB embedding inversion and GE's mis-lowering of symbolic-shape `aten.full`), eager state-handoff utilities.
+- `export/mm_pt2.py`/`mm_pte.py`: multimodal method export/compile; mm_decode reuses the text `adapter.ExportWrapper` unchanged. Compilation is **manifest-driven**: mm_pt2 writes `mm_pt2_summary.json` (`methods: {name: {pt2, role}}`, carrying the actual file mapping of the scatter/audio variants) and mm_pte compiles exactly the declared methods — no variant flags. Default is the **unified single PTE** (delivered form); memory-constrained hosts use `--split`/`--only` for per-method process-isolated compiles, with cross-PTE state binding automatically through the device-level `(device_id, state_namespace)` registry.
+- `tools/mm_session.cpp`: the `gemma4` (three-stage session replay against bins), `gemma4demo` (single-image greedy generation), and `gemma4batch` (7-field manifest evaluation batch, multi-value EOS) modes; dual-contract auto-detection (vision 2/3 inputs, prefill 6/7 inputs).
+
+```bash
+# Export (CPU): 3-method single-image by default; add --with-scatter-prefill (--scatter-n-max 8) / --with-audio for multi-image/video and audio
+python -m examples.gemma4.export.mm_pt2 --output-dir /tmp/gemma4/mm_pt2 --max-seq-len 2048
+# gate0/gate1 parity gates and expected bins (needs NPU eager; the vision tower calls npu_rms_norm)
+python -m examples.gemma4.export.mm_pt2 --skip-export --device npu:0 \
+  --output-dir /tmp/gemma4/mm_pt2 --max-seq-len 2048
+# Real-image bins (processor native path, zero stretching; for end-to-end validation)
+python -m examples.gemma4.export.mm_pt2 --skip-export --device npu:0 \
+  --demo-image photo.jpg --output-dir /tmp/gemma4/mm_demo
+# Compile (NPU device mode): manifest-driven, unified single PTE by default
+IGNORE_INFER_ERROR=1 python -m examples.gemma4.export.mm_pte \
+  --pt2-dir /tmp/gemma4/mm_pt2 --output-dir /tmp/gemma4/mm_pte --acl-soc-name Ascend910_9362
+# memory-constrained hosts (e.g. fp32 under a 70GB cgroup): --split/--only per method
+for M in vision_encode mm_prefill mm_decode; do
+  IGNORE_INFER_ERROR=1 python -m examples.gemma4.export.mm_pte \
+    --pt2-dir /tmp/gemma4/mm_pt2 --output-dir /tmp/gemma4/mm_pte \
+    --only $M --acl-soc-name Ascend910_9362
+done
+# Session validation / end-to-end generation (unified single PTE default; split 3-PTE form also supported)
+build/release/executorch_npu_mm_session gemma4 \
+  /tmp/gemma4/mm_pte/model.pte /tmp/gemma4/mm_pte/ascend.weights.package.ge_aot.ptd \
+  /tmp/gemma4/mm_demo/bins 0 gemma-session
+# Split 3-PTE form:
+build/release/executorch_npu_mm_session gemma4 \
+  /tmp/gemma4/mm_pte/vision_encode/model.pte /tmp/gemma4/mm_pte/vision_encode/ascend.weights.package.ge_aot.ptd \
+  /tmp/gemma4/mm_pte/prefill/model.pte /tmp/gemma4/mm_pte/prefill/ascend.weights.package.ge_aot.ptd \
+  /tmp/gemma4/mm_pte/decode/model.pte /tmp/gemma4/mm_pte/decode/ascend.weights.package.ge_aot.ptd \
+  /tmp/gemma4/mm_demo/bins 0 gemma-session
+build/release/executorch_npu_mm_session gemma4demo <same six PTE/PTD paths> \
+  /tmp/gemma4/mm_demo/bins 0 gemma-demo 32
+```
+
+Evaluation scripts live in `examples/common/mm_eval/` (companion eval PR). Measured: OCRBench 1000 native path PTE 646 vs eager 640 (task-level noise band); gate0/gate1 bitwise; validate three-stage cosine 0.9997–0.99998. Note: in-graph `aten.full`-style fill ops with dynamic shapes are mis-lowered by GE (clean compile, wrong runtime values) — constant tensors like image_ids are always host-built; see `docs/design/multimodal/single_image_en.md`.

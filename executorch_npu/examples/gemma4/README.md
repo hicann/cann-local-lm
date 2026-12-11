@@ -121,3 +121,45 @@ python -m examples.gemma4.mmlu.report --benchmark mmmlu \
 
 MMMLU报告包含总准确率、各语言准确率、语言×科目准确率和截断题数。
 MMMLU与英文MMLU的样本及报告应放在不同运行目录。
+
+## 多模态（image→text）
+
+设计与验证结论见 `docs/design/multimodal/README.md`。文本产物与导出路径完全不变（双产物旁路，纯增量文件）；多模态为独立入口：
+
+- `export/vision.py`：视觉塔手术（唯一手术点`hidden[pooler_mask]`→host槽位索引+图内gather，bitwise等价，`modeling.py`零修改）与视觉权重加载器（`model.vision_tower.*`+`model.embed_vision.*`）。**原生动态K方案（默认，零拉伸）**：processor保比例缩放+尾部留白，K=有效块数/9随图变化（动态维挂slot_indices输入长度）；拉伸式固定画布为遗留备选（`--canvas-mode fixed`）。
+- `export/mm.py`：三输入concat融合（E4）+ PLE契约（`per_layer_inputs`与`image_ids`均host构造显式传入——规避111GiB嵌入反查与GE对symbolic-shape `aten.full`的错误降级）、eager状态交接工具。
+- `export/mm_pt2.py`/`mm_pte.py`：多模态method导出/编译；mm_decode原样复用文本`adapter.ExportWrapper`。编译为**manifest驱动**：mm_pt2写出`mm_pt2_summary.json`（`methods: {name: {pt2, role}}`，含scatter/audio变体的实际文件名映射），mm_pte照单编译全部声明method、不认变体flag。默认**归一单PTE**（交付形态）；内存受限host用`--split`/`--only`逐method进程隔离拆分编译，跨PTE状态经`(device_id, state_namespace)`设备级注册表自动衔接。
+- `tools/mm_session.cpp`：`gemma4`（三段会话对bins校验）/`gemma4demo`（单图greedy生成）/`gemma4batch`（7字段manifest评测批量，多值EOS）三模式；双契约自动检测（vision 2/3输入、prefill 6/7输入）。
+
+```bash
+# 导出（CPU）：单图默认 3-method；追加 --with-scatter-prefill（--scatter-n-max 8）/ --with-audio 启用多图视频与音频
+python -m examples.gemma4.export.mm_pt2 --output-dir /tmp/gemma4/mm_pt2 --max-seq-len 2048
+# gate0/gate1等价门禁与expected bins（需NPU eager；视觉塔含npu_rms_norm）
+python -m examples.gemma4.export.mm_pt2 --skip-export --device npu:0 \
+  --output-dir /tmp/gemma4/mm_pt2 --max-seq-len 2048
+# 真实图bins（processor原生路径零拉伸，端到端验证用）
+python -m examples.gemma4.export.mm_pt2 --skip-export --device npu:0 \
+  --demo-image photo.jpg --output-dir /tmp/gemma4/mm_demo
+# 编译（NPU设备模式）：manifest驱动，默认归一单PTE
+IGNORE_INFER_ERROR=1 python -m examples.gemma4.export.mm_pte \
+  --pt2-dir /tmp/gemma4/mm_pt2 --output-dir /tmp/gemma4/mm_pte --acl-soc-name Ascend910_9362
+# 内存受限host（如70GB cgroup下编fp32）：--split/--only 逐method进程隔离
+for M in vision_encode mm_prefill mm_decode; do
+  IGNORE_INFER_ERROR=1 python -m examples.gemma4.export.mm_pte \
+    --pt2-dir /tmp/gemma4/mm_pt2 --output-dir /tmp/gemma4/mm_pte \
+    --only $M --acl-soc-name Ascend910_9362
+done
+# 会话校验 / 端到端生成（归一形态：PTE PTD BINS DEV NS；拆分形态：三PTE六路径）
+build/release/executorch_npu_mm_session gemma4 \
+  /tmp/gemma4/mm_pte/model.pte /tmp/gemma4/mm_pte/ascend.weights.package.ge_aot.ptd \
+  /tmp/gemma4/mm_demo/bins 0 gemma-session
+build/release/executorch_npu_mm_session gemma4 \
+  /tmp/gemma4/mm_pte/vision_encode/model.pte /tmp/gemma4/mm_pte/vision_encode/ascend.weights.package.ge_aot.ptd \
+  /tmp/gemma4/mm_pte/prefill/model.pte /tmp/gemma4/mm_pte/prefill/ascend.weights.package.ge_aot.ptd \
+  /tmp/gemma4/mm_pte/decode/model.pte /tmp/gemma4/mm_pte/decode/ascend.weights.package.ge_aot.ptd \
+  /tmp/gemma4/mm_demo/bins 0 gemma-session
+build/release/executorch_npu_mm_session gemma4demo <同上6个PTE/PTD> \
+  /tmp/gemma4/mm_demo/bins 0 gemma-demo 32
+```
+
+评测套件见配套评测 PR 的 `examples/common/mm_eval/`。实测：OCRBench 1000题原生路径 PTE 646 vs eager 640（任务级噪声带）；gate0/gate1 bitwise；validate三段cosine 0.9997–0.99998。注意：动态形状下的图内`aten.full`类填充算子GE降级值错误（编译零报错），image_ids等常量张量一律host构造——详见设计文档 `docs/design/multimodal/single_image.md`。

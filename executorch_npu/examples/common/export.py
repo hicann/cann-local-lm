@@ -29,6 +29,47 @@ if TYPE_CHECKING:
 _EDGE_SHIM_LOCK = threading.Lock()
 
 
+def load_mm_manifest(pt2_dir: Path) -> dict:
+    """Read the mm_pt2 export manifest (mm_pt2_summary.json).
+
+    The manifest is the single source of truth for compilation: mm_pte
+    compiles exactly the methods declared under "methods" (name -> {pt2
+    filename, role}) plus any "externals" the chain needs (e.g. the qwen GDN
+    proto shim). No flags, no hard-coded method names — what the export
+    wrote is what gets compiled.
+    """
+    import json
+
+    summary_path = Path(pt2_dir) / "mm_pt2_summary.json"
+    if not summary_path.exists():
+        raise SystemExit(
+            f"{summary_path} not found - re-export with the current mm_pt2 "
+            "entry (compilation is manifest-driven)"
+        )
+    summary = json.loads(summary_path.read_text())
+    methods_spec = summary.get("methods")
+    if not methods_spec:
+        raise SystemExit(
+            f"{summary_path} has no 'methods' manifest - re-export with the "
+            "current mm_pt2 entry"
+        )
+    methods: dict = {}
+    roles: dict = {}
+    for name, spec in methods_spec.items():
+        path = Path(pt2_dir) / spec["pt2"]
+        if not path.exists():
+            raise SystemExit(f"manifest method {name}: missing {path}")
+        methods[name] = path
+        roles[name] = spec["role"]
+    return {
+        "methods": methods,
+        "roles": roles,
+        "externals": summary.get("externals", {}),
+        "chain": summary.get("chain"),
+        "contract": summary.get("contract"),
+    }
+
+
 def save_pt2(
     wrapper,
     inputs: dict,
@@ -398,3 +439,166 @@ def compile_dflash_pte(
     program.write_tensor_data_to_file(output_dir)
     print(pte)
     return pte
+
+
+def dump_tensor(path: Path, tensor: Tensor) -> None:
+    """Serialize a tensor as contiguous little-endian raw bytes (bf16 -> uint16)."""
+    import torch
+
+    tensor = tensor.detach().cpu()
+    if tensor.dtype == torch.bfloat16:
+        path.write_bytes(tensor.contiguous().view(torch.uint16).numpy().tobytes())
+    else:
+        path.write_bytes(tensor.contiguous().numpy().tobytes())
+
+
+def dump_tensors(directory: Path, items: Mapping[str, Tensor | None]) -> None:
+    """Write every non-None tensor in ``items`` to ``directory / name``."""
+    directory.mkdir(parents=True, exist_ok=True)
+    for name, tensor in items.items():
+        if tensor is not None:
+            dump_tensor(directory / name, tensor)
+
+
+def random_prompt_ids(shape, vocab_size: int, reserved_token_id: int, generator):
+    """Deterministic prompt token ids that avoid ``reserved_token_id``."""
+    import torch
+
+    ids = torch.randint(0, vocab_size - 1, shape, dtype=torch.long, generator=generator)
+    ids[ids >= reserved_token_id] += 1
+    return ids
+
+
+def copy_cache_states(src_cache, dst_cache) -> int:
+    """Eager mirror of runtime state handoff (prefill -> decode).
+
+    Copies every matching-shape/dtype buffer from ``src_cache`` to
+    ``dst_cache``; python-side flags remain per-instance.
+    """
+    import torch
+
+    src_buffers = dict(src_cache.named_buffers())
+    copied = 0
+    with torch.no_grad():
+        for name, buffer in dst_cache.named_buffers():
+            source = src_buffers.get(name)
+            if (
+                source is not None
+                and source.shape == buffer.shape
+                and source.dtype == buffer.dtype
+            ):
+                buffer.copy_(source)
+                copied += 1
+    return copied
+
+
+def op_counts_from_timings(timings: Mapping[str, dict], names) -> dict[str, dict]:
+    """Collect per-method op counts already recorded by ``save_pt2``."""
+    return {
+        name: dict(timings[name]["target_counts"])
+        for name in names
+        if name in timings and "target_counts" in timings[name]
+    }
+
+
+def patch_torch_symbol_is_type() -> None:
+    """torch 2.9/2.11 workaround for multi-symbol derived dims.
+
+    ``torch.export._trace._replace_unbacked_bindings`` iterates
+    ``shape_env.var_to_range`` keys and calls ``symbol_is_type``, which raises
+    ``AssertionError("expected sympy.Symbol")`` for non-bare keys (e.g.
+    ``S1 + S2 + K`` in mm_prefill). Return False for non-Symbol expressions.
+    """
+    import sympy
+    import torch.utils._sympy.symbol as symbol_module
+
+    if getattr(symbol_module, "_executorch_npu_expr_tolerant", False):
+        return
+    original = symbol_module.symbol_is_type
+
+    def tolerant_symbol_is_type(sym, prefix):
+        if not isinstance(sym, sympy.Symbol):
+            return False
+        return original(sym, prefix)
+
+    symbol_module.symbol_is_type = tolerant_symbol_is_type
+    symbol_module._executorch_npu_expr_tolerant = True
+
+
+def patch_host_only_platform_checks() -> None:
+    """Device-less (host-only) compile support for torchair ``is_arch35()``."""
+    import os
+
+    if os.environ.get("EXECUTORCH_NPU_HOST_ONLY", "0") != "1":
+        return
+    soc = os.environ.get("ACL_SOC_NAME", "")
+    if not soc:
+        return
+    import torch_npu
+
+    torch_npu.npu.get_device_name = lambda device_id=None: soc
+
+    from torch_npu.dynamo.torchair._utils import check_platform
+
+    answer = "Ascend910_95" in soc or "Ascend950" in soc
+    check_platform.is_arch35 = lambda: answer
+
+
+def compile_mm_manifest(
+    pt2_dir: Path,
+    output_dir: Path,
+    *,
+    acl_soc_name: str,
+    split: bool = False,
+    only: str | None = None,
+    precision_mode: str = "origin",
+    before_compile=None,
+) -> dict:
+    """Manifest-driven multimodal PTE compiler shared by Gemma4 and Qwen3.5."""
+    import json
+
+    patch_torch_symbol_is_type()
+    manifest = load_mm_manifest(pt2_dir)
+    if before_compile is not None:
+        before_compile(manifest)
+
+    methods, roles = manifest["methods"], manifest["roles"]
+    if only is not None and only not in methods:
+        raise SystemExit(
+            f"--only {only} is not declared in the manifest: {sorted(methods)}"
+        )
+
+    do_split = split or only is not None
+    timings: dict = {}
+    started = time.perf_counter()
+    if not do_split:
+        compile_pte(
+            methods,
+            output_dir,
+            acl_soc_name=acl_soc_name,
+            roles=roles,
+            precision_mode=precision_mode,
+            timings=timings,
+        )
+    else:
+        names = (only,) if only else tuple(methods)
+        for name in names:
+            batch_timings: dict = {}
+            compile_pte(
+                {name: methods[name]},
+                output_dir / name.removeprefix("mm_"),
+                acl_soc_name=acl_soc_name,
+                roles={name: roles[name]},
+                precision_mode=precision_mode,
+                timings=batch_timings,
+            )
+            timings[name] = batch_timings
+    timings["total_s"] = time.perf_counter() - started
+    timings_name = (
+        "mm_pte_timings.json"
+        if only is None
+        else f"{only.removeprefix('mm_')}_timings.json"
+    )
+    output_dir.mkdir(parents=True, exist_ok=True)
+    (output_dir / timings_name).write_text(json.dumps(timings, indent=2) + "\n")
+    return timings

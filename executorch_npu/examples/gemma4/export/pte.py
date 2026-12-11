@@ -35,6 +35,10 @@ def main() -> None:
     args = parser.parse_args()
     if args.host_only:
         os.environ["EXECUTORCH_NPU_HOST_ONLY"] = "1"
+    os.environ["ACL_SOC_NAME"] = args.acl_soc_name
+    from examples.common.export import patch_host_only_platform_checks
+
+    patch_host_only_platform_checks()
 
     if compile_dflash(args):
         return

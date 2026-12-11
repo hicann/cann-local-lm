@@ -9,8 +9,8 @@ Full/linear attention；导出prefill提供full_mask，linear层维护状态。
 ## 目录
 
 - `model/`：模型配置与前向实现；两个模型的Cache实现在 `examples/common/cache.py`。
-- `export/`：`adapter.py` 提供模型专属wrapper，`pt2.py` 和 `pte.py` 是导出入口。
-- `inference/`：`eager.py` 运行单次前向，`session.py` 执行prefill/decode。
+- `export/`：`adapter.py` 提供模型专属wrapper，`pt2.py` 和 `pte.py` 是导出入口；`vision.py`/`mm.py` 与 `mm_pt2.py`/`mm_multi_pt2.py`/`mm_pte.py` 是多模态导出链（见下文）。
+- `inference/`：`eager.py` 运行单次前向，`session.py` 执行prefill/decode，`mm_demo.py` 运行端到端单图问答。
 - `mmlu/`：`prepare.py`、`evaluate.py`、`report.py` 分别负责数据、评分、报告。
 
 两个模型目录具有完全相同的相对文件路径。公共实现位于 `examples/common`。
@@ -143,3 +143,32 @@ python -m examples.qwen3_5.export.pte \
 ```
 
 Prefill/decode必须使用同一BF16状态ABI重新导出。PT2/PTE分项耗时分别记录在产物目录的`pt2_timings.json`和`pte_timings.json`。历史性能与精度记录见`docs/performance_log.md`；早期记录中的开关仅描述当时实现，当前入口已移除这些开关。BF16 state相对原始FP32 state属于数值策略变化，历史WARN仍保留。
+
+## 多模态（image→text）
+
+设计与验证结论见 `docs/design/multimodal/README.md`。文本产物与导出路径完全不变（双产物旁路，G1门禁：文本PT2 sha256改动前后逐字节一致）；多模态为独立入口：
+
+- `export/vision.py`：视觉塔手术（replace_*全attention + transformers官方kwargs注入口，`modeling.py`零修改）与视觉权重加载器；固定画布（`VisionEncodeWrapper`）与全动态（`DynamicVisionEncoderWrapper`）两形态。
+- `export/mm.py`：三输入concat融合（E4）、M-RoPE位置host计算（E5）、eager状态交接工具。
+- `export/mm_pt2.py`/`mm_pte.py`：单图链mm PTE导出/编译；`--dynamic-vision`为全动态原生分辨率形态（推荐），`--image-size`为固定画布分辨率。编译为**manifest驱动**：mm_pt2写出`mm_pt2_summary.json`（`methods: {name: {pt2, role}}` + `externals.gdn_proto`），mm_pte照单编译、不认固定方法名，GDN shim路径自动从`build/gdn_proto/`解析（`--gdn-proto`可覆盖）。默认归一单PTE；内存受限host用`--split`/`--only`逐method进程隔离拆分编译（与Gemma4同款开关）。评测脚本（OCRBench/MMMU/MVBench 统一评测工具集，见配套评测 PR）见`examples/common/mm_eval/`。
+- `export/mm_multi_pt2.py`：多图/视频packed链导出入口（packed视觉+scatter动态N prefill，与单图链main流程分叉故独立成文件），写同名manifest供同一mm_pte编译。
+- `inference/mm_demo.py`：端到端单图问答，`--backend eager|pte`双后端输出同格式token流。
+- `tools/mm_session.cpp`：会话/评测runner，validate/demo/batch/vdyn四模式（构建开关`EXECUTORCH_NPU_BUILD_RUNNER`）。
+
+```bash
+# 导出（CPU）：全动态形态，容量5120
+python -m examples.qwen3_5.export.mm_pt2 --dynamic-vision --max-seq-len 5120 \
+  --output-dir /tmp/qwen/mm_pt2
+# gate1/gate2等价门禁与参考bins（需NPU eager）
+python -m examples.qwen3_5.export.mm_pt2 --skip-export --dynamic-vision \
+  --max-seq-len 5120 --device npu:0 --output-dir /tmp/qwen/mm_parity
+# 编译（NPU设备模式；含自定义算子的图不可host-only）
+IGNORE_INFER_ERROR=1 python -m examples.qwen3_5.export.mm_pte \
+  --pt2-dir /tmp/qwen/mm_pt2 --output-dir /tmp/qwen/mm_pte --acl-soc-name Ascend910_9362
+# 端到端demo
+python -m examples.qwen3_5.inference.mm_demo --backend pte --image photo.jpg \
+  --pte-dir /tmp/qwen/mm_pte --runner build/release/executorch_npu_mm_session \
+  --max-seq-len 5120
+```
+
+注意：`IGNORE_INFER_ERROR=1`是CANN 9.2/9.3 SwiGlu动态shape infershape回归的绕过（最小探针实机验证数值安全：trace与未见过长度cosine均=1.0）；GDN转换器需先执行`examples/scripts/build_chunk_gdn_proto.sh`。详见设计文档 `docs/design/multimodal/single_image.md`。

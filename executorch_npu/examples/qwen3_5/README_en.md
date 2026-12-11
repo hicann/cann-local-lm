@@ -9,8 +9,8 @@ To enable speculative decoding, pass `--provider dflash`. See [Export and run wi
 ## Directories
 
 - `model/`: model configuration and forward implementation; the Cache implementation for both models is in `examples/common/cache.py`.
-- `export/`: `adapter.py` provides the model-specific wrapper, and `pt2.py` and `pte.py` are the export entry points.
-- `inference/`: `eager.py` runs a single forward pass, and `session.py` performs prefill/decode.
+- `export/`: `adapter.py` provides the model-specific wrapper, and `pt2.py` and `pte.py` are the export entry points; `vision.py`/`mm.py` with `mm_pt2.py`/`mm_multi_pt2.py`/`mm_pte.py` form the multimodal export chain (see below).
+- `inference/`: `eager.py` runs a single forward pass, `session.py` performs prefill/decode, and `mm_demo.py` runs end-to-end single-image QA.
 - `mmlu/`: `prepare.py`, `evaluate.py`, and `report.py` are responsible for data, scoring, and reporting respectively.
 
 The two model directories have exactly the same relative file paths. Shared implementations are located in `examples/common`.
@@ -143,3 +143,32 @@ python -m examples.qwen3_5.export.pte \
 ```
 
 Prefill/decode must be re-exported using the same BF16 state ABI. The per-item PT2/PTE timings are recorded in `pt2_timings.json` and `pte_timings.json` in the artifact directory. For historical performance and accuracy records, see `docs/performance_log.md`; the switches in the early records only describe the implementation at that time, and the current entry points have removed them. The BF16 state is a numerical strategy change relative to the original FP32 state, and the historical WARN is retained.
+
+## Multimodal (image→text)
+
+Design and validation results: `docs/design/multimodal/README_en.md`. Text artifacts and export paths are untouched (dual-artifact bypass; G1 gate: text PT2 sha256 byte-identical before/after). Multimodal is a separate entry:
+
+- `export/vision.py`: vision tower surgery (replace_* full attention + the official transformers kwargs injection ports; `modeling.py` untouched) and the visual-weight loader; fixed-canvas (`VisionEncodeWrapper`) and fully dynamic (`DynamicVisionEncoderWrapper`) forms.
+- `export/mm.py`: three-input concat fusion (E4), host-side M-RoPE positions (E5), eager state-handoff helper.
+- `export/mm_pt2.py`/`mm_pte.py`: single-image mm PTE export/compile; `--dynamic-vision` selects the fully dynamic native-resolution form (recommended), `--image-size` the fixed canvas. Compilation is **manifest-driven**: mm_pt2 writes `mm_pt2_summary.json` (`methods: {name: {pt2, role}}` + `externals.gdn_proto`) and mm_pte compiles exactly the declared methods — no hard-coded method names; the GDN shim path resolves automatically from `build/gdn_proto/` (`--gdn-proto` overrides). Default is the unified single PTE; memory-constrained hosts use `--split`/`--only` for per-method process-isolated compiles (same knob as Gemma4). Evaluation scripts (unified OCRBench/MMMU/MVBench evaluation suite in the companion eval PR) live in `examples/common/mm_eval/`.
+- `export/mm_multi_pt2.py`: multi-image/video packed-chain export entry (packed vision + scatter dynamic-N prefill; a separate file because its main flow forks from the single-image chain), writing the same manifest for the same mm_pte.
+- `inference/mm_demo.py`: end-to-end single-image QA; `--backend eager|pte` emits the same token-stream format for direct diffing.
+- `tools/mm_session.cpp`: session/evaluation runner with validate/demo/batch/vdyn modes (build option `EXECUTORCH_NPU_BUILD_RUNNER`).
+
+```bash
+# Export (CPU): fully dynamic form, capacity 5120
+python -m examples.qwen3_5.export.mm_pt2 --dynamic-vision --max-seq-len 5120 \
+  --output-dir /tmp/qwen/mm_pt2
+# gate1/gate2 parity gates and reference bins (requires NPU eager)
+python -m examples.qwen3_5.export.mm_pt2 --skip-export --dynamic-vision \
+  --max-seq-len 5120 --device npu:0 --output-dir /tmp/qwen/mm_parity
+# Compile (NPU device mode; graphs with custom ops cannot compile host-only)
+IGNORE_INFER_ERROR=1 python -m examples.qwen3_5.export.mm_pte \
+  --pt2-dir /tmp/qwen/mm_pt2 --output-dir /tmp/qwen/mm_pte --acl-soc-name Ascend910_9362
+# End-to-end demo
+python -m examples.qwen3_5.inference.mm_demo --backend pte --image photo.jpg \
+  --pte-dir /tmp/qwen/mm_pte --runner build/release/executorch_npu_mm_session \
+  --max-seq-len 5120
+```
+
+Note: `IGNORE_INFER_ERROR=1` works around the CANN 9.2/9.3 SwiGlu dynamic-shape infershape regression (numerical safety verified on-device with a minimal probe: cosine=1.0 at both trace and unseen lengths); the GDN converter requires `examples/scripts/build_chunk_gdn_proto.sh` first. See `docs/design/multimodal/single_image_en.md`.

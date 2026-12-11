@@ -14,16 +14,31 @@ from pathlib import Path
 
 def test_model_example_paths_are_symmetric() -> None:
     examples = Path(__file__).resolve().parents[2] / "examples"
+    # Documented modality differences (design/multimodal README K2):
+    # - gemma4 export/audio.py: Qwen3.5 has no audio tower (stays 3-method);
+    # - qwen3_5 export/mm_multi_pt2.py: Gemma4 multi-image reuses the
+    #   single-image vision_encode per image + the scatter prefill already in
+    #   its joint PTE, so it needs no packed export entry;
+    # - qwen3_5 inference/mm_demo.py: Gemma4 demos run through the runner's
+    #   gemma4demo mode instead.
+    model_specific = {
+        "gemma4": {"export/audio.py"},
+        "qwen3_5": {
+            "export/mm_multi_pt2.py",
+            "inference/mm_demo.py",
+        },
+    }
     layouts = []
     for model in ("gemma4", "qwen3_5"):
         folder = examples / model
-        layouts.append(
-            {
-                path.relative_to(folder)
-                for path in folder.rglob("*")
-                if path.is_file() and "__pycache__" not in path.parts
-            }
-        )
+        paths = {
+            str(path.relative_to(folder))
+            for path in folder.rglob("*")
+            if path.is_file() and "__pycache__" not in path.parts
+        }
+        exempt = model_specific[model]
+        assert exempt <= paths, f"stale exemptions for {model}: {exempt - paths}"
+        layouts.append(paths - exempt)
     assert layouts[0] == layouts[1]
 
 

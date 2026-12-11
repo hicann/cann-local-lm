@@ -382,9 +382,20 @@ class Gemma4AudioAttention(nn.Module):
         attn_weights = attn_weights * self.softcap
 
         if attention_mask is not None:
-            attn_weights = attn_weights.masked_fill(
-                attention_mask.logical_not(), self.config.attention_invalid_logits_value
-            )
+            # Additive-mask semantics (SUR-AU-5): this export runs the tower
+            # under attn_implementation="eager", where masking_utils builds an
+            # ADDITIVE bf16 mask (0 = attend, finfo.min = blocked). The stock
+            # masked_fill(logical_not) form assumes the sdpa BOOL mask (True =
+            # attend) and would invert an additive mask. Adding the mask is
+            # bitwise-equivalent after the fp32 softmax (blocked logits
+            # underflow to zero weight either way; allowed logits unchanged).
+            if attention_mask.dtype == torch.bool:
+                attn_weights = attn_weights.masked_fill(
+                    attention_mask.logical_not(),
+                    self.config.attention_invalid_logits_value,
+                )
+            else:
+                attn_weights = attn_weights + attention_mask
 
         attn_weights = F.softmax(attn_weights, dim=-1, dtype=torch.float32).to(
             value_states.dtype
@@ -2411,19 +2422,44 @@ class Gemma4AudioModel(Gemma4PreTrainedModel):
         )
         position_embeddings = self.rel_pos_enc(hidden_states)
 
-        attention_mask = create_bidirectional_mask(
-            config=self.config,
-            inputs_embeds=hidden_states,
-            attention_mask=output_mask,
-            and_mask_function=sliding_window_mask_function(
-                (
-                    self.config.attention_context_left - 1,
-                    self.config.attention_context_right,
-                )
-            ),
-        )
+        # SUR-AU-5: official mask pattern. The stock audio path materializes
+        # its blocked mask through the sdpa mask interface (bool, True =
+        # attend); the eager interface produces a DIFFERENT allowed-position
+        # pattern (layer-bisected against stock Gemma4ForConditionalGeneration:
+        # 834 vs 1221 allowed of 2016). Force the sdpa interface and convert
+        # to additive form (0 = attend, finfo.min = blocked) to match the
+        # additive application in Gemma4AudioAttention (GE-export friendly).
+        impl = self.config._attn_implementation
+        self.config._attn_implementation = "sdpa"
+        try:
+            attention_mask = create_bidirectional_mask(
+                config=self.config,
+                inputs_embeds=hidden_states,
+                attention_mask=output_mask,
+                and_mask_function=sliding_window_mask_function(
+                    (
+                        self.config.attention_context_left - 1,
+                        self.config.attention_context_right,
+                    )
+                ),
+            )
+        finally:
+            self.config._attn_implementation = impl
         if attention_mask is not None:
             attention_mask = self._convert_4d_mask_to_blocked_5d(attention_mask)
+            if attention_mask.dtype == torch.bool:
+                attention_mask = torch.where(
+                    attention_mask,
+                    torch.zeros(
+                        (), dtype=hidden_states.dtype, device=attention_mask.device
+                    ),
+                    torch.full(
+                        (),
+                        torch.finfo(hidden_states.dtype).min,
+                        dtype=hidden_states.dtype,
+                        device=attention_mask.device,
+                    ),
+                )
 
         for encoder_layer in self.layers[: self.config.num_hidden_layers]:
             hidden_states = encoder_layer(

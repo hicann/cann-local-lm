@@ -173,6 +173,18 @@ if(EXECUTORCH_NPU_BUILD_RUNTIME)
     target_compile_options(
       executorch_npu_stateful_runner PRIVATE -Wall -Wextra -Werror
     )
+    add_executable(
+      executorch_npu_mm_session tools/mm_session.cpp
+    )
+    target_link_libraries(
+      executorch_npu_mm_session
+      PRIVATE
+      executorch_npu_backend
+      executorch_npu::executorch_runtime
+    )
+    target_compile_options(
+      executorch_npu_mm_session PRIVATE -Wall -Wextra -Werror
+    )
   endif()
 endif()
 
@@ -311,6 +323,7 @@ endif()
 if(EXECUTORCH_NPU_BUILD_RUNNER)
   install(
     TARGETS executorch_npu_runner executorch_npu_stateful_runner executorch_npu_dflash_runner
+            executorch_npu_mm_session
     RUNTIME DESTINATION bin
   )
 endif()

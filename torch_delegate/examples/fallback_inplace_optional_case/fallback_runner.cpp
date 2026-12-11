@@ -244,7 +244,10 @@ bool RunEpairModel(const std::string &epair_path, const std::string &prefix) {
       }
 
       std::vector<float> host_buf(data_cnt);
-      aclrtMemcpy(host_buf.data(), data_size, outputs[i].GetAddr(), data_size, ACL_MEMCPY_DEVICE_TO_HOST);
+      if (aclrtMemcpy(host_buf.data(), data_size, outputs[i].GetAddr(), data_size, ACL_MEMCPY_DEVICE_TO_HOST) !=
+          ACL_ERROR_NONE) {
+        throw std::runtime_error("aclrtMemcpy D2H failed");
+      }
 
       std::ofstream out_file(out_path, std::ios::binary);
       out_file.write(reinterpret_cast<const char *>(host_buf.data()), static_cast<std::streamsize>(data_size));

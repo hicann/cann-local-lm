@@ -53,17 +53,30 @@ std::string Dirname(const std::string &path) {
   return (pos == std::string::npos) ? "." : path.substr(0, pos);
 }
 
+std::vector<char> ReadOpenedBinaryStream(std::ifstream &file, const std::string &path) {
+  file.seekg(0, std::ios::end);
+  const std::streamoff raw_size = file.tellg();
+  if (!file || raw_size < 0) {
+    throw std::runtime_error("Cannot stat size: " + path);
+  }
+  const size_t size = static_cast<size_t>(raw_size);
+  file.seekg(0, std::ios::beg);
+  std::vector<char> data(size);
+  if (size > 0) {
+    file.read(data.data(), static_cast<std::streamsize>(size));
+    if (!file) {
+      throw std::runtime_error("Short read: " + path);
+    }
+  }
+  return data;
+}
+
 std::vector<char> ReadBinaryFile(const std::string &path) {
   std::ifstream file(path, std::ios::binary);
   if (!file) {
     throw std::runtime_error("Cannot open: " + path);
   }
-  file.seekg(0, std::ios::end);
-  size_t size = file.tellg();
-  file.seekg(0, std::ios::beg);
-  std::vector<char> data(size);
-  file.read(data.data(), size);
-  return data;
+  return ReadOpenedBinaryStream(file, path);
 }
 
 // ---- 输入元数据解析 ----
@@ -413,11 +426,8 @@ int main(int argc, char *argv[]) {
   if (!ref_file) {
     std::cout << "  [SKIP] Reference output not found: " << ref_path << std::endl;
   } else {
-    ref_file.seekg(0, std::ios::end);
-    size_t ref_size = ref_file.tellg();
-    ref_file.seekg(0, std::ios::beg);
-    std::vector<char> ref_data(ref_size);
-    ref_file.read(ref_data.data(), ref_size);
+    std::vector<char> ref_data = ReadOpenedBinaryStream(ref_file, ref_path);
+    const size_t ref_size = ref_data.size();
 
     std::cout << "  Reference output size: " << ref_size << " bytes (" << (ref_size / sizeof(float)) << " floats)"
               << std::endl;
@@ -441,11 +451,8 @@ int main(int argc, char *argv[]) {
     if (!cpp_file) {
       std::cout << "  [SKIP] " << cpp_out << " does not exist" << std::endl;
     } else {
-      cpp_file.seekg(0, std::ios::end);
-      size_t cpp_size = cpp_file.tellg();
-      cpp_file.seekg(0, std::ios::beg);
-      std::vector<char> cpp_data(cpp_size);
-      cpp_file.read(cpp_data.data(), cpp_size);
+      std::vector<char> cpp_data = ReadOpenedBinaryStream(cpp_file, cpp_out);
+      const size_t cpp_size = cpp_data.size();
 
       // 打印 C++ 输出数据
       {

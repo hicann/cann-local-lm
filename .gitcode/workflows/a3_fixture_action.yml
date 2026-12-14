@@ -1,0 +1,105 @@
+name: a3_fixture_action
+
+on:
+  workflow_call:
+    inputs:
+      image_version:
+        required: true
+        type: string
+
+env:
+  org_name: ${{ vars.ORG_NAME }}
+  MERGE_ID: ${{ atomgit.event.pull_request.number }}
+  obs_path: "${{ env.org_name }}/${{ atomgit.event.repository.name }}/ci/package/${{ env.MERGE_ID }}"
+
+jobs:
+  JOB_a3_fixture:
+    name: PreSmoke_A3_Fixture
+    steps:
+      -
+        name: oidc_auth
+        uses: huaweicloud-oidc-auth
+        with:
+          audience: ${{ secrets.audience }}
+          agency_urn: ${{ secrets.agency_urn }}
+          provider_urn: ${{ secrets.provider_urn }}
+          region: cn-north-4
+          duration: 3600
+      -
+        name: download
+        uses: obs-download
+        with:
+          endpoint: "https://obs.cn-north-4.myhuaweicloud.com"
+          bucket: "ascend-ci"
+          key: |
+            ${{ env.obs_path }}/pr_filelist.txt
+          path: /tmp/a3_fixture
+      -
+        name: fetch
+        identifier: fetch
+        timeout-minutes: 30
+        run: |
+          cd /tmp/a3_fixture
+          echo "has_new=no" >> "$ATOMGIT_OUTPUT"
+          # 夹具在 OBS 上的固定路径: 与 PR 目录平级 (跨 PR 复用), 由 obs_path 推导并经步骤输出传给上传步骤
+          export obs_path=${{ env.obs_path }}
+          FIX_PREFIX="${obs_path%/*}/a3_quant_fixture"
+          echo "prefix=${FIX_PREFIX}" >> "$ATOMGIT_OUTPUT"
+          # 与 a3_quant_smoke.sh 相同的早退条件: PR 不触发 A3 冒烟时不预取
+          if [ -s pr_filelist.txt ] && ! grep -qE 'cann_local_lm/(converter|models|quant)/|examples/test_converter/|scripts/cann_lm_compile/|\.gitcode/' pr_filelist.txt; then
+            echo "A3 FIXTURE SKIP: PR 未改动量化/导出/编译相关路径"
+            exit 0
+          fi
+          OBS_URL="https://ascend-ci.obs.cn-north-4.myhuaweicloud.com/${FIX_PREFIX}"
+          code="$(curl -s -o /dev/null -m 20 -I -w '%{http_code}' "${OBS_URL}/qwen3_5-0b8b.tar" || true)"
+          if [ "${code}" = "200" ]; then
+            echo "[FIXTURE] OBS 已有 Qwen3.5-0.8B 夹具 (${OBS_URL}/qwen3_5-0b8b.tar), 跳过预取"
+            exit 0
+          fi
+          echo "[FIXTURE] OBS 无夹具 (http=${code}), 从 hf-mirror 预取 Qwen/Qwen3.5-0.8B"
+          mkdir -p model/Qwen3.5-0.8B
+          cd model/Qwen3.5-0.8B
+          BASE="https://hf-mirror.com/Qwen/Qwen3.5-0.8B/resolve/main"
+          fetch() {
+            if command -v curl >/dev/null 2>&1; then
+              curl -fsSL --retry 5 --retry-delay 5 --connect-timeout 20 -C - -o "$1" "$BASE/$1" 2>/dev/null
+            elif command -v wget >/dev/null 2>&1; then
+              wget -q -c -O "$1" "$BASE/$1"
+            else
+              python3 -c "import sys,urllib.request; urllib.request.urlretrieve(sys.argv[1], sys.argv[2])" "$BASE/$1" "$1"
+            fi
+          }
+          # 权重分片名以 index.json 为准 (该模型为 model.safetensors-00001-of-00001.safetensors), 解析失败时按常见名字尝试
+          FILES="config.json model.safetensors.index.json tokenizer.json tokenizer_config.json vocab.json merges.txt chat_template.jinja preprocessor_config.json"
+          for f in ${FILES}; do
+            if fetch "$f"; then echo "[FIXTURE] ok  $f ($(du -h "$f" | cut -f1))"; else echo "[FIXTURE] skip $f (下载失败)"; rm -f "$f"; fi
+          done
+          SHARDS="$(python3 -c "import json;print(' '.join(sorted(set(json.load(open('model.safetensors.index.json'))['weight_map']).values())))" 2>/dev/null || true)"
+          [ -n "${SHARDS}" ] || SHARDS="model.safetensors-00001-of-00001.safetensors model.safetensors"
+          for f in ${SHARDS}; do
+            if fetch "$f"; then echo "[FIXTURE] ok  $f ($(du -h "$f" | cut -f1))"; else echo "[FIXTURE] FAIL $f (权重下载失败)"; rm -f "$f"; fi
+          done
+          if ! { [ -s config.json ] && [ -n "$(ls model*.safetensors 2>/dev/null)" ]; }; then
+            # 不让预取失败阻塞流水线: 由 A3 冒烟脚本报告夹具缺失
+            echo "A3 FIXTURE FAIL: 必需文件缺失 (config.json / model*.safetensors), 详见上方 [FIXTURE] 行"
+            exit 0
+          fi
+          cd ..
+          # 权重基本不可压缩, 不压缩以节省时间
+          tar -cf ../qwen3_5-0b8b.tar Qwen3.5-0.8B
+          ls -la ../qwen3_5-0b8b.tar
+          sed -i 's/^has_new=no$/has_new=yes/' "$ATOMGIT_OUTPUT"
+      -
+        name: upload
+        identifier: upload
+        if: ${{ steps.fetch.outputs.has_new == 'yes' }}
+        uses: obs-upload
+        with:
+          endpoint: "https://obs.cn-north-4.myhuaweicloud.com"
+          bucket: "ascend-ci"
+          artifact-path: /tmp/a3_fixture/qwen3_5-0b8b.tar
+          object-prefix: ${{ steps.fetch.outputs.prefix }}/
+    if: "${{ default() }}"
+    runs-on: ["self-hosted", "arch=x64", "spec=small"]
+    container:
+      image: swr.cn-north-4.myhuaweicloud.com/ci_cann/${{ inputs.image_version }}

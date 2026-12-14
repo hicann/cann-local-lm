@@ -1,0 +1,110 @@
+name: a3_pre_smoke_action
+
+on:
+  workflow_call:
+    inputs:
+      whl_url:
+        required: false
+        type: string
+        default: ''
+      image_version:
+        required: true
+        type: string
+
+env:
+  org_name: ${{ vars.ORG_NAME }}
+  MERGE_ID: ${{ atomgit.event.pull_request.number }}
+  obs_path: "${{ env.org_name }}/${{ atomgit.event.repository.name }}/ci/package/${{ env.MERGE_ID }}"
+
+jobs:
+  JOB_a3_pre_smoke:
+    name: PreSmoke_A3_Quant
+    steps:
+      -
+        name: Checkout
+        identifier: process_checkout
+        uses: checkout
+        with:
+          ref: ${{ atomgit.event.pull_request.merge_commit_sha }}
+          allow-unsafe-pr-checkout: true
+      -
+        name: oidc_auth
+        uses: huaweicloud-oidc-auth
+        with:
+          audience: ${{ secrets.audience }}
+          agency_urn: ${{ secrets.agency_urn }}
+          provider_urn: ${{ secrets.provider_urn }}
+          region: cn-north-4
+          duration: 3600
+      -
+        # 夹具/产物在 OBS 上的路径由 obs_path 推导 (与 PR 目录平级的固定目录, 跨 PR 复用), 经步骤输出传递
+        name: prep
+        identifier: prep
+        run: |
+          export obs_path=${{ env.obs_path }}
+          echo "fixture_path=${obs_path%/*}/a3_quant_fixture" >> "$ATOMGIT_OUTPUT"
+          echo "runs_path=${obs_path}/presmoke/a3quant" >> "$ATOMGIT_OUTPUT"
+          echo "fixture_path=${obs_path%/*}/a3_quant_fixture  runs_path=${obs_path}/presmoke/a3quant"
+      -
+        name: download
+        uses: obs-download
+        with:
+          endpoint: "https://obs.cn-north-4.myhuaweicloud.com"
+          bucket: "ascend-ci"
+          # 只列必然存在的 key: 该插件对缺失 key 会把步骤判为"部分失败"并中断后续步骤;
+          # 夹具类对象 (首次运行可能不存在) 由 a3_quant_smoke.sh 经公开地址自行下载, 缺失不报错
+          key: |
+            ${{ env.obs_path }}/pr_filelist.txt
+            ${{ env.obs_path }}/a3_quant_smoke.sh
+            ${{ env.obs_path }}/cann_local_lm_aarch64.tar.gz
+          path: ${{ steps.process_checkout.outputs.path }}
+      -
+        name: smoke
+        identifier: smoke
+        timeout-minutes: 40
+        run: |
+          export WORKSPACE=${{ steps.process_checkout.outputs.path }}
+          cd ${{ steps.process_checkout.outputs.path }}
+          export whl_url=${{ inputs.whl_url }}
+          export a3_fixture_path=${{ steps.prep.outputs.fixture_path }}
+          export obs_path=${{ env.obs_path }}
+          bash a3_quant_smoke.sh
+      -
+        name: upload_runs
+        identifier: upload_runs
+        if: ${{ always() }}
+        uses: obs-upload
+        with:
+          endpoint: "https://obs.cn-north-4.myhuaweicloud.com"
+          bucket: "ascend-ci"
+          artifact-path: "${{ steps.process_checkout.outputs.path }}/a3_presmoke_runs_*.tar.gz"
+          object-prefix: ${{ steps.prep.outputs.runs_path }}/runs/
+      -
+        name: upload_fixture
+        identifier: upload_fixture
+        # 脚本仅在整条链路全部通过时才写入 has_fixture=yes (失败的运行其金标不可信), 因此这里用 always() 即可;
+        # 注意不要改成 success(): AtomGit 在 master 上遇到该写法后不再创建流水线运行 (验证仓实测)
+        if: ${{ always() && steps.smoke.outputs.has_fixture == 'yes' }}
+        uses: obs-upload
+        with:
+          endpoint: "https://obs.cn-north-4.myhuaweicloud.com"
+          bucket: "ascend-ci"
+          artifact-path: "${{ steps.process_checkout.outputs.path }}/a3_fixture_upload/*"
+          object-prefix: ${{ steps.prep.outputs.fixture_path }}/
+      -
+        name: show_summary
+        if: ${{ always() }}
+        run: |
+          cd ${{ steps.process_checkout.outputs.path }}
+          if [ -f a3_runs/summary.txt ]; then
+            echo "#########################查看用例执行结果#########################"
+            cat a3_runs/summary.txt
+          else
+            echo "未找到 a3_runs/summary.txt, 请检查 smoke 步骤日志"
+          fi
+    if: "${{ default() }}"
+    runs-on: ['self-hosted','npu=2','smoke=301']
+    container:
+      # 镜像名由调用方传入 (本仓阶段别名 PreSmoke_A3_Quant, 取自公共镜像配置);
+      # A3 冒烟镜像位于 cn-north-12 的 pre_smoke 仓库 (同 hixl/hccl 的 PreSmoke_A3 任务)
+      image: swr.cn-north-12.myhuaweicloud.com/pre_smoke/${{ inputs.image_version }}

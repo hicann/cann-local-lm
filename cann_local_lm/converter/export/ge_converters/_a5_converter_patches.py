@@ -23,34 +23,26 @@
 """A5 (Ascend950*) GE converter patches.
 
 ``target_soc`` 命中 ``is_ascend_a5`` 时由 ``ge_converter.py`` 加载
-（``A5_CONVERTER_PATCHES=1`` 可 force-on），last-write-wins 覆盖：
-950 的 L2Normalize 无 bf16 kernel，用 Cast(fp32) 包裹计算后转回。
-"""
+（``A5_CONVERTER_PATCHES=1`` 可 force-on），last-write-wins 覆盖。
 
-from typing import Any
+其中 ``register_l2norm_bf16_cast_patch`` 注册的实现与默认转换 ``ge_converter.convert_l2norm`` 相同
+（l2norm 的 bf16 输入用 Cast(fp32) 包裹）：该行为已内置于默认转换并对全部 Ascend SoC 生效，
+此入口为兼容既有调用方（A5 / Ascend350 补丁）保留。
+"""
 
 import torch
 
 
 def register_l2norm_bf16_cast_patch() -> None:
-    """l2norm bf16 -> Cast(fp32) + L2Normalize + Cast(bf16)。
-
-    950/350 的 L2Normalize 均只声明 fp16/fp32 kernel；A5 与 A350 补丁共用。
-    """
+    """l2norm bf16 -> Cast(fp32) + L2Normalize + Cast(bf16)（委托默认转换 ``convert_l2norm``）。"""
     from torchair import register_fx_node_ge_converter
-    from torchair._ge_concrete_graph import ge_apis as ge
-    from torchair._ge_concrete_graph.ge_converter.converter_utils import DataType
+
+    from cann_local_lm.converter.export.ge_converters import ge_converter
 
     @register_fx_node_ge_converter(torch.ops.cann_local_lm.l2norm.default)
-    def _l2norm_bf16_cast(
-        x: Any, dim: int = -1, eps: float = 1e-6, *, meta_outputs: Any = None
-    ) -> Any:
+    def _l2norm_bf16_cast(x, dim=-1, eps=1e-6, *, meta_outputs=None):
         del meta_outputs
-        if x.dtype != DataType.DT_BF16:
-            return ge.L2Normalize(x, axis=[dim], eps=float(eps))
-        x_fp32 = ge.Cast(x, dst_type=int(DataType.DT_FLOAT))
-        out = ge.L2Normalize(x_fp32, axis=[dim], eps=float(eps))
-        return ge.Cast(out, dst_type=int(DataType.DT_BF16))
+        return ge_converter.convert_l2norm(x, dim, eps)
 
 
 def register_a5_patches() -> None:

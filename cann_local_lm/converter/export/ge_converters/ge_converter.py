@@ -32,6 +32,24 @@ from cann_local_lm.models.fused_ops import (
 )  # Registers cann_local_lm ops.
 
 
+def convert_l2norm(x: Any, dim: int = -1, eps: float = 1e-6) -> Any:
+    """l2norm -> L2Normalize; bf16 输入用 Cast(fp32) 包裹后再转回。
+
+    Ascend 各 SoC (A2 / A3 / A5 / Ascend350) 的 L2Normalize 均只有 fp16 / fp32 kernel。旧版 CANN 的 GE
+    会在编译期自动插入 BF16<->FP32 的 Cast; 较新的 CANN 构建改为在算子校验阶段直接拒绝 bf16 输入
+    (VerifyL2Normalize: x must be FLOAT16 or FLOAT32), 导致 OM 编译失败。因此在导出期统一包裹;
+    fp16 (Kirin) / fp32 输入原样透传。
+    """
+    from torchair._ge_concrete_graph import ge_apis as ge
+    from torchair._ge_concrete_graph.ge_converter.converter_utils import DataType
+
+    if x.dtype != DataType.DT_BF16:
+        return ge.L2Normalize(x, axis=[dim], eps=float(eps))
+    x_fp32 = ge.Cast(x, dst_type=int(DataType.DT_FLOAT))
+    out = ge.L2Normalize(x_fp32, axis=[dim], eps=float(eps))
+    return ge.Cast(out, dst_type=int(DataType.DT_BF16))
+
+
 def register_ge_converters() -> None:
     # lite export 模式: 确保 torchair 从 vendored path 加载 (fake C extension 已安装后).
     # full 模式: active_config() 为 None, prepare_lite_torchair 直接 return, 无副作用.
@@ -39,17 +57,16 @@ def register_ge_converters() -> None:
 
     prepare_lite_torchair()
 
-    from torchair import register_fx_node_ge_converter
-
-    # Import torchair custom/ first (registers torchair's npu converters); cann_local_lm converters below override them.
-    from torchair._ge_concrete_graph.ge_converter import custom  # noqa: F401
-    from torchair._ge_concrete_graph import ge_apis as ge
-    from torchair.ge import custom_op
-
     # Monkey-patch is_cann_compat: the stub GE rejects ops not in its registered set (DynamicQuant,
     # Bitcast). Bypassing lets torchair's own converters emit full IR on the CPU/stubs env (else
     # "OperatorFactory find optype DynamicQuant failed" -> export fails).
     import torchair._ge_concrete_graph.compat_ir as _compat_ir
+    from torchair import register_fx_node_ge_converter
+    from torchair._ge_concrete_graph import ge_apis as ge
+
+    # Import torchair custom/ first (registers torchair's npu converters); cann_local_lm converters below override them.
+    from torchair._ge_concrete_graph.ge_converter import custom
+    from torchair.ge import custom_op
 
     _compat_ir.is_cann_compat = lambda *a, **k: ""
 
@@ -80,13 +97,14 @@ def register_ge_converters() -> None:
         del meta_outputs
         return ge.SoftplusV2(self, beta=float(beta), threshold=float(threshold))
 
-    # l2norm -> ge.L2Normalize. reg_register.h must register L2Normalize.
+    # l2norm -> L2Normalize (bf16 输入由 convert_l2norm 统一用 Cast(fp32) 包裹).
+    # reg_register.h must register L2Normalize.
     @register_fx_node_ge_converter(torch.ops.cann_local_lm.l2norm.default)
     def _convert_l2norm(
         x: Any, dim: int = -1, eps: float = 1e-6, *, meta_outputs: Any = None
     ) -> Any:
         del meta_outputs
-        return ge.L2Normalize(x, axis=[dim], eps=float(eps))
+        return convert_l2norm(x, dim, eps)
 
     from ._chunk_gated_delta_rule_converter import convert_chunk_gated_delta_rule
 

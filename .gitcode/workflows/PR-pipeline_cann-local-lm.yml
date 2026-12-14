@@ -55,6 +55,7 @@ stages:
               echo "Smoke_TorchDelegate_A2: ${{ steps.revise_image.outputs.Smoke_TorchDelegate_A2 }}"
               echo "Compile_ExecuTorchNPU_ARM: ${{ steps.revise_image.outputs.Compile_ExecuTorchNPU_ARM }}"
               echo "UT_ExecuTorchNPU: ${{ steps.revise_image.outputs.UT_ExecuTorchNPU }}"
+              echo "PreSmoke_A3_Quant: ${{ steps.revise_image.outputs.PreSmoke_A3_Quant }}"
         runs-on: ["self-hosted", "arch=x64", "spec=small"]
         container:
           image: swr.cn-north-4.myhuaweicloud.com/ci_cann/ubuntu20.04.05_x86:k8s_v1.1006
@@ -151,6 +152,16 @@ stages:
           task_name: 'Compile_ExecuTorchNPU_ARM_ubuntu24'
           image_version: ${{ jobs.JOB_image.outputs.Compile_ExecuTorchNPU_ARM }}
           arch: 'arm64'
+      # A3 量化冒烟的模型夹具预取: A3 池无外网, 在有外网的 x86 池从 hf-mirror 取 Qwen3.5-0.8B 经 OBS 下发
+      # (OBS 已有则秒级跳过; PR 不触发 A3 冒烟时同样跳过)
+      JOB_a3_fixture:
+        permissions:
+          repository: read
+          id-token: write
+        name: PreSmoke_A3_Fixture
+        uses: .gitcode/workflows/a3_fixture_action.yml
+        with:
+          image_version: ${{ jobs.JOB_image.outputs.UT_Test }}
     pre:
     - type: auto
     fail-fast: false
@@ -203,6 +214,18 @@ stages:
         with:
           whl_url: ${{ jobs.JOB_torch_delegate_arm_compile.outputs.whl_url }}
           image_version: ${{ jobs.JOB_image.outputs.Smoke_TorchDelegate_A2 }}
+      # A3 前冒烟: W4A16 / W8A8 量化链路在 A3 两卡池上 导出 → OM 编译 → 出字 (按改动选测, 脚本内早退)
+      # 复用编译阶段的 ARM td whl 与 cann_lm_compile 安装包
+      PreSmoke_a3_quant:
+        permissions:
+          repository: read
+          id-token: write
+        name: PreSmoke_A3_Quant
+        uses: .gitcode/workflows/a3_pre_smoke_action.yml
+        with:
+          whl_url: ${{ jobs.JOB_torch_delegate_arm_compile.outputs.whl_url }}
+          # A3 冒烟镜像: 公共镜像配置 (cann/.gitcode image-conf) 中本仓的阶段别名 PreSmoke_A3_Quant
+          image_version: ${{ jobs.JOB_image.outputs.PreSmoke_A3_Quant }}
       PreSmoke_llm_engine:
         permissions:
           repository: read

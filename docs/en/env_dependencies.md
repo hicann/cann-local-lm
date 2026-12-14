@@ -2,6 +2,8 @@
 
 English | [简体中文](../zh/env_dependencies.md)
 
+> **Scope**: This document covers **cann_local_lm (Kirin / HarmonyOS omc path)**. For the version and dependency matrix of **ExecuTorch-NPU (Ascend ExecuTorch Backend)**, see [ExecuTorch-NPU Supported Versions](../../executorch_npu/docs/supported_versions_en.md) and [Documentation Index](../../executorch_npu/docs/README_en.md).
+
 > **Build dependencies** = what's needed to produce `.whl` / `.run` distribution artifacts (compiling `cann_lm_compile` / `.so` + packaging).
 > **Runtime dependencies** = what's needed to produce epair / omc / text generation (running the distribution artifacts to do actual work).
 >

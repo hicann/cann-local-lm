@@ -2,6 +2,8 @@
 
 简体中文 | [English](../en/env_dependencies.md)
 
+> **适用范围**：本文档面向 **cann_local_lm（Kirin / HarmonyOS omc 链路）**。如需查看 **ExecuTorch-NPU（Ascend ExecuTorch Backend）** 的版本与依赖矩阵，请前往 [ExecuTorch-NPU 支持版本](../../executorch_npu/docs/supported_versions.md) 与 [文档索引](../../executorch_npu/docs/README.md)。
+
 > **构建依赖** = 产 `.whl` / `.run` 分发物所需（编 `cann_lm_compile` / `.so` + 打包）。
 > **运行依赖** = 产epair / omc / 出字所需（用分发物跑实际工作）。
 >

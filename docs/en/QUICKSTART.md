@@ -2,6 +2,8 @@
 
 English | [简体中文](../zh/QUICKSTART.md)
 
+> **Scope**: This document covers **cann_local_lm (Kirin / HarmonyOS omc path)**. To use the **ExecuTorch ecosystem (PTE/PTD)** on Ascend NPUs, see [ExecuTorch-NPU Quick Start](../../executorch_npu/docs/quickstart_en.md) (its build and dependencies are independent of this guide).
+
 > End-to-end example: HF model → epair → omc → deployment. Environment dependencies are described in [env_dependencies.md](env_dependencies.md), and build commands in [Build Guide](build_guide.md).
 
 > **Prerequisites**: CANN + P1 venv are ready (see [Build Guide](build_guide.md) Part 1 + runtime prerequisites), and `cann_local_lm_converter-*.run` has been obtained (build instructions in [Build Guide](build_guide.md) §2.1). HarmonyOS deployment also requires the signed engine wheel `cann_local_lm_engine-*+signed*.whl` (produced by `--pkg` or `bash scripts/cann_lm_engine/build_package_ohos.sh`).

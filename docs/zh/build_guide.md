@@ -2,6 +2,8 @@
 
 简体中文 | [English](../en/build_guide.md)
 
+> **适用范围**：本文档面向 **cann_local_lm（Kirin / HarmonyOS omc 链路）**。如需构建 **ExecuTorch-NPU（Ascend ExecuTorch Backend）**，请前往 [ExecuTorch-NPU 源码构建](../../executorch_npu/docs/build.md)（使用独立的 `executorch_npu/build.sh` 与环境基线）。
+
 > 本文档聚焦 **cann-local-lm构建**：构建前置（Part 1）→ 一键构建+安装+使用（Part 2）→ 速查/FAQ（Part 3）。环境依赖说明见 [env_dependencies.md](env_dependencies.md)，端到端用例见 [快速入门](QUICKSTART.md)。
 >
 > 以下命令除特别说明外，均在 **cann-local-lm仓根**执行（`cd /path/to/cann-local-lm`）。CANN安装路径以 `$HOME/Ascend` 为例（可按实际调整，后续所有 `source` 命令路径需同步替换）。

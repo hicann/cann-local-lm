@@ -2,6 +2,8 @@
 
 English | [简体中文](../zh/build_guide.md)
 
+> **Scope**: This document covers **cann_local_lm (Kirin / HarmonyOS omc path)**. To build **ExecuTorch-NPU (Ascend ExecuTorch Backend)**, see [ExecuTorch-NPU Source Build](../../executorch_npu/docs/build_en.md) (which uses an independent `executorch_npu/build.sh` and dependency baseline).
+
 > This document focuses on **cann-local-lm build**: build prerequisites (Part 1) → one-click build + install + usage (Part 2) → quick reference/FAQ (Part 3). For environment dependencies, see [env_dependencies.md](env_dependencies.md); for end-to-end examples, see [Quick Start](QUICKSTART.md).
 >
 > Unless otherwise specified, all commands below are run from the **cann-local-lm repo root** (`cd /path/to/cann-local-lm`). The CANN install path uses `$HOME/Ascend` as an example (adjust as needed; all subsequent `source` command paths must be replaced accordingly).

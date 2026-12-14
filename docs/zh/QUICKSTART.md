@@ -2,6 +2,8 @@
 
 简体中文 | [English](../en/QUICKSTART.md)
 
+> **适用范围**：本文档面向 **cann_local_lm（Kirin / HarmonyOS omc 链路）**。如需在 Ascend NPU 上使用 **ExecuTorch 生态（PTE/PTD）**，请前往 [ExecuTorch-NPU 快速开始](../../executorch_npu/docs/quickstart.md)（其构建与依赖独立于本文档）。
+
 > 端到端用例：HF模型 → epair → omc → 部署。环境依赖见 [env_dependencies.md](env_dependencies.md)，构建命令见 [构建指南](build_guide.md)。
 
 > **前置**：CANN + P1 venv已就绪（见 [构建指南](build_guide.md) Part 1 + 运行时前置），且已拿到 `cann_local_lm_converter-*.run`（自行构建见 [构建指南](build_guide.md) §2.1）。鸿蒙部署还需签名 engine wheel `cann_local_lm_engine-*+signed*.whl`（`--pkg` 或 `bash scripts/cann_lm_engine/build_package_ohos.sh` 产出）。

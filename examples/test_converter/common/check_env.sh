@@ -159,8 +159,9 @@ if [[ "${SOC_VERSION,,}" == ascend350* ]]; then
 fi
 
 # ── ensure 共享依赖 (幂等, 缺失自动建) ──
-source "${_COMMON_DIR}/ensure_backend.sh" && ensure_backend || return 1 2>/dev/null || exit 1
+# third_party 须先于 backend: build_cpp.sh 硬检查 output/third_party/json, 缺则直接退出
 source "${_COMMON_DIR}/ensure_third_party.sh" && ensure_third_party || return 1 2>/dev/null || exit 1
+source "${_COMMON_DIR}/ensure_backend.sh" && ensure_backend || return 1 2>/dev/null || exit 1
 
 # ── converter 运行 env (通用, 各用例复用) ──
 # lite_export_context (LiteConfig) 绕过 aclrtSetDevice (Python 级 fake torch_npu + _get_device_id=lambda:0),

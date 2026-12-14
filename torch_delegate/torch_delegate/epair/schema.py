@@ -44,7 +44,8 @@ class DeviceDecision:
         node_name: FX 节点名。
         target: 完整 target，如 "torch.ops.aten.nonzero.default"。
         namespace: 算子命名空间，"aten" 或自定义 namespace。
-        op_name: 探测用的 dispatcher 名，如 "aten::nonzero"。
+        op_name: dispatcher 基名 "namespace::op"（不含 overload，overload 见 ``overload``），
+            如 "aten::nonzero"；报告与严格校验输出时再拼接 ".{overload}"。
         overload: 精确 overload 名，用于识别"注册到错误 overload"。
         device: 判定结论，"npu" | "cpu"。
         rule: 判定依据，"converter" | "has_privateuse1" | "cpu_only"。

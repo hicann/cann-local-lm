@@ -86,9 +86,19 @@ def _op_namespace(target: torch._ops.OpOverload) -> str:
     return namespace() if callable(namespace) else namespace
 
 
+def _dispatcher_base_name(target: torch._ops.OpOverload) -> str:
+    """dispatcher 基名："namespace::basename"（不含 overload）。"""
+    return target._schema.name
+
+
 def _dispatcher_op_name(target: torch._ops.OpOverload) -> str:
-    """dispatcher 查询名："namespace::op"（不含 overload）。"""
-    return f"{_op_namespace(target)}::{target._schema.name.split('::')[-1]}"
+    """dispatcher 查询名："namespace::basename[.overload]"。
+
+    ``OpOverload.name()`` 即按 Dispatcher 精确匹配格式返回：非 default overload
+    带 ``.overload`` 后缀，default overload 省略后缀（``default`` 不是合法的显式
+    overload 名）。
+    """
+    return target.name()
 
 
 def _touch_op_packet(target: torch._ops.OpOverload) -> None:
@@ -187,7 +197,8 @@ class TorchAirGEConverter(NodeIRConverter):
         )
         if isinstance(target, torch._ops.OpOverload):
             namespace = _op_namespace(target)
-            op_name = _dispatcher_op_name(target)
+            # 归属报告 / 严格校验会自行拼接 ".{overload}"，此处写入不含 overload 的基名
+            op_name = _dispatcher_base_name(target)
             overload = target._schema.overload_name
             # 规范化为 "torch.ops.<ns>.<op>.<overload>"（str(OpOverload) 在部分
             # torch 版本不带前缀，需与 EP JSON/C++ 侧 effective_schema_target 一致）

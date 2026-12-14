@@ -331,6 +331,143 @@ class TestResolveDevice:
         assert node_ir == {}
 
 
+# ===========================================================================
+# Dispatcher 查询名（真实 Dispatcher，不 monkeypatch）
+# 仅注册 out 等非 default overload 的算子，查询名必须带 overload，否则 Dispatcher 报
+# "operator does not exist"；注册 PrivateUse1 impl 不依赖 torch_npu，可在 CPU 环境运行。
+# ===========================================================================
+
+_DISP_TEST_NS = "td_disp_test"
+
+
+def _ensure_disp_test_ops():
+    """注册三类测试算子（幂等）：
+
+    - ``out_only_add.out``：仅注册 out overload（PrivateUse1）
+    - ``plain_add``：仅注册 default overload（PrivateUse1）
+    - ``mixed_add``：default overload 仅 CPU、out overload 仅 PrivateUse1
+    """
+    packet = getattr(torch.ops, _DISP_TEST_NS, None)
+    if packet is not None and hasattr(packet, "mixed_add"):
+        return
+
+    def _npu_out(x, y, *, out=None):
+        return torch.add(x, y, out=out)
+
+    torch.library.define(
+        f"{_DISP_TEST_NS}::out_only_add.out",
+        "(Tensor x, Tensor y, *, Tensor(a!) out) -> Tensor(a!)",
+    )
+    torch.library.impl(f"{_DISP_TEST_NS}::out_only_add.out", "PrivateUse1", _npu_out)
+    torch.library.define(
+        f"{_DISP_TEST_NS}::plain_add", "(Tensor x, Tensor y) -> Tensor"
+    )
+    torch.library.impl(f"{_DISP_TEST_NS}::plain_add", "PrivateUse1", torch.add)
+
+    torch.library.define(
+        f"{_DISP_TEST_NS}::mixed_add", "(Tensor x, Tensor y) -> Tensor"
+    )
+    torch.library.impl(f"{_DISP_TEST_NS}::mixed_add", "CPU", torch.add)
+    torch.library.define(
+        f"{_DISP_TEST_NS}::mixed_add.out",
+        "(Tensor x, Tensor y, *, Tensor(a!) out) -> Tensor(a!)",
+    )
+    torch.library.impl(f"{_DISP_TEST_NS}::mixed_add.out", "PrivateUse1", _npu_out)
+
+
+class TestDispatcherOpName:
+    @pytest.fixture(autouse=True)
+    def _register_ops(self):
+        _ensure_disp_test_ops()
+
+    def test_out_overload_keeps_overload_name(self):
+        from torch_delegate.converter.torchair_converter import _dispatcher_op_name
+
+        target = torch.ops.td_disp_test.out_only_add.out
+        assert _dispatcher_op_name(target) == "td_disp_test::out_only_add.out"
+
+    def test_default_overload_omits_overload_name(self):
+        from torch_delegate.converter.torchair_converter import _dispatcher_op_name
+
+        assert (
+            _dispatcher_op_name(torch.ops.td_disp_test.plain_add.default)
+            == "td_disp_test::plain_add"
+        )
+        assert _dispatcher_op_name(torch.ops.aten.relu.default) == "aten::relu"
+
+    def test_out_only_op_has_privateuse1_kernel(self):
+        from torch_delegate.converter.torchair_converter import _dispatch_has_kernel
+
+        target = torch.ops.td_disp_test.out_only_add.out
+        assert _dispatch_has_kernel(target, "PrivateUse1") is True
+        assert _dispatch_has_kernel(target, "CPU") is False
+
+    def test_default_only_op_has_privateuse1_kernel(self):
+        from torch_delegate.converter.torchair_converter import _dispatch_has_kernel
+
+        target = torch.ops.td_disp_test.plain_add.default
+        assert _dispatch_has_kernel(target, "PrivateUse1") is True
+        assert _dispatch_has_kernel(target, "CPU") is False
+
+    def test_resolve_device_out_only_op_resolves_npu(self):
+        from torch_delegate.converter.torchair_converter import TorchAirGEConverter
+
+        converter = TorchAirGEConverter()
+        device, has_pu1, has_cpu = converter._resolve_device(
+            torch.ops.td_disp_test.out_only_add.out
+        )
+        assert (device, has_pu1, has_cpu) == ("npu", True, False)
+
+    def test_overloads_of_same_op_resolve_by_backend(self):
+        """同一算子的不同 overload 注册到不同后端时，须按各自 overload 判定归属。"""
+        from torch_delegate.converter.torchair_converter import TorchAirGEConverter
+
+        converter = TorchAirGEConverter()
+        assert converter._resolve_device(torch.ops.td_disp_test.mixed_add.default) == (
+            "cpu",
+            False,
+            True,
+        )
+        assert converter._resolve_device(torch.ops.td_disp_test.mixed_add.out) == (
+            "npu",
+            True,
+            False,
+        )
+
+    def test_decision_record_op_name_excludes_overload(self):
+        """op_name 不含 overload，overload 单独记录；报告侧再拼接，避免出现 .out.out。"""
+        from torch_delegate.converter.torchair_converter import TorchAirGEConverter
+
+        target = torch.ops.td_disp_test.out_only_add.out
+        decision = TorchAirGEConverter()._make_decision(
+            _FakeFxNode("add_out_1", target), target, "npu", True, False
+        )
+        assert decision.op_name == "td_disp_test::out_only_add"
+        assert decision.overload == "out"
+        assert decision.target == "torch.ops.td_disp_test.out_only_add.out"
+
+    def test_device_report_renders_overload_once(self):
+        from torch_delegate.converter.device_decision import format_device_report
+        from torch_delegate.converter.torchair_converter import TorchAirGEConverter
+
+        converter = TorchAirGEConverter()
+        out_target = torch.ops.td_disp_test.out_only_add.out
+        default_target = torch.ops.td_disp_test.mixed_add.default
+        decisions = [
+            converter._make_decision(
+                _FakeFxNode("add_out_1", out_target), out_target, "npu", True, False
+            ),
+            converter._make_decision(
+                _FakeFxNode("add_2", default_target), default_target, "cpu", False, True
+            ),
+        ]
+        report = format_device_report(decisions)
+        assert "td_disp_test::out_only_add.out " in report
+        assert "td_disp_test::mixed_add.default " in report
+        assert ".out.out" not in report
+        assert ".default.default" not in report
+
+
 class _FakeFxNode:
     """最小 FX 节点替身：仅提供 _make_decision / _resolve_mock_node_devices 需要的属性。"""
 

@@ -71,7 +71,16 @@ int main(int argc, char **argv) {
     return 2;
   }
   executorch::runtime::runtime_init();
-  const int device_id = std::stoi(argv[5]);
+  int device_id = 0;
+  try {
+    size_t consumed = 0;
+    device_id = std::stoi(argv[5], &consumed);
+    if (argv[5][consumed] != '\0') {
+      return Fail("device_id must be an integer");
+    }
+  } catch (const std::exception &) {
+    return Fail("device_id must be an integer");
+  }
   const char *state_namespace = argv[6];
   if (device_id < 0 || state_namespace[0] == '\0') {
     return Fail("device_id must be non-negative and state_namespace non-empty");
@@ -110,7 +119,16 @@ int main(int argc, char **argv) {
   }
   size_t expected_input_nbytes = input_metadata->nbytes();
   if (argc == 8) {
-    const int64_t requested_batch = std::stoll(argv[7]);
+    int64_t requested_batch = 0;
+    try {
+      size_t consumed = 0;
+      requested_batch = std::stoll(argv[7], &consumed);
+      if (argv[7][consumed] != '\0') {
+        return Fail("invalid batch size override");
+      }
+    } catch (const std::exception &) {
+      return Fail("invalid batch size override");
+    }
     if (input_shape.empty() || input_shape.front() <= 0 || requested_batch <= 0 ||
         requested_batch > std::numeric_limits<executorch::aten::SizesType>::max()) {
       return Fail("invalid batch size override");

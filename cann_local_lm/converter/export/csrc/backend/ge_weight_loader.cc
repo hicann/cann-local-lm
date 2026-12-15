@@ -226,7 +226,14 @@ std::vector<int64_t> ParseInlineConstDims(const OrderedJson& desc, ValidationRes
     dims.reserve(dim.size());
     for (const auto& item : dim) {
         if (item.is_string()) {
-            dims.push_back(std::stoll(item.get<std::string>()));
+            int64_t value = 0;
+            try {
+                value = std::stoll(item.get<std::string>());
+            } catch (const std::exception&) {
+                AddError(result, "INVALID_CONST_SHAPE", "Invalid integer string in shape.dim", context);
+                return {};
+            }
+            dims.push_back(value);
             continue;
         }
         int64_t value = 0;

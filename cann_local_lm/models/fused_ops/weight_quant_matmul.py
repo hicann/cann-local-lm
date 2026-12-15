@@ -109,7 +109,15 @@ if not _HAS_TORCH_NPU:
         sc = antiquant_scale.to(torch.float32)
         off = antiquant_offset.float() if antiquant_offset is not None else None
         if sc.dim() >= 2:
-            group = int(antiquant_group_size) or max(w.size(-2) // sc.size(-2), 1)
+            try:
+                explicit_group = int(antiquant_group_size)
+            except (TypeError, ValueError):
+                explicit_group = 0
+            group = (
+                explicit_group
+                if explicit_group > 0
+                else max(w.size(-2) // sc.size(-2), 1)
+            )
             sc = sc.repeat_interleave(group, dim=-2)  # [k//g, n] -> [k, n]
             if off is not None:
                 off = off.repeat_interleave(group, dim=-2)

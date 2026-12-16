@@ -230,7 +230,8 @@ stages:
         permissions:
           repository: read
           id-token: write
-        name: PreSmoke_llm_engine
+        name: PreSmoke_llm_engine-kirinx90
+        if: env.TARGET_BRANCH == 'master'
         uses: .gitcode/workflows/kirin_pre_smoke_action.yml
         with:
           watch_args: '--all --parallel 2 --retries 1 --timeout 14400 --cases TC01,TC02,TC03'
@@ -238,7 +239,8 @@ stages:
         permissions:
           repository: read
           id-token: write
-        name: PreSmoke_llm_engine-1
+        name: PreSmoke_llm_engine-kirinx90-1
+        if: env.TARGET_BRANCH == 'master'
         uses: .gitcode/workflows/kirin_pre_smoke_action.yml
         with:
           watch_args: '--all --parallel 2 --retries 1 --timeout 14400 --cases TC04,TC05'

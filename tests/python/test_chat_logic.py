@@ -480,3 +480,97 @@ class TestThinkingIndicator:
         out = capsys.readouterr().out
         # stop() writes a clear sequence: \r + spaces + \r (cursor back to col 0)
         assert out.endswith("\r")
+
+
+# ── run() indicator lifecycle: stop() on EVERY generate exit ───────────────
+#
+# Only the CannLmStatusError branch used to call ind.stop(). An unexpected
+# exception (or Ctrl-C) out of eng.generate() propagated with the animation
+# thread still running. These tests pin cleanup-on-every-exit + unchanged
+# error propagation.
+
+
+def _stopped(ind):
+    return ind._stop.is_set() and ind._thread is None
+
+
+class _SpyIndicator(chat._ThinkingIndicator):
+    """Records every instance so a test can assert on the live indicator."""
+
+    instances = []
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        _SpyIndicator.instances.append(self)
+
+
+class _BoomEngine(_FakeEngine):
+    """generate() raises an unexpected (non-status) error."""
+
+    def generate(self, *a, **k):
+        raise RuntimeError("boom")
+
+
+class _InterruptEngine(_FakeEngine):
+    """generate() raises KeyboardInterrupt (user hits Ctrl-C mid-generate)."""
+
+    def generate(self, *a, **k):
+        raise KeyboardInterrupt
+
+
+class TestIndicatorLifecycleOnGenerateExit:
+    def _wire(self, monkeypatch, tmp_path, engine_cls, inputs):
+        _SpyIndicator.instances = []
+        monkeypatch.setattr(chat, "_ThinkingIndicator", _SpyIndicator)
+        import cann_local_lm
+
+        monkeypatch.setattr(cann_local_lm, "Engine", engine_cls)
+        _wire_chat_env(monkeypatch, tmp_path, _chat_cfg(tmp_path), inputs)
+        monkeypatch.setattr(
+            cann_local_lm, "Engine", engine_cls
+        )  # _wire_chat_env resets it
+
+    def test_unexpected_error_stops_indicator_and_propagates(
+        self, monkeypatch, tmp_path
+    ):
+        self._wire(monkeypatch, tmp_path, _BoomEngine, ["hi"])
+        import pytest
+
+        with pytest.raises(RuntimeError, match="boom"):
+            run(_args())
+        assert _SpyIndicator.instances, "no indicator was created"
+        assert all(_stopped(ind) for ind in _SpyIndicator.instances), (
+            "indicator left running after an unexpected generate error"
+        )
+
+    def test_ctrl_c_stops_indicator_and_propagates(self, monkeypatch, tmp_path):
+        self._wire(monkeypatch, tmp_path, _InterruptEngine, ["hi"])
+        import pytest
+
+        with pytest.raises(KeyboardInterrupt):
+            run(_args())
+        assert _SpyIndicator.instances, "no indicator was created"
+        assert all(_stopped(ind) for ind in _SpyIndicator.instances), (
+            "indicator left running after KeyboardInterrupt"
+        )
+
+    def test_status_error_path_stops_indicator_and_continues(
+        self, monkeypatch, tmp_path
+    ):
+        self._wire(monkeypatch, tmp_path, _FakeEngine, ["bad", "good", "/quit"])
+        monkeypatch.setattr(_FakeEngine, "fail_first_n", 1)
+        rc = run(_args())
+        assert rc == 0
+        assert len(_SpyIndicator.instances) == 2  # one per round
+        assert all(_stopped(ind) for ind in _SpyIndicator.instances), (
+            "indicator left running after a CannLmStatusError round"
+        )
+
+    def test_success_path_stops_indicator(self, monkeypatch, tmp_path):
+        self._wire(monkeypatch, tmp_path, _FakeEngine, ["hi", "/quit"])
+        rc = run(_args())
+        assert rc == 0
+        assert len(_SpyIndicator.instances) == 1
+        assert all(_stopped(ind) for ind in _SpyIndicator.instances), (
+            "indicator left running after a successful round"
+        )

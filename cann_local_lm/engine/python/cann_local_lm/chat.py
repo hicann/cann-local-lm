@@ -273,14 +273,19 @@ def run(args):
                 ind = _ThinkingIndicator()
                 ind.start()
                 try:
-                    r = eng.generate(
-                        prompt,
-                        sampling_params=sp,
-                        max_tokens=max_tokens,
-                        stop_strings=stop,
-                    )
+                    try:
+                        r = eng.generate(
+                            prompt,
+                            sampling_params=sp,
+                            max_tokens=max_tokens,
+                            stop_strings=stop,
+                        )
+                    finally:
+                        # stop the animation on EVERY generate exit — success,
+                        # CannLmStatusError, an unexpected exception, or Ctrl-C —
+                        # so the indicator never outlives the call that started it
+                        ind.stop()  # clear spinner; reply / error starts at column 0
                 except cann_local_lm.CannLmStatusError as e:
-                    ind.stop()  # clear spinner before surfacing the error
                     partial = e.result.text if (e.result is not None) else ""
                     print(
                         f"cann_local_lm chat: generate {e.status.name}: {e}",
@@ -291,7 +296,6 @@ def run(args):
                         print(partial, flush=True)
                     history.pop()  # failed round: drop user turn, retry
                     continue
-                ind.stop()  # clear spinner; reply starts at column 0
                 print(f"assistant> {r.text}", flush=True)
                 history.append({"role": "assistant", "content": r.text})
                 rounds += 1

@@ -378,6 +378,27 @@ class Engine:
             self._lib.CANN_LMEngine_ExecutorDestroy(self._handle)
             self._closed = True
             self._handle = None
+            # Static lifetime audit (c_api.cpp / pipeline, master 95d8830):
+            # all artifact/options buffers are consumed during ExecutorCreate —
+            # paths are copied into std::string, meta_json is copied into a
+            # std::vector<char> (ResolveMetaJson), omc restore is a read-only
+            # parse over a non-owning buffer — and ExecutorDestroy joins the
+            # pipeline worker before returning. The keepalive lists therefore
+            # protect nothing once destroy has completed; drop them so a closed
+            # Engine no longer retains model/tokenizer backing storage.
+            # Request async-callback keepalives are NOT covered here (the
+            # pipeline may still fire req->callback from the worker thread).
+            # 必须原地 clear()，不能重新赋值：generate.py/chat.py 在调用处持有
+            # (artifact, keepalive) 元组，Engine 内的重新绑定只解除本对象的引用，
+            # 外部 list 仍持有 backing storage，收益为 0；只有清空同一个 list 对象
+            # 才会真正释放。非 list 的自定义 keepalive 无法原地清空，退化为解除
+            # 本对象的引用（外部引用仍在时由调用方负责）。
+            for keepalive_name in ("_art_keepalive", "_opts_keepalive"):
+                keepalive = getattr(self, keepalive_name, None)
+                if isinstance(keepalive, list):
+                    keepalive.clear()
+                else:
+                    setattr(self, keepalive_name, None)
 
     # ── context management ──
 

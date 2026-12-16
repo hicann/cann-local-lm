@@ -23,6 +23,14 @@ dropping history earlier than strictly needed. Exact Qwen counting would need
 the `regex` package (\\p{...} unicode property classes) which the no-new-imports
 constraint excludes, or a C-ABI tokenize call (follow-up).
 
+Validation is all-or-nothing: if any single entry of `added_tokens` or `merges`
+(or any surrounding layout node) has an unexpected JSON type, the whole layout is
+treated as unsupported and the counter falls back to len(text). A single malformed
+entry is never skipped: a partially-parsed vocabulary/merge table could silently
+under-count, and under-counting breaks the budget guard, while the fallback only
+over-counts. Layouts written by real tokenizers never contain a mix of valid and
+invalid entries, so this costs nothing in practice.
+
 No third-party imports — pure stdlib (json + os). Cached per path.
 """
 
@@ -61,36 +69,31 @@ def _parse(path):
         return None
     if not isinstance(j, dict):
         return None
-    model = j.get("model") or {}
-    if model.get("type") != "BPE":
+    model = j.get("model")
+    if not isinstance(model, dict) or model.get("type") != "BPE":
         return None
     # normalizer: only Replace(String=' ', content='▁') is exactly supported
     norm = j.get("normalizer")
     if not (
         isinstance(norm, dict)
         and norm.get("type") == "Replace"
-        and (norm.get("pattern") or {}).get("String") == " "
+        and isinstance(norm.get("pattern"), dict)
+        and norm["pattern"].get("String") == " "
         and norm.get("content") == "▁"
     ):
         return None
     # pre_tokenizer: only Split(String=' ', ...) / null / Sequence thereof
     if not _is_simple_space_split(j.get("pre_tokenizer")):
         return None
-    vocab = model.get("vocab") or {}
-    merges = model.get("merges") or []
-    rank = {}
-    for i, m in enumerate(merges):
-        if isinstance(m, list) and len(m) == 2:
-            rank[(m[0], m[1])] = i
-        elif isinstance(m, str) and " " in m:
-            a, b = m.split(" ", 1)
-            rank[(a, b)] = i
-    added_items = []
-    for t in j.get("added_tokens") or []:
-        if isinstance(t, dict) and t.get("content") and isinstance(t.get("id"), int):
-            added_items.append((t["content"], t["id"]))
-    # longest-first so '<start_of_image>' wins over '<' in added-token matching
-    added_items.sort(key=lambda ci: len(ci[0]), reverse=True)
+    vocab = model.get("vocab", {})
+    if not isinstance(vocab, dict) or any(
+        not isinstance(k, str) or type(v) is not int for k, v in vocab.items()
+    ):
+        return None
+    rank = _parse_merges(model.get("merges", []))
+    added_items = _parse_added_tokens(j.get("added_tokens", []))
+    if rank is None or added_items is None:
+        return None
     return {
         "vocab": vocab,
         "rank": rank,
@@ -99,16 +102,62 @@ def _parse(path):
     }
 
 
+def _parse_merges(merges):
+    """Return the merge-rank table, or None if the layout must be rejected.
+
+    All-or-nothing: one malformed entry (wrong type/shape) rejects the whole
+    layout instead of skipping that entry — see the module docstring.
+    """
+    if not isinstance(merges, list):
+        return None
+    rank = {}
+    for i, merge in enumerate(merges):
+        if (
+            isinstance(merge, list)
+            and len(merge) == 2
+            and all(isinstance(v, str) for v in merge)
+        ):
+            rank[tuple(merge)] = i
+        elif isinstance(merge, str) and " " in merge:
+            left, right = merge.split(" ", 1)
+            rank[(left, right)] = i
+        else:
+            return None
+    return rank
+
+
+def _parse_added_tokens(tokens):
+    """Return [(content, id)] sorted longest-first, or None to reject the layout.
+
+    All-or-nothing: one malformed token object rejects the whole layout instead
+    of skipping that entry — see the module docstring.
+    """
+    if not isinstance(tokens, list):
+        return None
+    items = []
+    for token in tokens:
+        if not isinstance(token, dict):
+            return None
+        content, token_id = token.get("content"), token.get("id")
+        if not isinstance(content, str) or not content or type(token_id) is not int:
+            return None
+        items.append((content, token_id))
+    items.sort(key=lambda item: len(item[0]), reverse=True)
+    return items
+
+
 def _is_simple_space_split(pretok):
     if pretok is None:
         return True
     if not isinstance(pretok, dict):
         return False
     if pretok.get("type") == "Split":
-        return (pretok.get("pattern") or {}).get("String") == " "
+        pattern = pretok.get("pattern")
+        return isinstance(pattern, dict) and pattern.get("String") == " "
     if pretok.get("type") == "Sequence":
-        return all(
-            _is_simple_space_split(s) for s in (pretok.get("pretokenizers") or [])
+        children = pretok.get("pretokenizers", [])
+        return isinstance(children, list) and all(
+            _is_simple_space_split(s) for s in children
         )
     return False
 

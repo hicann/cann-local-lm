@@ -111,3 +111,67 @@ class TestFallback:
         f = tmp_path / "tokenizer.model"
         f.write_text("binary-ish content")
         assert count_tokens("hi", str(f)) == len("hi")
+
+
+class TestMalformedTokenizerStructure:
+    @staticmethod
+    def supported_layout():
+        return {
+            "model": {"type": "BPE", "vocab": {"h": 0, "i": 1}, "merges": []},
+            "normalizer": {
+                "type": "Replace",
+                "pattern": {"String": " "},
+                "content": "▁",
+            },
+            "pre_tokenizer": None,
+            "added_tokens": [],
+        }
+
+    @pytest.mark.parametrize(
+        "field,value",
+        [
+            ("model", [1]),
+            ("normalizer.pattern", [1]),
+            ("pre_tokenizer", {"type": "Split", "pattern": [1]}),
+            ("pre_tokenizer", {"type": "Sequence", "pretokenizers": 1}),
+            ("model.vocab", [1]),
+            ("model.vocab", []),
+            ("model.vocab", None),
+            ("model.merges", 1),
+            ("model.merges", {}),
+            ("model.merges", [[1, 2]]),
+            ("added_tokens", 1),
+            ("added_tokens", {}),
+            ("added_tokens", [{"id": 2, "content": ["x"]}]),
+        ],
+    )
+    def test_bad_nested_layout_uses_documented_fallback(self, tmp_path, field, value):
+        layout = self.supported_layout()
+        node = layout
+        keys = field.split(".")
+        for key in keys[:-1]:
+            node = node[key]
+        node[keys[-1]] = value
+        path = tmp_path / "tokenizer.json"
+        path.write_text(json.dumps(layout), encoding="utf-8")
+        # 样本必须让「回退 len(text)」与精确计数不同，否则断言等于空转：
+        # "hello world" 在 golden fixture 里是 2 个 token，len() 是 11。
+        text = "hello world"
+        assert len(text) == 11 and count_tokens(text, str(path)) == len(text)
+        with pytest.raises(TokenizeUnsupported):
+            encode(text, str(path))
+
+    def test_valid_minimal_bpe_still_encodes_exact_ids(self, tmp_path):
+        path = tmp_path / "tokenizer.json"
+        path.write_text(json.dumps(self.supported_layout()), encoding="utf-8")
+        assert encode("hi", str(path)) == [0, 1]
+        assert count_tokens("hi", str(path)) == 2
+
+    def test_valid_merges_and_added_tokens_are_preserved(self, tmp_path):
+        layout = self.supported_layout()
+        layout["model"]["vocab"].update({"hi": 2})
+        layout["model"]["merges"] = [["h", "i"]]
+        layout["added_tokens"] = [{"id": 3, "content": "<special>"}]
+        path = tmp_path / "tokenizer.json"
+        path.write_text(json.dumps(layout), encoding="utf-8")
+        assert encode("hi<special>", str(path)) == [2, 3]

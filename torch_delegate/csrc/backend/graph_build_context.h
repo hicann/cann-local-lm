@@ -25,6 +25,9 @@
 #include "common/memory_utils.h"
 
 namespace td {
+namespace detail {
+struct ModelSignature;
+}  // namespace detail
 
 struct PlannedEdgeBinding {
   std::string src_ref;
@@ -47,6 +50,8 @@ struct GraphBuildContext {
   explicit GraphBuildContext(const std::string &graph_name) : graph(std::make_shared<ge::Graph>(graph_name.c_str())) {}
 
   std::shared_ptr<ge::Graph> graph;
+  // 仅在首次构图时收集，与实际创建的 Data 节点和 SetOutputs 顺序保持一致。
+  detail::ModelSignature *signature = nullptr;  // 仅在 Build 期间借用。
   td::ValueRegistry registry;
   RegisteredIrCache ir_cache;
   std::vector<DeferredEdge> deferred_edges;

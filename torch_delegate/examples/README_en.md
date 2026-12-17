@@ -16,6 +16,7 @@ This directory contains end-to-end validation examples for TorchDelegate, coveri
 | [`inplace_return_case`](./inplace_return_case/) | Fallback codegen correctness for the combination of inplace inputs and tensor return values |
 | [`fallback_inplace_optional_case`](./fallback_inplace_optional_case/) | Fallback codegen correctness for multiple inplace parameters and multiple optional parameters |
 | [`fallback_dynamic_optional_case`](./fallback_dynamic_optional_case/) | Fallback codegen correctness for dynamic inputs (Tensor[]) and optional inputs (Tensor?) |
+| [`explicit_model_instances`](./explicit_model_instances/) | Create multiple instances from one Loader in one process. Run `bash run.sh` in this directory with the current wheel to check dynamic outputs, separate streams, numerical results, and lifetimes. |
 | [`run_model_multi_instance`](./run_model_multi_instance/) | Multi-process concurrency example: one process per instance (avoiding the process-level lock of GE synchronous `RunGraph`), with producer-consumer threads inside each worker calling `RunModel` in parallel to measure host concurrent submission and device multi-stream parallelism |
 | [`host_cpu_mixed_case`](./host_cpu_mixed_case/) | End-to-end example of CPU/NPU mixed scheduling (HostCpu backend) |
 | [`common`](./common/) | Shared utility scripts (`build_libtorch_npu.sh`, reused by the examples) |

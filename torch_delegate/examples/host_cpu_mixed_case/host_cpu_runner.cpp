@@ -21,6 +21,7 @@
 #include "ge/ge_api_v2.h"
 #include "graph/graph.h"
 #include "torch_delegate/epair_model_loader.h"
+#include "../common/model_lifecycle.h"
 #include <acl/acl.h>
 #include <algorithm>
 #include <chrono>
@@ -124,6 +125,7 @@ bool RunEpairModel(const std::string &epair_path) {
   const std::string input_shape = input_bin + "_shape.txt";
 
   std::cout << "Loading: " << epair_path << std::endl;
+  td_example::LoadStream load_stream;
   td::EpairModelLoader loader(epair_path.c_str());
   ge::Graph test_graph(prefix.c_str());
   if (loader.GetGEGraph(&test_graph) != td::SUCCESS) {
@@ -134,16 +136,16 @@ bool RunEpairModel(const std::string &epair_path) {
   const double load_ms = std::chrono::duration<double, std::milli>(t_loaded - t_start).count();
   std::cout << "  [OK] epair loaded (incl. codegen compile): " << load_ms << " ms" << std::endl;
 
-  aclrtStream stream = nullptr;
-  if (aclrtCreateStream(&stream) != ACL_ERROR_NONE) {
-    std::cerr << "[ERROR] aclrtCreateStream failed" << std::endl;
+  const auto stream_status = load_stream.Create();
+  if (stream_status != ACL_SUCCESS) {
+    std::cerr << "[ERROR] Creating the load stream failed, error: " << stream_status << std::endl;
     return false;
   }
+  const auto stream = load_stream.Get();
 
   std::map<ge::AscendString, ge::AscendString> session_options = {};
   if (loader.CompileAndLoad(session_options, stream) != td::SUCCESS) {
     std::cerr << "[ERROR] CompileAndLoad failed" << std::endl;
-    aclrtDestroyStream(stream);
     return false;
   }
   const auto t_compiled = std::chrono::steady_clock::now();
@@ -188,7 +190,6 @@ bool RunEpairModel(const std::string &epair_path) {
   if (run_status != td::SUCCESS || sync_ret != ACL_ERROR_NONE) {
     std::cerr << "[ERROR] RunModelWithStreamAsync failed, status=" << run_status << ", sync=" << sync_ret << std::endl;
     if (prealloc_out_ptr != nullptr) aclrtFree(prealloc_out_ptr);
-    aclrtDestroyStream(stream);
     return false;
   }
   std::cout << "  [OK] Executed (CPU/NPU mixed graph in one call)" << std::endl;
@@ -214,7 +215,6 @@ bool RunEpairModel(const std::string &epair_path) {
   std::cout << "  Writing output to: " << out_path << std::endl;
 
   if (prealloc_out_ptr != nullptr) aclrtFree(prealloc_out_ptr);
-  aclrtDestroyStream(stream);
   return true;
 }
 
@@ -258,7 +258,7 @@ int main(int argc, char *argv[]) {
   }
   if (aclrtSetDevice(0) != ACL_ERROR_NONE) {
     std::cerr << "[ERROR] aclrtSetDevice failed" << std::endl;
-    ge::GEFinalizeV2();
+    (void)td_example::Finalize();
     return -1;
   }
 
@@ -276,7 +276,9 @@ int main(int argc, char *argv[]) {
     }
   }
 
-  ge::GEFinalizeV2();
+  if (!td_example::Finalize()) {
+    return -1;
+  }
   (void)aclFinalize();
   return all_pass ? 0 : -1;
 }

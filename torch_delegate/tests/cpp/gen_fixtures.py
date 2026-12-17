@@ -619,6 +619,15 @@ def gen_annotated_mm_add() -> None:
         print(f"Generated: {filename}")
 
     _write("annotated_mm_add.epair", annotated_json)
+    repeated = json.loads(json.dumps(annotated_json))
+    repeated_graph = repeated["graph_module"]["graph"]
+    repeated_graph["outputs"] *= 2
+    repeated_graph["is_single_tensor_return"] = False
+    repeated["graph_module"]["signature"]["output_specs"] *= 2
+    _write("annotated_duplicate_outputs.epair", repeated)
+    missing = json.loads(json.dumps(annotated_json))
+    del missing["graph_module"]["graph"]["tensor_values"]["add"]
+    _write("annotated_missing_output_meta.epair", missing)
     # 畸形 shape.dim 触发 std::stoll 异常，用于验证 C ABI 异常边界。
     malformed_json = json.loads(json.dumps(annotated_json))
     malformed_json["graph_module"]["graph"]["nodes"][0]["ascend_ir"]["ops"][0][
@@ -2713,6 +2722,33 @@ def gen_annotated_sym_int_input() -> None:
         _write_manifest(writer, total_nodes=1, converted=1)
     print("Generated: annotated_sym_int_input.epair")
 
+    # 保留零维输出以及取值为 0、False 的符号值，验证不能按值的真假判断类型。
+    for kind, name, value in (("float", "threshold", 0.0), ("bool", "flag", False)):
+        ref = {f"as_sym_{kind}": {"as_name": name}}
+        graph["inputs"].append(ref)
+        graph[f"sym_{kind}_values"][name] = {f"as_{kind}": value}
+        signature["input_specs"].append(
+            {"user_input": {"arg": ref, "value_type": f"sym_{kind}"}}
+        )
+    graph["outputs"] = graph["inputs"][1:]
+    graph["is_single_tensor_return"] = False
+    signature["output_specs"] = [
+        {"user_output": {"arg": arg}} for arg in graph["outputs"]
+    ]
+    with ArchiveWriter(
+        os.path.join(FIXTURES_DIR, "annotated_sym_outputs.epair")
+    ) as writer:
+        writer.write_string("models/model.json", json.dumps(model_json))
+        writer.write_string("extra/ep_json_with_ascend_ir.json", json.dumps(model_json))
+        writer.write_string(
+            "data/weights/model_weights_config.json", json.dumps({"config": {}})
+        )
+        writer.write_string(
+            "data/constants/model_constants_config.json", json.dumps({"config": {}})
+        )
+        _write_manifest(writer, total_nodes=1, converted=1)
+    print("Generated: annotated_sym_outputs.epair")
+
 
 def gen_annotated_sym_float_bool_input() -> None:
     graph = {
@@ -2909,10 +2945,14 @@ def gen_annotated_constant_input() -> None:
     print("Generated: annotated_constant_input.epair")
 
 
-def gen_annotated_dynamic_dim_symbols() -> None:
+def gen_annotated_dynamic_dim_symbols(
+    filename: str = "annotated_dynamic_dim_symbols.epair",
+    expression: str = "Symbol('s0')",
+    dynamic_output: bool = False,
+) -> None:
     tensor_meta_with_expr = {
         "dtype": 7,
-        "sizes": [{"as_expr": {"expr_str": "Symbol('s0')", "hint": {"as_int": 4}}}, 3],
+        "sizes": [{"as_expr": {"expr_str": expression, "hint": {"as_int": 4}}}, 3],
         "strides": [3, 1],
         "storage_offset": 0,
         "layout": 7,
@@ -2963,7 +3003,9 @@ def gen_annotated_dynamic_dim_symbols() -> None:
         ],
         "tensor_values": {
             "x": tensor_meta_with_expr,
-            "relu": _tensor_meta([4, 3], False),
+            "relu": tensor_meta_with_expr
+            if dynamic_output
+            else _tensor_meta([4, 3], False),
         },
         "sym_int_values": {},
         "sym_bool_values": {},
@@ -2993,7 +3035,7 @@ def gen_annotated_dynamic_dim_symbols() -> None:
         "verifiers": ["ATEN"],
         "torch_version": "2.7.1+cpu",
     }
-    out = os.path.join(FIXTURES_DIR, "annotated_dynamic_dim_symbols.epair")
+    out = os.path.join(FIXTURES_DIR, filename)
     with ArchiveWriter(out) as writer:
         writer.write_string("models/model.json", json.dumps(model_json))
         writer.write_string("extra/ep_json_with_ascend_ir.json", json.dumps(model_json))
@@ -3004,7 +3046,7 @@ def gen_annotated_dynamic_dim_symbols() -> None:
             "data/constants/model_constants_config.json", json.dumps({"config": {}})
         )
         _write_manifest(writer, total_nodes=1, converted=1)
-    print("Generated: annotated_dynamic_dim_symbols.epair")
+    print(f"Generated: {filename}")
 
 
 def gen_annotated_scalar_value_maps() -> None:
@@ -3318,6 +3360,15 @@ def generate(output_dir: str = FIXTURES_DIR) -> None:
     gen_annotated_sym_float_bool_input()
     gen_annotated_constant_input()
     gen_annotated_dynamic_dim_symbols()
+    gen_annotated_dynamic_dim_symbols(
+        "annotated_dynamic_io.epair",
+        "Symbol('s0', positive=True, integer=True)",
+        dynamic_output=True,
+    )
+    gen_annotated_dynamic_dim_symbols("annotated_missing_bound.epair", "Symbol('s1')")
+    gen_annotated_dynamic_dim_symbols(
+        "annotated_compound_dim.epair", "Mul(Integer(2), Symbol('s0'))"
+    )
     gen_annotated_scalar_value_maps()
     gen_annotated_tensor_constant()
     gen_annotated_scalar_fallback()

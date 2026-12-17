@@ -64,6 +64,14 @@ set(TORCH_DELEGATE_FIXTURE_OUTPUTS
     "${FIXTURES_DIR}/annotated_fallback_with_attrs.epair"
     "${FIXTURES_DIR}/annotated_dynamic_concat.epair"
     "${FIXTURES_DIR}/annotated_dynamic_concat_bad_prefix.epair"
+    "${FIXTURES_DIR}/annotated_sym_int_input.epair"
+    "${FIXTURES_DIR}/annotated_sym_outputs.epair"
+    "${FIXTURES_DIR}/annotated_duplicate_outputs.epair"
+    "${FIXTURES_DIR}/annotated_missing_output_meta.epair"
+    "${FIXTURES_DIR}/annotated_dynamic_dim_symbols.epair"
+    "${FIXTURES_DIR}/annotated_dynamic_io.epair"
+    "${FIXTURES_DIR}/annotated_missing_bound.epair"
+    "${FIXTURES_DIR}/annotated_compound_dim.epair"
     "${FIXTURES_DIR}/annotated_auto_functionalized.epair"
     "${FIXTURES_DIR}/annotated_bad_fallback_input.epair"
     "${FIXTURES_DIR}/annotated_missing_weight_record.epair"
@@ -138,8 +146,8 @@ target_link_libraries(torch_delegate_tests PRIVATE
     torch_delegate_backend
     # 下面链接libtorch, arm平台链接时找不到torch.libs下的so
     libtorch_cpu::libtorch_cpu
-    acl_rt
     cann_stub
+    acl_rt
     GTest::gtest_main
     nlohmann_json::nlohmann_json
     dl

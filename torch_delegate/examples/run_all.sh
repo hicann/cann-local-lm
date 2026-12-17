@@ -45,6 +45,7 @@ CASES=(
   "fallback_inplace_optional_case|run.sh|enabled"
   "inplace_return_case|run.sh|enabled"
   "fallback_dynamic_optional_case|run.sh|enabled"
+  "explicit_model_instances|run.sh|enabled"
   "run_model_multi_instance|run.sh|enabled"
   "host_cpu_mixed_case|run.sh|enabled"
 )

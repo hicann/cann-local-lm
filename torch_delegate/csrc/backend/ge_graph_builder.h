@@ -30,11 +30,14 @@ namespace td {
 
 class GeGraphBuilder {
  public:
-  explicit GeGraphBuilder(const EpairArchive &archive, Status &status);
+  // 同一 Loader 重建图时，首图使用的 Fallback 算子已经就绪。
+  enum class FallbackMode { kPrepare, kReuse };
+  explicit GeGraphBuilder(const EpairArchive &archive, Status &status, FallbackMode fallback = FallbackMode::kPrepare);
 
   // sym_user_indices（可选出参）：sym 输入（host placement Data 节点）对应的用户输入索引，
   // 运行期用于校验用户传入的 tensor 必须位于 Host 侧
-  std::shared_ptr<ge::Graph> Build(std::vector<int64_t> *sym_user_indices = nullptr);
+  std::shared_ptr<ge::Graph> Build(std::vector<int64_t> *sym_user_indices = nullptr,
+                                   detail::ModelSignature *signature = nullptr);
   bool IsFullyOffloaded() const noexcept;
 
  private:
@@ -42,6 +45,7 @@ class GeGraphBuilder {
   Status PlanNodes();
   Status BindDeferredOutputs();
   Status BindDeferredEdges();
+  void RecordOutput(const std::string &name);
   Status FinalizeGraph();
   Status NormalizeGraph();
   std::vector<std::string> CollectCpuNodeNames() const;

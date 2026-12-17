@@ -89,6 +89,21 @@ inline Status ParseIntList(const OrderedJson &array, const std::string &context,
   return SUCCESS;
 }
 
+// 整个维度为 Symbol 时才能直接使用其范围。复合表达式需要单独推导。
+inline std::string DirectDimSymbol(const std::string &expr) {
+  constexpr char prefix[] = "Symbol('";
+  constexpr size_t begin = sizeof(prefix) - 1U;
+  if (expr.compare(0, begin, prefix) != 0 || expr.back() != ')' ||
+      expr.find_first_of("()", begin) != expr.size() - 1U) {
+    return {};
+  }
+  const auto end = expr.find('\'', begin);
+  if (end == std::string::npos || end == begin || (expr[end + 1] != ')' && expr[end + 1] != ',')) {
+    return {};
+  }
+  return expr.substr(begin, end - begin);
+}
+
 inline Status ParseTensorMeta(const OrderedJson &meta, const std::string &context, ParsedTensorMeta &out,
                               const std::string &prefix = "TENSOR") {
   out = ParsedTensorMeta{};
@@ -115,15 +130,7 @@ inline Status ParseTensorMeta(const OrderedJson &meta, const std::string &contex
           const auto &expr = dim["as_expr"];
           if (expr.contains("expr_str") && expr["expr_str"].is_string()) {
             const std::string &expr_str = expr["expr_str"].get_ref<const std::string &>();
-            size_t start = expr_str.find("Symbol('");
-            if (start != std::string::npos) {
-              start += 8;
-              size_t end = expr_str.find("'", start);
-              if (end != std::string::npos) {
-                out.dynamic_dim_symbols[i] = expr_str.substr(start, end - start);
-                TDLOGD("ParseTensorMeta: dim %zu is dynamic, symbol=%s", i, out.dynamic_dim_symbols[i].c_str());
-              }
-            }
+            out.dynamic_dim_symbols[i] = DirectDimSymbol(expr_str);
           }
         }
       }

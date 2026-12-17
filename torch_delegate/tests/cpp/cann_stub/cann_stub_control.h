@@ -39,6 +39,16 @@ size_t LiveAllocCount();
 /// cancel a previously set injection.
 void SetNextError(aclError err);
 
+/// Inject an error into the next stream or device synchronization only.
+void SetNextSyncError(aclError err);
+
+struct SyncCalls {
+  std::vector<aclrtStream> streams;
+  std::vector<aclrtContext> stream_contexts;
+  std::vector<aclrtContext> device_contexts;
+};
+SyncCalls GetSyncCalls();
+
 /// Returns a snapshot of the sizes of all currently live device allocations.
 std::vector<size_t> LiveAllocSizes();
 

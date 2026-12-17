@@ -12,18 +12,18 @@
 #include <iostream>
 #include <map>
 #include <mutex>
-#include <string>
+#include <new>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include <ge/ge_api_v2.h>
+#include <ge/ge_graph_compile_summary.h>
 
 #include "ge_stub/ge_stub_control.h"
 
 namespace ge {
 namespace {
-
 size_t InferOutputCount(const Graph &graph) {
   size_t output_count = 0;
   for (auto &node : graph.GetDirectNode()) {
@@ -39,12 +39,17 @@ size_t InferOutputCount(const Graph &graph) {
 }  // namespace
 
 Status GEInitializeV2(const std::map<AscendString, AscendString> &options) {
-  (void)options;
-  return SUCCESS;
+  auto &stub = td::stub::GeApiStub::Instance();
+  std::lock_guard<std::mutex> lock(stub.Mutex());
+  stub.calls_.initialize = options;
+  return stub.Behavior().initialize_status;
 }
 
 Status GEFinalizeV2() {
-  return SUCCESS;
+  auto &stub = td::stub::GeApiStub::Instance();
+  std::lock_guard<std::mutex> lock(stub.Mutex());
+  ++stub.calls_.finalize_count;
+  return stub.Behavior().finalize_status;
 }
 
 AscendString GEGetErrorMsgV3() {
@@ -56,10 +61,18 @@ AscendString GEGetWarningMsgV3() {
 }
 
 GeSession::GeSession(const std::map<AscendString, AscendString> &options) {
-  (void)options;
-  std::lock_guard<std::mutex> lock(td::stub::GeApiStub::Instance().Mutex());
-  td::stub::GeApiStub::Instance().SessionGraphs().emplace(
-      this, std::unordered_map<uint32_t, td::stub::GeApiStub::GraphSpec>{});
+  auto &stub = td::stub::GeApiStub::Instance();
+  std::unique_lock<std::mutex> lock(stub.Mutex());
+  if (stub.Behavior().fail_session_allocation) {
+    throw std::bad_alloc();
+  }
+  if (const auto hook = stub.Behavior().session_create_hook) {
+    lock.unlock();
+    hook();
+    lock.lock();
+  }
+  stub.calls_.sessions.push_back(options);
+  stub.SessionGraphs().emplace(this, std::unordered_map<uint32_t, td::stub::GeApiStub::GraphSpec>{});
 }
 
 GeSession::~GeSession() {
@@ -73,24 +86,53 @@ Status GeSession::AddGraph(uint32_t graph_id, const Graph &graph) {
 
 Status GeSession::AddGraph(uint32_t graph_id, const Graph &graph, const std::map<AscendString, AscendString> &options) {
   auto &stub = td::stub::GeApiStub::Instance();
+  std::lock_guard<std::mutex> lock(stub.Mutex());
+  stub.calls_.graphs.push_back(options);
   if (stub.Behavior().add_graph_status != ge::SUCCESS) {
     return stub.Behavior().add_graph_status;
   }
-  (void)options;
-  std::lock_guard<std::mutex> lock(stub.Mutex());
   auto &graphs = stub.SessionGraphs()[this];
   td::stub::GeApiStub::GraphSpec spec;
   spec.output_count = InferOutputCount(graph);
   graphs[graph_id] = spec;
+  stub.calls_.added.push_back(graph_id);
+  stub.calls_.registered_graphs.push_back(graph);
   return SUCCESS;
+}
+
+Status GeSession::RemoveGraph(uint32_t graph_id) {
+  auto &stub = td::stub::GeApiStub::Instance();
+  std::unique_lock<std::mutex> lock(stub.Mutex());
+  stub.calls_.removed.push_back(graph_id);
+  if (const auto hook = stub.Behavior().remove_graph_hook) {
+    lock.unlock();
+    hook();
+    lock.lock();
+  }
+  if (stub.Behavior().fail_remove_allocation) {
+    throw std::bad_alloc();
+  }
+  if (stub.Behavior().remove_status != ge::SUCCESS) {
+    return stub.Behavior().remove_status;
+  }
+  auto &graphs = stub.SessionGraphs()[this];
+  const auto graph = graphs.find(graph_id);
+  if (graph == graphs.end()) {
+    return FAILED;
+  }
+  // GE removes the graph node before attempting to unload a loaded model.
+  const bool loaded = graph->second.loaded;
+  graphs.erase(graph);
+  return loaded ? stub.Behavior().unload_status : SUCCESS;
 }
 
 Status GeSession::CompileGraph(uint32_t graph_id) {
   auto &stub = td::stub::GeApiStub::Instance();
+  std::lock_guard<std::mutex> lock(stub.Mutex());
+  stub.calls_.compiled.push_back(graph_id);
   if (stub.Behavior().compile_status != ge::SUCCESS) {
     return stub.Behavior().compile_status;
   }
-  std::lock_guard<std::mutex> lock(stub.Mutex());
   td::stub::GeApiStub::GraphSpec *spec = stub.FindGraphSpec(this, graph_id);
   if (spec == nullptr) {
     return FAILED;
@@ -99,15 +141,65 @@ Status GeSession::CompileGraph(uint32_t graph_id) {
   return SUCCESS;
 }
 
+class CompiledGraphSummary::SummaryData {
+ public:
+  bool is_static = false;
+  std::vector<std::vector<int64_t>> shapes;
+  Status shapes_status = SUCCESS;
+};
+
+class CompiledGraphSummary::Builder {
+ public:
+  static CompiledGraphSummaryPtr Build(bool is_static, const std::vector<std::vector<int64_t>> &shapes, Status status) {
+    auto result = CompiledGraphSummaryPtr(new CompiledGraphSummary());
+    result->data_ = std::make_shared<SummaryData>(SummaryData{is_static, shapes, status});
+    return result;
+  }
+};
+
+CompiledGraphSummary::~CompiledGraphSummary() = default;
+
+bool CompiledGraphSummary::IsStatic() const {
+  return data_->is_static;
+}
+
+Status CompiledGraphSummary::GetOutputShapes(std::vector<ge::Shape> &shapes) const {
+  if (!IsStatic()) {
+    return FAILED;
+  }
+  for (const auto &dims : data_->shapes) {
+    shapes.emplace_back(dims);
+  }
+  return data_->shapes_status;
+}
+
+CompiledGraphSummaryPtr GeSession::GetCompiledGraphSummary(uint32_t graph_id) {
+  auto &stub = td::stub::GeApiStub::Instance();
+  std::lock_guard<std::mutex> lock(stub.Mutex());
+  stub.calls_.summaries.push_back(graph_id);
+  const auto *spec = stub.FindGraphSpec(this, graph_id);
+  const auto &behavior = stub.Behavior();
+  if (spec == nullptr || !spec->compiled || behavior.fail_summary) {
+    return nullptr;
+  }
+  return CompiledGraphSummary::Builder::Build(behavior.is_static, behavior.shapes, behavior.shapes_status);
+}
+
 Status GeSession::LoadGraph(const uint32_t graph_id, const std::map<AscendString, AscendString> &options,
                             void *stream) const {
   auto &stub = td::stub::GeApiStub::Instance();
+  std::unique_lock<std::mutex> lock(stub.Mutex());
+  stub.calls_.loaded.push_back(graph_id);
+  stub.calls_.loads.push_back(options);
+  stub.calls_.load_streams.push_back(stream);
+  if (const auto hook = stub.Behavior().load_graph_hook) {
+    lock.unlock();
+    hook();
+    lock.lock();
+  }
   if (stub.Behavior().load_status != ge::SUCCESS) {
     return stub.Behavior().load_status;
   }
-  (void)options;
-  (void)stream;
-  std::lock_guard<std::mutex> lock(stub.Mutex());
   td::stub::GeApiStub::GraphSpec *spec = stub.FindGraphSpec(this, graph_id);
   if (spec == nullptr || !spec->compiled) {
     return FAILED;
@@ -118,39 +210,15 @@ Status GeSession::LoadGraph(const uint32_t graph_id, const std::map<AscendString
 
 Status GeSession::RunGraphWithStreamAsync(uint32_t graph_id, void *stream, const std::vector<gert::Tensor> &inputs,
                                           std::vector<gert::Tensor> &outputs) {
-  auto &stub = td::stub::GeApiStub::Instance();
-  if (stub.Behavior().run_status != ge::SUCCESS) {
-    return stub.Behavior().run_status;
-  }
   (void)stream;
   (void)inputs;
-  std::lock_guard<std::mutex> lock(stub.Mutex());
-  td::stub::GeApiStub::GraphSpec *spec = stub.FindGraphSpec(this, graph_id);
-  if (spec == nullptr || !spec->loaded) {
-    return FAILED;
-  }
-  if (outputs.empty()) {
-    outputs.resize(spec->output_count);
-  }
-  return SUCCESS;
+  return td::stub::GeApiStub::Instance().Run(this, graph_id, td::stub::GeApiStub::RunMode::kAsync, outputs);
 }
 
 Status GeSession::RunGraph(uint32_t graph_id, const std::vector<gert::Tensor> &inputs,
                            std::vector<gert::Tensor> &outputs) {
-  auto &stub = td::stub::GeApiStub::Instance();
-  if (stub.Behavior().run_status != ge::SUCCESS) {
-    return stub.Behavior().run_status;
-  }
   (void)inputs;
-  std::lock_guard<std::mutex> lock(stub.Mutex());
-  td::stub::GeApiStub::GraphSpec *spec = stub.FindGraphSpec(this, graph_id);
-  if (spec == nullptr || !spec->loaded) {
-    return FAILED;
-  }
-  if (outputs.empty()) {
-    outputs.resize(spec->output_count);
-  }
-  return SUCCESS;
+  return td::stub::GeApiStub::Instance().Run(this, graph_id, td::stub::GeApiStub::RunMode::kSync, outputs);
 }
 
 uint64_t GeSession::GetSessionId() const {
@@ -162,6 +230,25 @@ uint64_t GeSession::GetSessionId() const {
 
 namespace td {
 namespace stub {
+
+ge::Status GeApiStub::Run(const ge::GeSession *session, uint32_t graph_id, RunMode mode,
+                          std::vector<gert::Tensor> &outputs) {
+  std::lock_guard<std::mutex> lock(Mutex());
+  (mode == RunMode::kSync ? calls_.sync_runs : calls_.async_runs).push_back(graph_id);
+  auto *spec = FindGraphSpec(session, graph_id);
+  if (spec == nullptr || !spec->loaded || (spec->run_mode != RunMode::kIdle && spec->run_mode != mode)) {
+    return ge::FAILED;
+  }
+  // GE commits the mode before execution. A failed run must keep that mode.
+  spec->run_mode = mode;
+  if (Behavior().run_status != ge::SUCCESS) {
+    return Behavior().run_status;
+  }
+  if (outputs.empty()) {
+    outputs.resize(spec->output_count);
+  }
+  return ge::SUCCESS;
+}
 
 GeApiStub &GeApiStub::Instance() {
   static GeApiStub instance;
@@ -197,6 +284,68 @@ void GeApiStub::Reset() {
   std::lock_guard<std::mutex> lock(Mutex());
   SessionGraphs().clear();
   Behavior() = {};
+  calls_ = {};
+}
+
+void GeApiStub::SetSessionAllocationFailure(bool fail) {
+  std::lock_guard<std::mutex> lock(Mutex());
+  Behavior().fail_session_allocation = fail;
+}
+
+void GeApiStub::SetSessionCreateHook(std::function<void()> hook) {
+  std::lock_guard<std::mutex> lock(Mutex());
+  Behavior().session_create_hook = std::move(hook);
+}
+
+void GeApiStub::SetLoadGraphHook(std::function<void()> hook) {
+  std::lock_guard<std::mutex> lock(Mutex());
+  Behavior().load_graph_hook = std::move(hook);
+}
+
+void GeApiStub::SetRemoveGraphHook(std::function<void()> hook) {
+  std::lock_guard<std::mutex> lock(Mutex());
+  Behavior().remove_graph_hook = std::move(hook);
+}
+
+GeApiStub::Calls GeApiStub::GetCalls() {
+  std::lock_guard<std::mutex> lock(Mutex());
+  return calls_;
+}
+
+void GeApiStub::SetSummary(bool is_static, const std::vector<std::vector<int64_t>> &shapes) {
+  Behavior().is_static = is_static;
+  Behavior().shapes = shapes;
+}
+
+void GeApiStub::SetSummaryFailure(bool fail) {
+  Behavior().fail_summary = fail;
+}
+
+void GeApiStub::SetOutputShapesStatus(ge::Status status) {
+  Behavior().shapes_status = status;
+}
+
+void GeApiStub::SetRemoveGraphStatus(ge::Status status) {
+  std::lock_guard<std::mutex> lock(Mutex());
+  Behavior().remove_status = status;
+}
+
+void GeApiStub::SetRemoveGraphAllocationFailure(bool fail) {
+  std::lock_guard<std::mutex> lock(Mutex());
+  Behavior().fail_remove_allocation = fail;
+}
+
+void GeApiStub::SetUnloadModelStatus(ge::Status status) {
+  std::lock_guard<std::mutex> lock(Mutex());
+  Behavior().unload_status = status;
+}
+
+void GeApiStub::SetInitializeStatus(ge::Status status) {
+  Behavior().initialize_status = status;
+}
+
+void GeApiStub::SetFinalizeStatus(ge::Status status) {
+  Behavior().finalize_status = status;
 }
 
 void GeApiStub::SetAddGraphStatus(ge::Status status) {

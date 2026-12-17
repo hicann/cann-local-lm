@@ -30,14 +30,26 @@ struct CannStubState {
   std::unordered_map<void *, size_t> live_allocs_;
   std::mutex state_mutex_;
   aclError next_error_ = ACL_SUCCESS;
+  aclError next_sync_error_ = ACL_SUCCESS;
+  cann_stub::SyncCalls sync_calls_;
 };
 
 CannStubState g_state;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+thread_local aclrtContext g_current_context = nullptr;
 
 /// Consume and return the pending one-shot error (caller must hold state_mutex_).
 aclError ConsumeNextError() {
   aclError err = g_state.next_error_;
   g_state.next_error_ = ACL_SUCCESS;
+  return err;
+}
+
+aclError ConsumeSyncError() {
+  if (const auto err = ConsumeNextError(); err != ACL_SUCCESS) {
+    return err;
+  }
+  const auto err = g_state.next_sync_error_;
+  g_state.next_sync_error_ = ACL_SUCCESS;
   return err;
 }
 
@@ -59,6 +71,9 @@ void Reset() {
   g_state.live_streams_.clear();
   g_state.live_allocs_.clear();
   g_state.next_error_ = ACL_SUCCESS;
+  g_state.next_sync_error_ = ACL_SUCCESS;
+  g_state.sync_calls_ = {};
+  g_current_context = nullptr;
 }
 
 bool IsInitialized() {
@@ -84,6 +99,16 @@ size_t LiveAllocCount() {
 void SetNextError(aclError err) {
   std::lock_guard<std::mutex> lk(g_state.state_mutex_);
   g_state.next_error_ = err;
+}
+
+void SetNextSyncError(aclError err) {
+  std::lock_guard<std::mutex> lk(g_state.state_mutex_);
+  g_state.next_sync_error_ = err;
+}
+
+SyncCalls GetSyncCalls() {
+  std::lock_guard<std::mutex> lk(g_state.state_mutex_);
+  return g_state.sync_calls_;
 }
 
 std::vector<size_t> LiveAllocSizes() {
@@ -126,6 +151,7 @@ aclError aclrtSetDevice(int32_t deviceId) {
     return err;
   }
   g_state.current_device_ = deviceId;
+  g_current_context = &g_state;
   return ACL_SUCCESS;
 }
 
@@ -135,6 +161,34 @@ aclError aclrtResetDevice(int32_t /*deviceId*/) {
     return err;
   }
   g_state.current_device_ = -1;
+  g_current_context = nullptr;
+  return ACL_SUCCESS;
+}
+
+aclError aclrtSetCurrentContext(aclrtContext context) {
+  std::lock_guard<std::mutex> lk(g_state.state_mutex_);
+  if (aclError err = ConsumeNextError(); err != ACL_SUCCESS) {
+    return err;
+  }
+  if (context == nullptr) {
+    return ACL_ERROR_INVALID_PARAM;
+  }
+  g_current_context = context;
+  return ACL_SUCCESS;
+}
+
+aclError aclrtGetCurrentContext(aclrtContext *context) {
+  std::lock_guard<std::mutex> lk(g_state.state_mutex_);
+  if (aclError err = ConsumeNextError(); err != ACL_SUCCESS) {
+    return err;
+  }
+  if (context == nullptr) {
+    return ACL_ERROR_INVALID_PARAM;
+  }
+  if (g_current_context == nullptr) {
+    return ACL_ERROR_RT_CONTEXT_NULL;
+  }
+  *context = g_current_context;
   return ACL_SUCCESS;
 }
 
@@ -159,12 +213,17 @@ aclError aclrtDestroyStream(aclrtStream stream) {
   return ACL_SUCCESS;
 }
 
-aclError aclrtSynchronizeStream(aclrtStream /*stream*/) {
+aclError aclrtSynchronizeStream(aclrtStream stream) {
   std::lock_guard<std::mutex> lk(g_state.state_mutex_);
-  if (aclError err = ConsumeNextError(); err != ACL_SUCCESS) {
-    return err;
-  }
-  return ACL_SUCCESS;
+  g_state.sync_calls_.streams.push_back(stream);
+  g_state.sync_calls_.stream_contexts.push_back(g_current_context);
+  return ConsumeSyncError();
+}
+
+aclError aclrtSynchronizeDevice() {
+  std::lock_guard<std::mutex> lk(g_state.state_mutex_);
+  g_state.sync_calls_.device_contexts.push_back(g_current_context);
+  return ConsumeSyncError();
 }
 
 aclError aclrtMalloc(void **devPtr, size_t size, aclrtMemMallocPolicy /*policy*/) {

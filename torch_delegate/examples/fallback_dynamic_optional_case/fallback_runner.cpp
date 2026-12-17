@@ -21,6 +21,7 @@
 #include "ge/ge_api_v2.h"
 #include "graph/graph.h"
 #include "torch_delegate/epair_model_loader.h"
+#include "../common/model_lifecycle.h"
 #include <acl/acl.h>
 #include <torch/torch.h>
 #include <torch_npu/csrc/libs/init_npu.h>
@@ -148,6 +149,7 @@ bool RunEpairModel(const std::string &epair_path, const std::string &prefix) {
   }
   std::cout << std::string(60, '-') << std::endl;
 
+  td_example::LoadStream load_stream;
   td::EpairModelLoader loader(epair_path.c_str());
 
   ge::Graph test_graph(prefix.c_str());
@@ -158,21 +160,18 @@ bool RunEpairModel(const std::string &epair_path, const std::string &prefix) {
   }
   std::cout << "  ✓ epair loaded successfully" << std::endl;
 
-  static aclrtStream stream = nullptr;
-  if (stream == nullptr) {
-    aclError acl_ret = aclrtCreateStream(&stream);
-    if (acl_ret != ACL_ERROR_NONE) {
-      std::cerr << "[ERROR] aclrtCreateStream failed, error: " << acl_ret << std::endl;
-      return false;
-    }
+  const auto stream_status = load_stream.Create();
+  if (stream_status != ACL_SUCCESS) {
+    std::cerr << "[ERROR] Creating the load stream failed, error: " << stream_status << std::endl;
+    return false;
   }
+  const auto stream = load_stream.Get();
   std::cout << "  ✓ ACL stream created successfully" << std::endl;
 
   std::map<ge::AscendString, ge::AscendString> session_options = {};
   td::Status compile_status = loader.CompileAndLoad(session_options, stream);
   if (compile_status != td::SUCCESS) {
     std::cerr << "[ERROR] CompileAndLoad failed, status: " << compile_status << std::endl;
-    aclrtDestroyStream(stream);
     return false;
   }
   std::cout << "  ✓ CompileAndLoad succeeded" << std::endl;
@@ -223,8 +222,6 @@ bool RunEpairModel(const std::string &epair_path, const std::string &prefix) {
     if (prealloc_out_ptr) {
       aclrtFree(prealloc_out_ptr);
     }
-    aclrtDestroyStream(stream);
-    stream = nullptr;
     return false;
   }
 
@@ -233,7 +230,6 @@ bool RunEpairModel(const std::string &epair_path, const std::string &prefix) {
     if (prealloc_out_ptr) {
       aclrtFree(prealloc_out_ptr);
     }
-    aclrtDestroyStream(stream);
     return false;
   }
 
@@ -252,7 +248,6 @@ bool RunEpairModel(const std::string &epair_path, const std::string &prefix) {
     if (data_cnt == 0 || data_size > 1024ULL * 1024 * 1024) {
       std::cerr << "[ERROR] Invalid output data_cnt: " << data_cnt
                 << ", expected 1 <= data_cnt <= 268435456 (data size <= 1 GB)" << std::endl;
-      aclrtDestroyStream(stream);
       return false;
     }
 
@@ -278,8 +273,6 @@ bool RunEpairModel(const std::string &epair_path, const std::string &prefix) {
   if (prealloc_out_ptr) {
     aclrtFree(prealloc_out_ptr);
   }
-  aclrtDestroyStream(stream);
-  stream = nullptr;
 
   return true;
 }
@@ -350,7 +343,9 @@ int main(int argc, char *argv[]) {
     }
   }
 
-  ge::GEFinalizeV2();
+  if (!td_example::Finalize()) {
+    return -1;
+  }
 
   std::cout << std::endl;
   std::cout << kStageSep << std::endl;

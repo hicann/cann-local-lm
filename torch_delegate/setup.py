@@ -33,7 +33,19 @@ except ImportError:  # setuptools < 70.1
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 PACKAGE_NAME = "torch_delegate"
 CPP_INSTALL_ENV = "TORCH_DELEGATE_CPP_INSTALL_DIR"
+PURE_PY_ENV = "TORCH_DELEGATE_PURE_PY"
 VERSION_ENV = "TORCH_DELEGATE_PACKAGE_VERSION"
+
+
+def _is_pure_py_mode() -> bool:
+    """纯 Python wheel 模式：跳过 C++ 制品内嵌，产 ``py3-none-any`` wheel。
+
+    opt-in via ``TORCH_DELEGATE_PURE_PY=1``。未设时保持现有行为（要求
+    ``TORCH_DELEGATE_CPP_INSTALL_DIR``，否则 SystemExit）——完整 whl 流程零改动。
+    """
+    return os.environ.get(PURE_PY_ENV, "").lower() in ("1", "true", "yes", "on")
+
+
 FALLBACK_VERSION = "0.0.0.dev0"
 STAGED_SUBDIRS = ("inc", "lib")
 
@@ -77,7 +89,8 @@ def _require_cpp_install_dir() -> str:
         _fail(
             f"{CPP_INSTALL_ENV} is not set; cannot embed C++ artifacts into the wheel.\n"
             "  Run ./build.sh, or build and install manually then export:\n"
-            f"    export {CPP_INSTALL_ENV}=$PWD/build/release/install"
+            f"    export {CPP_INSTALL_ENV}=$PWD/build/release/install\n"
+            f"  (Or, for a pure-Python wheel without C++ artifacts, set {PURE_PY_ENV}=1.)"
         )
     missing = [
         d for d in STAGED_SUBDIRS if not os.path.isdir(os.path.join(install_dir, d))
@@ -91,6 +104,8 @@ def _require_cpp_install_dir() -> str:
 
 
 def _stage_cpp_artifacts(build_lib: str) -> None:
+    if _is_pure_py_mode():
+        return
     install_dir = _require_cpp_install_dir()
     package_dir = os.path.join(build_lib, PACKAGE_NAME)
     for sub in STAGED_SUBDIRS:
@@ -129,6 +144,8 @@ class BdistWheel(bdist_wheel):
     """
 
     def get_tag(self):
+        if _is_pure_py_mode():
+            return ("py3", "none", "any")
         return ("py3", "none", detect_platform())
 
 

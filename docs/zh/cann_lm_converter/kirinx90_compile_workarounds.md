@@ -64,6 +64,8 @@ export PYTHONPATH="<sitecustomize_dir>:${PYTHONPATH:-}"
 ## 算子包源码构建（ops-nn / ops-math / ops-transformer）
 
 > 场景：预编 `.run` 包装机缺失算子（如 l2_normalize 正向 apt 入口，见 T2/B3）或需基于源码改动重建时，从 gitCode 三仓 `build.sh --pkg --soc=kirinx90` 构建，再用 `--upgrade --quiet` 装回 cann-kirinx90。与上文「环境准备」装预编包互补；产物即上文 `--upgrade` 装的 `.run`。
+>
+> **范围说明（ops-cv / cann-opbase）**：kirinx90 全量算子包目录实际有 5 个 `run_package`，除上述三仓外还有 `ops-cv` 与 `cann-opbase`。cann-local-lm 的模型转换与推理链路只消费 `ops-nn` / `ops-math` / `ops-transformer` 三仓算子，因此本节的源码构建与 `--upgrade` 复装只覆盖这三包；`ops-cv`（CV 算子）与 `cann-opbase`（算子基础库）随 CANN 套件提供，本场景无需源码重建。若确需修改这两个仓的算子，请按各自仓内 README 单独构建安装。
 
 ### 源码仓
 

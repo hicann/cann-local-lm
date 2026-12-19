@@ -64,6 +64,8 @@ export PYTHONPATH="<sitecustomize_dir>:${PYTHONPATH:-}"
 ## Op Package Source Build (ops-nn / ops-math / ops-transformer)
 
 > Scenario: pre-compiled `.run` packager missing ops (e.g. l2_normalize forward apt entry, see T2/B3) or need to rebuild from source with changes, build from gitCode three repos `build.sh --pkg --soc=kirinx90`, then `--upgrade --quiet` install back to cann-kirinx90. Complementary to above "Environment Preparation" installing pre-compiled packages; artifacts are the `.run` installed by above `--upgrade`.
+>
+> **Scope note (ops-cv / cann-opbase)**: the full kirinx90 op package directory contains 5 `run_package` files; besides the three repos above, there are `ops-cv` and `cann-opbase`. The cann-local-lm conversion and inference path only consumes ops from `ops-nn` / `ops-math` / `ops-transformer`, so the source build and `--upgrade` reinstall in this section cover only those three packages. `ops-cv` (CV ops) and `cann-opbase` (op base library) are provided with the CANN kit and do not need a source rebuild in this scenario. If you do need to modify ops in those two repos, build and install them separately following their own READMEs.
 
 ### Source Repos
 

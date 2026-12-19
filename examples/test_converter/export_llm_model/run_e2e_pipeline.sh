@@ -42,16 +42,23 @@ NUM_LAYERS=""
 QUANT_DIR=""; WEIGHT_BITS=""
 SKIP_EXPORT=0; SKIP_OM=0; SKIP_NPU=0; CHECK_ENV=0
 
+require_value() {
+  if [[ $# -lt 2 || -z "${2:-}" || "$2" == -* ]]; then
+    echo "Error: $1 requires a non-empty value" >&2
+    exit 2
+  fi
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --hf-path)     HF_PATH="$2"; shift 2;;
-    --prompt)     PROMPT="$2"; shift 2;;
-    --seq-len)    SEQ_LEN="$2"; shift 2;;
-    --model-type) MODEL_TYPE="$2"; shift 2;;
-    --output-dir) OUTPUT_DIR="$2"; shift 2;;
-    --num-layers) NUM_LAYERS="$2"; shift 2;;
-    --quant-path) QUANT_DIR="$2"; shift 2;;
-    --weight-bits) WEIGHT_BITS="$2"; shift 2;;
+    --hf-path)     require_value "$1" "${2:-}"; HF_PATH="$2"; shift 2;;
+    --prompt)     require_value "$1" "${2:-}"; PROMPT="$2"; shift 2;;
+    --seq-len)     require_value "$1" "${2:-}"; SEQ_LEN="$2"; shift 2;;
+    --model-type)     require_value "$1" "${2:-}"; MODEL_TYPE="$2"; shift 2;;
+    --output-dir)     require_value "$1" "${2:-}"; OUTPUT_DIR="$2"; shift 2;;
+    --num-layers)     require_value "$1" "${2:-}"; NUM_LAYERS="$2"; shift 2;;
+    --quant-path)     require_value "$1" "${2:-}"; QUANT_DIR="$2"; shift 2;;
+    --weight-bits)     require_value "$1" "${2:-}"; WEIGHT_BITS="$2"; shift 2;;
     --skip-export) SKIP_EXPORT=1; shift;;
     --skip-om)    SKIP_OM=1; shift;;
     --skip-npu)   SKIP_NPU=1; shift;;

@@ -34,13 +34,20 @@ KEEP_OM=1
 OUTPUT=""
 LOG="/tmp/opencode/cann_lm_compile_run.log"
 POS=()
+require_value() {
+  if [[ $# -lt 2 || -z "${2:-}" || "$2" == -* ]]; then
+    echo "Error: $1 requires a non-empty value" >&2
+    exit 2
+  fi
+}
+
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --no-build)  NO_BUILD=1; shift;;
         --keep-om)   KEEP_OM=1; shift;;
         --delete-om) KEEP_OM=0; shift;;
-        --output)    OUTPUT="$2"; shift 2;;
-        --log)       LOG="$2"; shift 2;;
+        --output)    require_value "$1" "${2:-}"; OUTPUT="$2"; shift 2;;
+        --log)    require_value "$1" "${2:-}"; LOG="$2"; shift 2;;
         -h|--help)   grep -E '^# ' "$0" | sed 's/^# //'; exit 0;;
         *)           POS+=("$1"); shift;;
     esac

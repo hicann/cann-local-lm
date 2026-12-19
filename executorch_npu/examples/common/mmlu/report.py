@@ -9,6 +9,7 @@
 
 import argparse
 import json
+import math
 import re
 from collections import defaultdict
 from pathlib import Path
@@ -55,8 +56,16 @@ def main() -> None:
                 sample_id = int(match.group(1))
                 if sample_id in scores:
                     raise ValueError(f"duplicate choice scores for sample {sample_id}")
-                scores[sample_id] = [float(match.group(index)) for index in range(2, 6)]
-    if set(scores) != set(range(len(samples))):
+                values = [float(match.group(index)) for index in range(2, 6)]
+                if not all(math.isfinite(value) for value in values):
+                    raise ValueError(
+                        f"non-finite choice score for sample {sample_id} in {log_path}"
+                    )
+                scores[sample_id] = values
+    sample_ids = [sample["id"] for sample in samples]
+    if len(set(sample_ids)) != len(sample_ids):
+        raise ValueError("sample file contains duplicate ids")
+    if set(scores) != set(sample_ids):
         raise RuntimeError(f"score coverage mismatch: {len(scores)}/{len(samples)}")
     by_subject = defaultdict(lambda: [0, 0])
     by_language = defaultdict(lambda: [0, 0])

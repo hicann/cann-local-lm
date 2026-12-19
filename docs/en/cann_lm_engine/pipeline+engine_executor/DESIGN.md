@@ -253,7 +253,7 @@ Errors: each stage failure maps FAILURE; Context not exists → NOT_FOUND.
 **Internal structure**:
 - Engine internal modules: `tokenizer_` (``unique_ptr<TokenizerBase>``, factory product) / `text_embedding_` (by value, load+bind) / `sampler_` (by value, concrete class); L2→L3 injection via link-time `CreateModelManager()` factory (D-12, ModelExecutor::Load self-calls to create owned MM, backend determined at compile time).
 - L2 members: `prefill_executor_/decode_executor_/preprocessor_/scheduler_` (M-05 ModelLoader decomposed v0.5, responsibility merged into M-04, D-11).
-- Registries: `histories_`(map<ContextId, `shared_ptr<HistoryPromptManager>`>) mutex; ContextImpl registry mutex; RequestImpl registry (shared by M-03/M-07/RequestHandle).
+- Registries: `histories_`(`map<ContextId, shared_ptr<HistoryPromptManager>>`) mutex; ContextImpl registry mutex; RequestImpl registry (shared by M-03/M-07/RequestHandle).
 - worker: `std::thread worker_` + `std::atomic<bool> stop_` + condvar wake (selection see §9 risk).
 - Destruction order: stop_=true→wake→join→M-04 destruct calls C-04::Release→release registries.
 
@@ -379,7 +379,7 @@ Semantics: Load calls link-time `CreateModelManager()` to create owned MM (D-12)
 
 **Responsibility**: **Already decomposed** (D-11). M-05 ModelLoader's responsibility (path mode derives omc same-name json → calls C-04::Load → returns ModelHandle) has been merged into M-04 ModelExecutor::Load (v0.5). This section retained as historical index.
 
-> Historical interface (v0.4 and before): `explicit ModelLoader(`shared_ptr<IModelManager>` mgr)` + `Load(ModelArtifactPath/ModelArtifact, ModelHandle*)`. From v0.5 replaced by M-04 `ModelExecutor::Load`, no longer injects shared_ptr (D-12).
+> Historical interface (v0.4 and before): `explicit ModelLoader(shared_ptr<IModelManager> mgr)` + `Load(ModelArtifactPath/ModelArtifact, ModelHandle*)`. From v0.5 replaced by M-04 `ModelExecutor::Load`, no longer injects shared_ptr (D-12).
 
 ### §11.6 M-06 Preprocessor
 
@@ -473,7 +473,7 @@ Semantics: Append appends this turn's generated tokens; Read gets history for ne
 
 **Internal structure**: `std::vector<TokenId> history_`, held by value, grows across turns (C3 large objects held by value; move semantics transfer). Non-copyable shared (each Context independent instance).
 
-**Key dependencies and hardware contracts**: No lower-layer dependency (pure memory). M-02 holds `map<ContextId, `shared_ptr<HistoryPromptManager>`>` registry. Truncation/sliding window/KV length alignment strategy TBD (currently not supported, reserve extension point, see §9 risk).
+**Key dependencies and hardware contracts**: No lower-layer dependency (pure memory). M-02 holds `map<ContextId, shared_ptr<HistoryPromptManager>>` registry. Truncation/sliding window/KV length alignment strategy TBD (currently not supported, reserve extension point, see §9 risk).
 
 **Performance budget**:
 
@@ -525,7 +525,7 @@ class SentencePieceTokenizer final : public TokenizerBase { ... }; // M-04
 ```
 Note: error unification (constraint #1) — tokenizer does not return module's own error codes, uniformly uses project `Status` (infra/status.h); out-of-vocabulary (OOV) not failure, internally maps unk then returns `Status::SUCCESS`. Adaptation with pipeline layer `TokenId` (int↔TokenId) done in Preprocessor.
 
-**Timing and sync semantics**: synchronous call. M-02 holds via `TokenizerFactory::create(Algorithm, LoadParams)` returning `std::`unique_ptr<TokenizerBase>``; M-06/M-07 access via non-owning `TokenizerBase*` (multi-stage reuse: preprocessing tokenize + post-processing detokenize). Multi-algorithm polymorphic dispatch (BPE/SentencePiece). Self-registration via `REGISTER_TOKENIZER` macro (static initialization period, SIOF backstopped by create assertion).
+**Timing and sync semantics**: synchronous call. M-02 holds via `TokenizerFactory::create(Algorithm, LoadParams)` returning `std::unique_ptr<TokenizerBase>`; M-06/M-07 access via non-owning `TokenizerBase*` (multi-stage reuse: preprocessing tokenize + post-processing detokenize). Multi-algorithm polymorphic dispatch (BPE/SentencePiece). Self-registration via `REGISTER_TOKENIZER` macro (static initialization period, SIOF backstopped by create assertion).
 
 **Error contract**:
 
@@ -1066,7 +1066,7 @@ Critical path: Submit→PreparePrefill→Prefill Forward→Sample→Write histor
 |---|---|---|
 | ContextImpl registry | M-02 owns | mutex; ContextId isolation |
 | RequestImpl state | worker writes / user thread reads+cancel | mutex + atomic canceled |
-| HistoryPromptManager | each Context independent instance | registry map<ContextId, shared_ptr> |
+| HistoryPromptManager | each Context independent instance | registry `map<ContextId, shared_ptr>` |
 | L3 abstract interface C-04 (IModelManager) + engine internal modules C-01 (TokenizerBase)/C-02 (TextEmbedding)/C-03 (Sampler) | M-02 holds `shared_ptr<C-04>` + factory `unique_ptr<TokenizerBase>` + by value C-02/C-03 | C-04 cross-Context shared read-only (implementation guarantees thread safety); C-01 via factory unique_ptr belongs to M-02, C-02/C-03 by value belongs to M-02 (C8 v1.2) |
 
 **Key/credential management**: N/A (inference engine does not hold keys; model artifact paths provided by caller, engine does not store credentials).
@@ -1112,7 +1112,7 @@ No cross-processor-domain synchronization (pure CPU, unaware of hardware, C5).
 |---|---|---|---|
 | `RequestImpl` output fields | worker writes / user thread reads | mutex | output token_ids/text_buffer |
 | `RequestImpl::canceled` | user thread writes / worker reads | atomic | cancel mechanism |
-| `histories_` registry | worker reads/writes / user destroy | mutex | map<ContextId, `shared_ptr<M-8>`> |
+| `histories_` registry | worker reads/writes / user destroy | mutex | `map<ContextId, shared_ptr<M-8>>` |
 | ContextImpl registry | worker reads/writes / user create/destroy | mutex | |
 | RequestImpl registry | worker reads/writes / user cancel | mutex | shared by M-03/M-07/RequestHandle |
 | C-04 abstract + C-01 (TokenizerBase polymorphic)/C-02/C-03 | worker serial calls (execution layer serial) | none needed (execution layer serial) | multi-stage reuse same TokenizerBase/TextEmbedding/Sampler instance (C8 v1.2) |

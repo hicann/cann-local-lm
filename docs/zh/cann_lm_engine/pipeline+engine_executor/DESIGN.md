@@ -173,7 +173,7 @@ graph TB
 | 0.3.0 | 2026-08-13 | C8 v1.2 对账（修正 v1.1 过冲 + 回灌 model_executor C3）：Tokenizer 重升为 engine 内部多态模块（`ITokenizer` 基类 + `TokenizerFactory` + BPE/SP 派生自注册，per `docs/tokenizer/`），M-02 经工厂 `unique_ptr` 持有、M-06/M-07 经非拥有 `ITokenizer*`；TextEmbedding 重定为 engine 内部 embedding 模块（load 表 + 绑定模型，per `model_executor` §4.1.1；tokenId 查表在 om 图内部，非查表产张量）；Sampler 保持 engine 内部具体类（无多态需求）。回灌 C3：§11.4 M-04 改为前向壳+KV ringBuffer 光标+load/unload/LoRA 委托、decode batch pad 到 max_batch_size（attentionMask 屏蔽）、§11.3/§6.1 修正“无 padding”。同步：§2 mermaid/风格/§2.3、§4 契约清单、§7/§15 D-09、§11.2 M-02 ctor/持有/测试钩子、§11.6 M-06 ITokenizer*、§11.7 M-07、§12.1-12.4 契约。联动 spec §3.3/§5 NFR/§6.1/§6.3、基础 v0.7。 | spec §3.3/§5/§6.1/§6.3 + C8 + C3(model_executor) |
 | 0.4.0 | 2026-08-13 | 源头约束修订（#1/#2/#3）：① #1 Tokenizer 错误归一——去模块自有 `TokenizerError`，encode/decode/batch_encode/create 统一返回项目 `Status`（OOV 内部映射 unk→SUCCESS）；② #2 多态基类 `ITokenizer`→`TokenizerBase`（Base 后缀取代 I 前缀），BPE/SP 派生+工厂+Registrar 同步；③ #3 PipelineExecutor 本身多态化——新增抽象基类 `PipelineExecutorBase`+`PipelineExecutorFactory`+`PipelineType` 枚举，现 PipelineExecutor 改名 `AutoregressivePipelineExecutor`（自回归，当前唯一派生），为非自回归等 pipeline 预留扩展点。同步：§2 mermaid、§3 模块清单 M-02、§7 D-10、§11.2 M-02 基类+工厂+派生、§12.1 C-01 契约。联动 spec §3.3/§5 NFR/§6.1、基础 v0.8。 | 约束 #1/#2/#3 + 联动 spec/基础 |
 | 0.5.0 | 2026-08-19 | ModelExecutor 架构重构：M-04 升级为前向壳+控制面（Load/Unload/GetMeta 直接暴露，调链接期 CreateModelManager() 自持 owned IModelManager）；M-05 ModelLoader 职责合并入 M-04（已拆解）；§11.4 改写、§11.5 标记 [已拆解 v0.5]。联动 model_executor DESIGN v0.5。 | model_executor DESIGN + C3 |
-| 0.6.0 | 2026-08-19 | 硬切 v0.6：去除 shared_ptr<IModelManager> 运行时注入——PipelineExecutorFactory::create / AutoregressivePipelineExecutor ctor 不再接受 shared_ptr<IModelManager>；ModelExecutor::Load 自调链接期 CreateModelManager() 创建 owned MM（D-12）。M-05 ModelLoader 拆解确认（D-11）。§2/§11.2/§11.4/§11.5/§12.4 同步更新。联动基础 v0.11。 | D-11/D-12 + 基础 v0.11 |
+| 0.6.0 | 2026-08-19 | 硬切 v0.6：去除 `shared_ptr<IModelManager>` 运行时注入——PipelineExecutorFactory::create / AutoregressivePipelineExecutor ctor 不再接受 `shared_ptr<IModelManager>`；ModelExecutor::Load 自调链接期 CreateModelManager() 创建 owned MM（D-12）。M-05 ModelLoader 拆解确认（D-11）。§2/§11.2/§11.4/§11.5/§12.4 同步更新。联动基础 v0.11。 | D-11/D-12 + 基础 v0.11 |
 
 ---
 
@@ -253,7 +253,7 @@ class AutoregressivePipelineExecutor final : public PipelineExecutorBase {   // 
 **内部结构**：
 - engine 内部模块: `tokenizer_`（`unique_ptr<TokenizerBase>`，工厂产物）/ `text_embedding_`（按值，load+bind）/ `sampler_`（按值，具体类）；L2→L3 注入经链接期 `CreateModelManager()` 工厂（D-12，ModelExecutor::Load 自调创建 owned MM，后端编译时确定）。
 - L2 成员: `prefill_executor_/decode_executor_/preprocessor_/scheduler_`（M-05 ModelLoader 已拆解 v0.5，职责合并入 M-04，D-11）。
-- 注册表: `histories_`(map<ContextId, shared_ptr<HistoryPromptManager>>) mutex；ContextImpl 注册表 mutex；RequestImpl 注册表（供 M-03/M-07/RequestHandle 共享）。
+- 注册表: `histories_`(`map<ContextId, shared_ptr<HistoryPromptManager>>`) mutex；ContextImpl 注册表 mutex；RequestImpl 注册表（供 M-03/M-07/RequestHandle 共享）。
 - worker: `std::thread worker_` + `std::atomic<bool> stop_` + condvar 唤醒（选型见 §9 风险）。
 - 析构序: stop_=true→唤醒→join→M-04 析构调 C-04::Release→释放注册表。
 
@@ -1066,8 +1066,8 @@ for slot in decode_pool:
 |---|---|---|
 | ContextImpl 注册表 | M-02 拥有 | mutex；ContextId 隔离 |
 | RequestImpl 状态 | worker 写 / 用户线程读+cancel | mutex + atomic canceled |
-| HistoryPromptManager | 每 Context 独立实例 | 注册表 map<ContextId, shared_ptr> |
-| L3 抽象接口 C-04（IModelManager） + engine 内部模块 C-01（TokenizerBase）/C-02（TextEmbedding）/C-03（Sampler） | M-02 持 shared_ptr<C-04> + 工厂 unique_ptr<TokenizerBase> + 按值 C-02/C-03 | C-04 跨 Context 共享只读（实现保证线程安全）；C-01 经工厂 unique_ptr 归属 M-02、C-02/C-03 按值归属 M-02（C8 v1.2） |
+| HistoryPromptManager | 每 Context 独立实例 | 注册表 `map<ContextId, shared_ptr>` |
+| L3 抽象接口 C-04（IModelManager） + engine 内部模块 C-01（TokenizerBase）/C-02（TextEmbedding）/C-03（Sampler） | M-02 持 `shared_ptr<C-04>` + 工厂 `unique_ptr<TokenizerBase>` + 按值 C-02/C-03 | C-04 跨 Context 共享只读（实现保证线程安全）；C-01 经工厂 unique_ptr 归属 M-02、C-02/C-03 按值归属 M-02（C8 v1.2） |
 
 **密钥/凭证管理**：N/A（推理引擎不持密钥；模型构件路径由调用方提供，引擎不存储凭证）。
 
@@ -1112,7 +1112,7 @@ for slot in decode_pool:
 |---|---|---|---|
 | `RequestImpl` 输出字段 | worker 写 / 用户线程读 | mutex | 输出 token_ids/text_buffer |
 | `RequestImpl::canceled` | 用户线程写 / worker 读 | atomic | cancel 机制 |
-| `histories_` 注册表 | worker 读写 / 用户 destroy | mutex | map<ContextId, shared_ptr<M-08>> |
+| `histories_` 注册表 | worker 读写 / 用户 destroy | mutex | `map<ContextId, shared_ptr<M-08>>` |
 | ContextImpl 注册表 | worker 读写 / 用户 create/destroy | mutex | |
 | RequestImpl 注册表 | worker 读写 / 用户 cancel | mutex | 供 M-03/M-07/RequestHandle 共享 |
 | C-04 抽象 + C-01（TokenizerBase 多态）/C-02/C-03 | worker 串行调（执行层串行） | 无需（执行层串行） | 多阶段复用同一 TokenizerBase/TextEmbedding/Sampler 实例（C8 v1.2） |
@@ -1219,7 +1219,7 @@ for slot in decode_pool:
 - **取舍选项**：运行时 `shared_ptr<IModelManager>` 注入 / 链接期自由函数工厂
 - **选定**：链接期 `CreateModelManager()` 自由函数（声明在 `i_model_manager.h`，定义由编译时选定链接的后端库提供）
 - **理由**：`shared_ptr` 运行时注入要求调用方在构造 EngineExecutor 前知道后端类型并创建 MM 实例，违反"后端编译时确定"的约束。链接期工厂使后端在编译/链接时确定，无需运行时注入；ModelExecutor::Load 自调工厂创建 owned MM（unique_ptr），pipeline 不感知后端类型。
-- **代价/影响**：PipelineExecutorFactory::create / AutoregressivePipelineExecutor ctor 不再接受 shared_ptr<IModelManager>；stub 后端提供 CreateModelManager() 返 nullptr（测试期处理为 FAILURE）。
+- **代价/影响**：PipelineExecutorFactory::create / AutoregressivePipelineExecutor ctor 不再接受 `shared_ptr<IModelManager>`；stub 后端提供 CreateModelManager() 返 nullptr（测试期处理为 FAILURE）。
 - **覆盖 spec**：基础需求和约束 v0.11 C8
 - **关联模块**：M-02, M-04, C-04
 
@@ -1248,4 +1248,4 @@ for slot in decode_pool:
 | 0.3.0 | 2026-08-13 | C8 v1.2 对账（修正 v1.1 过冲 + 回灌 model_executor C3）：Tokenizer 重升为 engine 内部多态模块（`ITokenizer` 基类 + `TokenizerFactory` + BPE/SP 派生自注册，per `docs/tokenizer/`），M-02 经工厂 `unique_ptr` 持有、M-06/M-07 经非拥有 `ITokenizer*`；TextEmbedding 重定为 engine 内部 embedding 模块（load 表 + 绑定模型，per `model_executor` §4.1.1；tokenId 查表在 om 图内部，非查表产张量）；Sampler 保持 engine 内部具体类（无多态需求）。回灌 C3：§11.4 M-04 改为前向壳+KV ringBuffer 光标+load/unload/LoRA 委托、decode batch pad 到 max_batch_size（attentionMask 屏蔽）、§11.3/§6.1 修正“无 padding”。同步：§2 mermaid/风格/§2.3、§4 契约清单、§7/§15 D-09、§11.2 M-02 ctor/持有/测试钩子、§11.6 M-06 ITokenizer*、§11.7 M-07、§12.1-12.4 契约。联动 spec §3.3/§5 NFR/§6.1/§6.3、基础 v0.7。 | spec §3.3/§5/§6.1/§6.3 + C8 + C3(model_executor) |
 | 0.4.0 | 2026-08-13 | 源头约束修订（#1/#2/#3）：① #1 Tokenizer 错误归一——去模块自有 `TokenizerError`，encode/decode/batch_encode/create 统一返回项目 `Status`（OOV 内部映射 unk→SUCCESS）；② #2 多态基类 `ITokenizer`→`TokenizerBase`（Base 后缀取代 I 前缀），BPE/SP 派生+工厂+Registrar 同步；③ #3 PipelineExecutor 本身多态化——新增抽象基类 `PipelineExecutorBase`+`PipelineExecutorFactory`+`PipelineType` 枚举，现 PipelineExecutor 改名 `AutoregressivePipelineExecutor`（自回归，当前唯一派生），为非自回归等 pipeline 预留扩展点。同步：§2 mermaid、§3 模块清单 M-02、§7 D-10、§11.2 M-02 基类+工厂+派生、§12.1 C-01 契约。联动 spec §3.3/§5 NFR/§6.1、基础 v0.8。 | 约束 #1/#2/#3 + 联动 spec/基础 |
 | 0.5.0 | 2026-08-19 | ModelExecutor 架构重构：M-04 升级为前向壳+控制面（Load/Unload/GetMeta 直接暴露，调链接期 CreateModelManager() 自持 owned IModelManager）；M-05 ModelLoader 职责合并入 M-04（已拆解）；§11.4 改写、§11.5 标记 [已拆解 v0.5]。联动 model_executor DESIGN v0.5。 | model_executor DESIGN + C3 |
-| 0.6.0 | 2026-08-19 | 硬切 v0.6：去除 shared_ptr<IModelManager> 运行时注入——PipelineExecutorFactory::create / AutoregressivePipelineExecutor ctor 不再接受 shared_ptr<IModelManager>；ModelExecutor::Load 自调链接期 CreateModelManager() 创建 owned MM（D-12）。M-05 ModelLoader 拆解确认（D-11）。§2/§11.2/§11.4/§11.5/§12.4 同步更新。联动基础 v0.11。 | D-11/D-12 + 基础 v0.11 |
+| 0.6.0 | 2026-08-19 | 硬切 v0.6：去除 `shared_ptr<IModelManager>` 运行时注入——PipelineExecutorFactory::create / AutoregressivePipelineExecutor ctor 不再接受 `shared_ptr<IModelManager>`；ModelExecutor::Load 自调链接期 CreateModelManager() 创建 owned MM（D-12）。M-05 ModelLoader 拆解确认（D-11）。§2/§11.2/§11.4/§11.5/§12.4 同步更新。联动基础 v0.11。 | D-11/D-12 + 基础 v0.11 |

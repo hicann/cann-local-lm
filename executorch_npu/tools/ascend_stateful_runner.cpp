@@ -371,10 +371,13 @@ struct LightEval {
       return false;
     double total = 0;
     for (double step : step_ms) total += step;
+    const size_t token_count = predictions.size();
+    const double ttft_ms = step_ms.empty() ? 0.0 : step_ms.front();
+    const double tpot_ms = token_count > 1 ? (total - ttft_ms) / static_cast<double>(token_count - 1) : 0.0;
     std::ofstream stream(stem.string() + ".json");
-    stream << std::setprecision(12) << "{\"trial\":" << index << ",\"output_tokens\":" << predictions.size()
-           << ",\"vocab_size\":" << logits.size() / predictions.size() << ",\"ttft_ms\":" << step_ms.front()
-           << ",\"tpot_ms\":" << (total - step_ms.front()) / (predictions.size() - 1) << ",\"total_ms\":" << total
+    stream << std::setprecision(12) << "{\"trial\":" << index << ",\"output_tokens\":" << token_count
+           << ",\"vocab_size\":" << (token_count == 0 ? 0 : logits.size() / token_count) << ",\"ttft_ms\":" << ttft_ms
+           << ",\"tpot_ms\":" << tpot_ms << ",\"total_ms\":" << total
            << ",\"throughput_tps\":" << predictions.size() * 1000.0 / total << ",\"wall_with_capture_ms\":" << wall_ms
            << ",\"predictions\":[";
     for (size_t i = 0; i < predictions.size(); ++i) stream << (i ? "," : "") << predictions[i];

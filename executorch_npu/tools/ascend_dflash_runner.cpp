@@ -34,6 +34,7 @@
 #include "executorch_npu/decoding.h"
 #include "executorch_npu/sha256.h"
 #include "executorch_npu/state.h"
+#include "file_utils.h"
 #include "session_cases.h"
 
 namespace {
@@ -347,16 +348,18 @@ class AscendExecution final : public Execution {
 };
 
 std::vector<int64_t> ReadPrompt(const char *filename, size_t capacity) {
-  std::ifstream stream(filename, std::ios::binary | std::ios::ate);
-  if (!stream) throw std::runtime_error("cannot read prompt token file");
-  const std::streamsize size = stream.tellg();
-  if (size <= 0 || static_cast<size_t>(size) % sizeof(int64_t))
+  std::vector<uint8_t> data;
+  std::string error;
+  const auto status = executorch_npu::ReadRegularFile(filename, &data, &error);
+  if (status == executorch_npu::FileReadStatus::kEmptyFile) {
     throw std::invalid_argument("prompt must contain int64 tokens");
-  const auto count = static_cast<size_t>(size) / sizeof(int64_t);
+  }
+  if (status != executorch_npu::FileReadStatus::kOk) throw std::runtime_error(error);
+  if (data.size() % sizeof(int64_t)) throw std::invalid_argument("prompt must contain int64 tokens");
+  const auto count = data.size() / sizeof(int64_t);
   if (count >= capacity) throw std::invalid_argument("prompt exceeds DFlash context capacity");
   std::vector<int64_t> tokens(count);
-  stream.seekg(0);
-  if (!stream.read(reinterpret_cast<char *>(tokens.data()), size)) throw std::runtime_error("short prompt read");
+  std::memcpy(tokens.data(), data.data(), data.size());
   return tokens;
 }
 

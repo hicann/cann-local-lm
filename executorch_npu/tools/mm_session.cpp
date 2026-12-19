@@ -39,6 +39,8 @@
 #include <executorch/runtime/core/evalue.h>
 #include <executorch/runtime/platform/runtime.h>
 
+#include "file_utils.h"
+
 namespace {
 
 using executorch::aten::BFloat16;
@@ -89,17 +91,11 @@ bool ParseInt(const char *text, int *out) {
 }
 
 std::vector<uint8_t> ReadFile(const std::string &path) {
-  std::ifstream stream(path, std::ios::binary | std::ios::ate);
-  if (!stream) {
-    return {};
-  }
-  const std::streamsize size = stream.tellg();
-  if (size <= 0) {
-    return {};
-  }
-  stream.seekg(0);
-  std::vector<uint8_t> data(static_cast<size_t>(size));
-  if (!stream.read(reinterpret_cast<char *>(data.data()), size)) {
+  std::vector<uint8_t> data;
+  std::string error;
+  const auto status = executorch_npu::ReadRegularFile(path, &data, &error);
+  if (status != executorch_npu::FileReadStatus::kOk) {
+    std::cerr << "ReadFile: " << error << '\n';
     return {};
   }
   return data;

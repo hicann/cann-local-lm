@@ -33,6 +33,7 @@
 #include <executorch/runtime/platform/runtime.h>
 
 #include "executorch_npu/state.h"
+#include "file_utils.h"
 #include "session_cases.h"
 #include "session_sampling.h"
 #include "session_timer.h"
@@ -58,17 +59,13 @@ int Fail(const std::string &message, Error error = Error::Ok) {
 }
 
 bool ReadFile(const std::string &path, std::vector<uint8_t> *data) {
-  std::ifstream stream(path, std::ios::binary | std::ios::ate);
-  if (!stream) {
+  std::string error;
+  const auto status = executorch_npu::ReadRegularFile(path, data, &error);
+  if (status != executorch_npu::FileReadStatus::kOk) {
+    std::cerr << "ReadFile: " << error << '\n';
     return false;
   }
-  const std::streamsize size = stream.tellg();
-  if (size < 0) {
-    return false;
-  }
-  stream.seekg(0);
-  data->resize(static_cast<size_t>(size));
-  return size == 0 || stream.read(reinterpret_cast<char *>(data->data()), size);
+  return true;
 }
 
 bool WriteFile(const std::filesystem::path &path, const void *data, size_t size) {

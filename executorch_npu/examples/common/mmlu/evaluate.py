@@ -19,10 +19,17 @@ from pathlib import Path
 
 def read_manifest(path: Path) -> list[tuple[int, Path, int]]:
     entries = []
-    for line in path.read_text().splitlines():
-        if line.strip():
-            sample_id, tokens, _positions, length = line.split()
+    for lineno, line in enumerate(path.read_text().splitlines(), 1):
+        if not line.strip():
+            continue
+        fields = line.split()
+        if len(fields) != 4:
+            raise ValueError(f"{path}:{lineno}: expected 4 fields, got {len(fields)}")
+        sample_id, tokens, _positions, length = fields
+        try:
             entries.append((int(sample_id), Path(tokens), int(length)))
+        except ValueError as exc:
+            raise ValueError(f"{path}:{lineno}: invalid integer field: {exc}") from exc
     return entries
 
 

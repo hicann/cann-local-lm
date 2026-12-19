@@ -364,6 +364,8 @@ def summarize(cfg, root, baseline, establishing):
                 },
                 "vs_eager": min(ec, key=lambda x: x["cosine_min"]),
                 "vs_pte": min(pc, key=lambda x: x["cosine_min"]),
+                # The lowest top-1 agreement may occur on a different repeat.
+                "vs_pte_top1_min": min(x["top1_agreement"] for x in pc),
                 "repeat_cosine_min": min(x["cosine_min"] for x in repeat),
                 "repeat_top1_min": min(x["top1_agreement"] for x in repeat),
             }
@@ -380,7 +382,7 @@ def summarize(cfg, root, baseline, establishing):
                 changed = (
                     row["vs_pte"]["cosine_min"] < 1 - tol
                     or row["vs_eager"]["cosine_min"] < floor
-                    or row["vs_pte"]["top1_agreement"] < old["repeat_top1_min"]
+                    or row["vs_pte_top1_min"] < old["repeat_top1_min"]
                 )
                 row["status"] = "WARN" if changed else "PASS"
                 row["cosine_tolerance"] = tol
@@ -421,12 +423,12 @@ def append_report(path, result, root, stage):
         )
         f.write(f"结果目录：`{root}`；配置/提交/产物指纹见 `metadata.json`。\n\n")
         f.write(
-            "| 用例 | 后端 | 对 eager 最低余弦 | 对初始 PTE 最低余弦 | 对 PTE top-1 一致率 | TTFT ms | TPOT ms | 总延迟 ms | tokens/s | 状态 |\n"
+            "| 用例 | 后端 | 对 eager 最低余弦 | 对初始 PTE 最低余弦 | 对 PTE 最低 top-1 一致率 | TTFT ms | TPOT ms | 总延迟 ms | tokens/s | 状态 |\n"
         )
         f.write("|---|---|---:|---:|---:|---:|---:|---:|---:|---|\n")
         for r in result["rows"]:
             f.write(
-                f"| {r['case']} ({r['length']}) | {r['backend']} | {r['vs_eager']['cosine_min']:.8f} | {r['vs_pte']['cosine_min']:.8f} | {r['vs_pte']['top1_agreement']:.2%} | {r['ttft_ms']:.2f} | {r['tpot_ms']:.2f} | {r['total_ms']:.2f} | {r['throughput_tps']:.3f} | {r['status']} |\n"
+                f"| {r['case']} ({r['length']}) | {r['backend']} | {r['vs_eager']['cosine_min']:.8f} | {r['vs_pte']['cosine_min']:.8f} | {r['vs_pte_top1_min']:.2%} | {r['ttft_ms']:.2f} | {r['tpot_ms']:.2f} | {r['total_ms']:.2f} | {r['throughput_tps']:.3f} | {r['status']} |\n"
             )
         f.write("\n")
 

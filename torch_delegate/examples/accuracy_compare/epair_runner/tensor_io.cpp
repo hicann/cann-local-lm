@@ -83,12 +83,18 @@ bool LoadTensorFromBin(const std::string &bin_path, TensorData &td) {
 
   uint32_t dtype_code;
   uint32_t ndim;
-  bin_file.read(reinterpret_cast<char *>(&dtype_code), sizeof(uint32_t));
-  bin_file.read(reinterpret_cast<char *>(&ndim), sizeof(uint32_t));
+  if (!bin_file.read(reinterpret_cast<char *>(&dtype_code), sizeof(uint32_t)) ||
+      !bin_file.read(reinterpret_cast<char *>(&ndim), sizeof(uint32_t))) {
+    std::cerr << "[Error] Truncated tensor header: " << bin_path << std::endl;
+    return false;
+  }
 
   td.meta.dtype = static_cast<GeDataType>(dtype_code);
   td.meta.shape.resize(ndim);
-  bin_file.read(reinterpret_cast<char *>(td.meta.shape.data()), ndim * sizeof(int64_t));
+  if (ndim != 0 && !bin_file.read(reinterpret_cast<char *>(td.meta.shape.data()), ndim * sizeof(int64_t))) {
+    std::cerr << "[Error] Truncated tensor shape: " << bin_path << std::endl;
+    return false;
+  }
 
   size_t element_count = 1;
   for (auto dim : td.meta.shape) {
@@ -97,7 +103,10 @@ bool LoadTensorFromBin(const std::string &bin_path, TensorData &td) {
   size_t data_size = element_count * GeDtypeSize(td.meta.dtype);
 
   td.data.resize(data_size);
-  bin_file.read(reinterpret_cast<char *>(td.data.data()), data_size);
+  if (data_size != 0 && !bin_file.read(reinterpret_cast<char *>(td.data.data()), data_size)) {
+    std::cerr << "[Error] Truncated tensor data: " << bin_path << std::endl;
+    return false;
+  }
   bin_file.close();
 
   std::cout << "[Load] " << bin_path << " dtype=" << GeDtypeToString(td.meta.dtype) << ", shape=["

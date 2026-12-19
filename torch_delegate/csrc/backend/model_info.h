@@ -22,7 +22,7 @@ namespace detail {
 
 // 只保留执行边界的元数据。空形状表示标量，缺失的形状表示归档没有给出可用的声明。
 struct TensorSignature {
-  std::string name;
+  ge::AscendString name;
   DataType dtype = ge::DT_UNDEFINED;
   std::optional<gert::Shape> shape;
   std::optional<gert::Shape> max_shape;

@@ -24,7 +24,7 @@ EpairContents
     │ [C++] EpairModelLoader(archive_path)
     ▼
 Compile & NPU inference
-    │ Compile(session, graph) → CreateInstance({}, stream, instance) → instance->RunModelWithStreamAsync(...)
+    │ Compile(options) → CreateInstance({}, stream, instance) → instance->RunModelWithStreamAsync(...)
     │ CompileAndLoad() → RunModel() / RunModelWithStreamAsync()
     ▼
 Inference results
@@ -119,8 +119,8 @@ td::Status Prepare(const char *path, void *stream0, void *stream1,
   td::EpairModelLoader loader(path);
   auto status = loader.GetInitStatus();
   if (status != td::SUCCESS) return status;
-  const td::Options session{{"ge.session_device_id", "0"}};
-  status = loader.Compile(session, {{"ge.topoSortingMode", "1"}});
+  const td::Options options{{"ge.session_device_id", "0"}, {"ge.topoSortingMode", "1"}};
+  status = loader.Compile(options);
   if (status != td::SUCCESS) return status;
   if (aclrtSetCurrentContext(context) != ACL_SUCCESS) return td::FAILED;
   status = loader.CreateInstance({}, stream0, first);
@@ -162,18 +162,21 @@ If you omit explicit release, the destructor attempts to unload the instance whe
 
 #### Options
 
-Each `td::Options` map may be empty. The explicit multi-instance API `Compile` sets `ge.constLifecycle` to `session` only when the session options omit that key. This allows instances in one session to share weights. An explicit value takes precedence. TD forwards all other options unchanged to GE.
+Pass a single map to `loader.Compile(options)` to use the same entries for `GeSession` and every `AddGraph` call. This is equivalent to `loader.Compile(options, options)`. Call `loader.Compile({})` for the defaults. Use the two-argument overload to supply different values at each stage or to avoid GE warnings about session-only options during graph registration.
+
+Both overloads add `ge.constLifecycle=session` only to the session copy when the caller omits that key. TD leaves the caller's maps unchanged. Compilation options do not carry over to `LoadGraph`.
 
 | Argument | GE call | Examples |
 | --- | --- | --- |
 | `td::Initialize(global_options)` | `GEInitializeV2` | `ge.graphRunMode`, `ge.exec.precision_mode` |
+| `Compile(options)` | `GeSession` and every `AddGraph` | `ge.session_device_id`, `ge.topoSortingMode` |
 | First argument of `Compile(session_options, graph_options)` | `GeSession` | `ge.session_device_id`, `ge.constLifecycle`, `ge.graph_compiler_cache_dir` |
-| Second argument of `Compile` | Each `AddGraph` | `ge.graph_key`, `ge.topoSortingMode` |
+| Second argument of `Compile(session_options, graph_options)` | Each `AddGraph` | `ge.graph_key`, `ge.topoSortingMode` |
 | First argument of `CreateInstance(load_options, stream, out)` | Current `LoadGraph` | `ge.exec.frozenInputIndexes`, `ge.exec.hostInputIndexes` |
 
 When using `ge.constLifecycle=session`, ensure that constants with the same name are identical across graphs. Avoid specifying the same key in both graph and load options. The original `CompileAndLoad(options, stream)` passes its map to session creation, graph registration, and loading without adding any defaults.
 
-Graph compilation caching is off by default. Supply both an existing writable directory (`ge.graph_compiler_cache_dir`) and a stable key (`ge.graph_key`). The backend enables caching when both are nonempty. TD forwards the directory to the session and the same key to each graph. The application can reuse compatible artifacts across Loaders or processes by providing the same directory and key. Change the key or invalidate the entry after incompatible changes to the model, weights, compilation options, or runtime environment. The application coordinates concurrent writers and cleanup.
+Graph compilation caching is off by default. Supply both an existing writable directory (`ge.graph_compiler_cache_dir`) and a stable key (`ge.graph_key`). The backend enables caching when both are nonempty. All instances of a Loader use the same directory and key. The application can reuse compatible artifacts across Loaders or processes by providing the same directory and key. Change the key or invalidate the entry after incompatible changes to the model, weights, compilation options, or runtime environment. The application coordinates concurrent writers and cleanup.
 
 The [two-instance example](../../../examples/explicit_model_instances/main.cpp) covers initialization, two streams, dynamic outputs, and release order. With the current wheel installed, run `bash run.sh` from `examples/explicit_model_instances` to export the model and verify the results.
 
@@ -186,7 +189,8 @@ After successful construction, `loader.GetModelInfo(td::ModelInfoPtr &info)` ret
 | Method | Availability and result |
 | --- | --- |
 | `GetNumInputs()`, `GetNumOutputs()` | After construction, return a `size_t` count. Zero-based indices follow execution tensor order. Inputs include host symbolic scalars and exclude weights and specialized constants. |
-| `GetInputName(i, &name)`, `GetOutputName(i, &name)` | After construction, return a `const char *` owned by the snapshot. Keep a snapshot reference while using the pointer. Do not free it. |
+| `GetInputName(i, name)`, `GetOutputName(i, name)` | Pass a `ge::AscendString name`. After a successful query, `name.GetString()` remains valid even after releasing both the Loader and the snapshot, as long as you keep `name` unchanged. |
+| `GetInputName(i, &name)`, `GetOutputName(i, &name)` | Pass a `const char *name`. The snapshot owns the returned pointer. Keep a snapshot reference while using the pointer. Do not free it. |
 | `GetInputDataType(i, dtype)`, `GetOutputDataType(i, dtype)` | After construction, return the declared `td::DataType`. |
 | `GetInputShape(i, shape)`, `GetOutputShape(i, shape)` | After construction, return the declared `gert::Shape`. Dynamic dimensions are `-1`. Scalars have rank zero. |
 | `GetInputMaxShape(i, shape)` | After construction, return static dimensions and reliable finite upper bounds for dynamic dimensions. Missing bounds, unbounded dimensions, and unresolved compound expressions return `td::FAILED`. |

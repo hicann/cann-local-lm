@@ -24,7 +24,7 @@ EpairContents
     │ [C++] EpairModelLoader(archive_path)
     ▼
 编译 & NPU 推理
-    │ Compile(session, graph) → CreateInstance({}, stream, instance) → instance->RunModelWithStreamAsync(...)
+    │ Compile(options) → CreateInstance({}, stream, instance) → instance->RunModelWithStreamAsync(...)
     │ CompileAndLoad() → RunModel() / RunModelWithStreamAsync()
     ▼
 推理结果
@@ -119,8 +119,8 @@ td::Status Prepare(const char *path, void *stream0, void *stream1,
   td::EpairModelLoader loader(path);
   auto status = loader.GetInitStatus();
   if (status != td::SUCCESS) return status;
-  const td::Options session{{"ge.session_device_id", "0"}};
-  status = loader.Compile(session, {{"ge.topoSortingMode", "1"}});
+  const td::Options options{{"ge.session_device_id", "0"}, {"ge.topoSortingMode", "1"}};
+  status = loader.Compile(options);
   if (status != td::SUCCESS) return status;
   if (aclrtSetCurrentContext(context) != ACL_SUCCESS) return td::FAILED;
   status = loader.CreateInstance({}, stream0, first);
@@ -162,18 +162,21 @@ td::Status Prepare(const char *path, void *stream0, void *stream1,
 
 #### 选项
 
-各阶段的 `td::Options` 都可以为空。显式多实例接口 `Compile` 仅在会话选项中缺少 `ge.constLifecycle` 时补入默认值 `session`，使同一会话内的实例可以共享权重。调用方显式传入的值优先。其余选项按下表原样传给 GE。
+编译选项可以放在一张表中。`loader.Compile(options)` 等价于 `loader.Compile(options, options)`，同一份配置传给 `GeSession` 和每次 `AddGraph`。使用默认配置时调用 `loader.Compile({})`。如果两个阶段需要不同的值，或要避免 GE 对会话专属选项记录加图告警，使用双参数重载分别传入。
+
+两种重载都只在会话选项副本中补入缺省的 `ge.constLifecycle=session`，允许调用方覆盖。TD 不修改传入的选项，也不会把编译选项自动传给 `LoadGraph`。
 
 | 调用位置 | GE 接口 | 选项示例 |
 | --- | --- | --- |
 | `td::Initialize(global_options)` | `GEInitializeV2` | `ge.graphRunMode`、`ge.exec.precision_mode` |
+| `Compile(options)` | `GeSession` 和每次 `AddGraph` | `ge.session_device_id`、`ge.topoSortingMode` |
 | `Compile(session_options, graph_options)` 的第一个参数 | `GeSession` | `ge.session_device_id`、`ge.constLifecycle`、`ge.graph_compiler_cache_dir` |
-| `Compile` 的第二个参数 | 每次 `AddGraph` | `ge.graph_key`、`ge.topoSortingMode` |
+| `Compile(session_options, graph_options)` 的第二个参数 | 每次 `AddGraph` | `ge.graph_key`、`ge.topoSortingMode` |
 | `CreateInstance(load_options, stream, out)` 的第一个参数 | 本次 `LoadGraph` | `ge.exec.frozenInputIndexes`、`ge.exec.hostInputIndexes` |
 
 使用 `ge.constLifecycle=session` 时，请确保不同图上的同名常量完全相同。避免在图和加载选项中重复配置同一个键。原有 `CompileAndLoad(options, stream)` 不补默认值，继续把同一份选项传给会话、加图和加载。
 
-图编译缓存默认关闭。传入已有可写目录 `ge.graph_compiler_cache_dir` 和稳定键 `ge.graph_key`，两者均非空时由后端启用缓存。TD 将目录传给会话，将同一个键传给各实例的图。应用可通过相同的目录和键跨 Loader 或进程复用兼容产物。模型、权重、编译配置或运行环境发生不兼容变更时，应用应更换键或清理对应产物。应用负责协调并发写入和清理。
+图编译缓存默认关闭。传入已有可写目录 `ge.graph_compiler_cache_dir` 和稳定键 `ge.graph_key`，两者均非空时由后端启用缓存。同一 Loader 的各实例使用相同的目录和键。应用可通过相同的目录和键跨 Loader 或进程复用兼容产物。模型、权重、编译配置或运行环境发生不兼容变更时，应用应更换键或清理对应产物。应用负责协调并发写入和清理。
 
 [完整双实例示例](../../../examples/explicit_model_instances/main.cpp) 包含初始化、两条流、动态输出和释放顺序。安装当前版本的 wheel 后，在 `examples/explicit_model_instances` 中执行 `bash run.sh` 可导出模型并校验推理结果。
 
@@ -186,7 +189,8 @@ td::Status Prepare(const char *path, void *stream0, void *stream1,
 | 方法 | 可查询时点及含义 |
 | --- | --- |
 | `GetNumInputs()`、`GetNumOutputs()` | 构造后，返回 `size_t`。索引从 0 开始，顺序与执行时的 Tensor 一致。输入包含 Host 符号标量，排除权重与已固化常量 |
-| `GetInputName(i, &name)`、`GetOutputName(i, &name)` | 构造后，返回 `const char *`。指针由快照持有，保留快照引用即可使用，请勿释放指针 |
+| `GetInputName(i, name)`、`GetOutputName(i, name)` | 传入 `ge::AscendString name`。查询成功后，即使 Loader 和快照都已释放，仍可用 `name.GetString()` 读取名称 |
+| `GetInputName(i, &name)`、`GetOutputName(i, &name)` | 传入 `const char *name`。指针由快照持有，保留快照引用即可使用，请勿释放指针 |
 | `GetInputDataType(i, dtype)`、`GetOutputDataType(i, dtype)` | 构造后，读取模型声明的 `td::DataType` |
 | `GetInputShape(i, shape)`、`GetOutputShape(i, shape)` | 构造后，读取声明的 `gert::Shape`。动态维保留 `-1`，标量为零维 |
 | `GetInputMaxShape(i, shape)` | 构造后，静态维取声明值，动态维取可确定的有限上界。约束缺失、无界或含未解析的复合表达式时返回 `td::FAILED` |

@@ -326,6 +326,53 @@ TEST_F(ModelInstanceTest, ExplicitOptionsReachOnlyTheirRequestedStage) {
   EXPECT_EQ(calls.summaries, std::vector<uint32_t>{calls.added.front()});
 }
 
+TEST_F(ModelInstanceTest, SharedCompileOptionsReachSessionAndEveryGraphButNotLoads) {
+  EpairModelLoader loader(kModel);
+  const Options original{
+      {"ge.session_device_id", "1"}, {"ge.graph_key", "model"}, {"custom", "compile"}, {"ge.future", ""}};
+  Options options = original;
+  ASSERT_EQ(loader.Compile(options), SUCCESS);
+  EXPECT_EQ(options, original);
+  options.clear();
+  const Options first{{"custom", "load"}};
+  ModelInstancePtr a, b;
+  ASSERT_EQ(loader.CreateInstance(first, nullptr, a), SUCCESS);
+  ASSERT_EQ(loader.CreateInstance({}, nullptr, b), SUCCESS);
+  Options session = original;
+  session.emplace("ge.constLifecycle", "session");
+  const auto calls = api_.GetCalls();
+  EXPECT_EQ(calls.sessions, std::vector<Options>{session});
+  EXPECT_EQ(calls.graphs, (std::vector<Options>{original, original}));
+  EXPECT_EQ(calls.loads, (std::vector<Options>{first, {}}));
+}
+
+TEST_F(ModelInstanceTest, SharedCompileOptionsPreserveExplicitConstantLifecycle) {
+  for (const auto *value : {"graph", "session", ""}) {
+    EpairModelLoader loader(kModel);
+    const Options options{{"ge.constLifecycle", value}};
+    ASSERT_EQ(loader.Compile(options), SUCCESS);
+    EXPECT_EQ(loader.Compile({}, {}), FAILED);
+    const auto calls = api_.GetCalls();
+    ASSERT_FALSE(calls.sessions.empty());
+    ASSERT_FALSE(calls.graphs.empty());
+    EXPECT_EQ(calls.sessions.back(), options);
+    EXPECT_EQ(calls.graphs.back(), options);
+  }
+}
+
+TEST_F(ModelInstanceTest, EmptyCompileOptionsCanRetryAcrossOverloads) {
+  EpairModelLoader loader(kModel);
+  api_.SetCompileGraphStatus(ge::FAILED);
+  EXPECT_EQ(loader.Compile({}, {}), FAILED);
+  api_.SetCompileGraphStatus(ge::SUCCESS);
+  ASSERT_EQ(loader.Compile({}), SUCCESS);
+  EXPECT_EQ(loader.Compile({}), FAILED);
+  const Options session{{"ge.constLifecycle", "session"}};
+  const auto calls = api_.GetCalls();
+  EXPECT_EQ(calls.sessions, (std::vector<Options>{session, session}));
+  EXPECT_EQ(calls.graphs, (std::vector<Options>{Options{}, Options{}}));
+}
+
 TEST_F(ModelInstanceTest, EmptyOptionsDefaultOnlyTheSessionConstantLifecycle) {
   ASSERT_EQ(Initialize({}), SUCCESS);
   {
@@ -411,6 +458,24 @@ TEST_F(ModelInstanceTest, LegacySummaryIsCapturedBeforeLoadAndPublishedOnlyOnSuc
   EXPECT_EQ(api_.GetCalls().summaries.size(), 1U);
 }
 
+TEST_F(ModelInstanceTest, AscendStringNamesOutliveTheLoaderAndSnapshot) {
+  ge::AscendString input("old input"), output("old output");
+  {
+    EpairModelLoader loader(kModel);
+    ModelInfoPtr info;
+    ASSERT_EQ(loader.GetModelInfo(info), SUCCESS);
+    ASSERT_EQ(info->GetInputName(0, input), SUCCESS);
+    ASSERT_EQ(info->GetOutputName(0, output), SUCCESS);
+    const char *borrowed = nullptr;
+    ASSERT_EQ(info->GetInputName(0, &borrowed), SUCCESS);
+    EXPECT_STREQ(borrowed, input.GetString());
+    ASSERT_EQ(info->GetOutputName(0, &borrowed), SUCCESS);
+    EXPECT_STREQ(borrowed, output.GetString());
+  }
+  EXPECT_STREQ(input.GetString(), "x");
+  EXPECT_STREQ(output.GetString(), "add");
+}
+
 TEST_F(ModelInstanceTest, ModelInfoPreservesOutputsOnErrors) {
   EpairModelLoader loader(kModel);
   ModelInfoPtr info;
@@ -423,6 +488,11 @@ TEST_F(ModelInstanceTest, ModelInfoPreservesOutputsOnErrors) {
   EXPECT_EQ(info->GetOutputName(1, &name), INVALID_PARAM);
   EXPECT_STREQ(name, "old");
   EXPECT_EQ(info->GetInputName(0, nullptr), INVALID_PARAM);
+  ge::AscendString owned("unchanged");
+  EXPECT_EQ(info->GetInputName(1, owned), INVALID_PARAM);
+  EXPECT_STREQ(owned.GetString(), "unchanged");
+  EXPECT_EQ(info->GetOutputName(1, owned), INVALID_PARAM);
+  EXPECT_STREQ(owned.GetString(), "unchanged");
   DataType dtype = ge::DT_INT32;
   EXPECT_EQ(info->GetInputDataType(1, dtype), INVALID_PARAM);
   EXPECT_EQ(dtype, ge::DT_INT32);

@@ -9,6 +9,8 @@
  */
 #include "backend/model_info.h"
 
+#include <new>
+
 #include "common/logging/logging.h"
 
 namespace td {
@@ -43,26 +45,49 @@ std::optional<gert::Shape> MaxShape(const std::vector<std::pair<int64_t, int64_t
 
 using Signatures = std::vector<detail::TensorSignature>;
 
+// 首次构图时保存名称。后续查询只复制 AscendString 句柄或借用快照中的字符指针。
+ge::AscendString MakeName(const std::string &name) {
+  ge::AscendString value(name.data(), name.size());
+  if (value.GetLength() != name.size()) {
+    throw std::bad_alloc();
+  }
+  return value;
+}
+
+bool IsValidIndex(const Signatures &tensors, size_t index) {
+  if (index >= tensors.size()) {
+    TDLOGE("Tensor index %zu out of range, count=%zu", index, tensors.size());
+    return false;
+  }
+  return true;
+}
+
+Status GetName(const Signatures &tensors, size_t index, ge::AscendString &name) {
+  if (!IsValidIndex(tensors, index)) {
+    return INVALID_PARAM;
+  }
+  name = tensors[index].name;
+  return SUCCESS;
+}
+
 Status GetName(const Signatures &tensors, size_t index, const char **name) {
   if (name == nullptr) {
     TDLOGE("Null tensor name output");
     return INVALID_PARAM;
   }
-  if (index >= tensors.size()) {
-    TDLOGE("Tensor index %zu out of range, count=%zu", index, tensors.size());
+  if (!IsValidIndex(tensors, index)) {
     return INVALID_PARAM;
   }
-  *name = tensors[index].name.c_str();
+  *name = tensors[index].name.GetString();
   return SUCCESS;
 }
 
 Status GetDataType(const Signatures &tensors, size_t index, DataType &dtype) {
-  if (index >= tensors.size()) {
-    TDLOGE("Tensor index %zu out of range, count=%zu", index, tensors.size());
+  if (!IsValidIndex(tensors, index)) {
     return INVALID_PARAM;
   }
   if (tensors[index].dtype == ge::DT_UNDEFINED) {
-    TDLOGE("Data type unavailable for tensor %s", tensors[index].name.c_str());
+    TDLOGE("Data type unavailable for tensor %s", tensors[index].name.GetString());
     return FAILED;
   }
   dtype = tensors[index].dtype;
@@ -70,14 +95,13 @@ Status GetDataType(const Signatures &tensors, size_t index, DataType &dtype) {
 }
 
 Status GetShape(const Signatures &tensors, size_t index, bool maximum, gert::Shape &shape) {
-  if (index >= tensors.size()) {
-    TDLOGE("Tensor index %zu out of range, count=%zu", index, tensors.size());
+  if (!IsValidIndex(tensors, index)) {
     return INVALID_PARAM;
   }
   const auto &tensor = tensors[index];
   const auto &value = maximum ? tensor.max_shape : tensor.shape;
   if (!value.has_value()) {
-    TDLOGE("%s shape unavailable for tensor %s", maximum ? "Maximum" : "Declared", tensor.name.c_str());
+    TDLOGE("%s shape unavailable for tensor %s", maximum ? "Maximum" : "Declared", tensor.name.GetString());
     return FAILED;
   }
   shape = *value;
@@ -87,11 +111,11 @@ Status GetShape(const Signatures &tensors, size_t index, bool maximum, gert::Sha
 
 void detail::ModelSignature::AddInput(const std::string &name, DataType dtype, const std::vector<int64_t> &dims,
                                       const std::vector<std::pair<int64_t, int64_t>> &ranges) {
-  inputs.push_back({name, dtype, DeclaredShape(dims), MaxShape(ranges)});
+  inputs.push_back({MakeName(name), dtype, DeclaredShape(dims), MaxShape(ranges)});
 }
 
 void detail::ModelSignature::AddOutput(const std::string &name, DataType dtype, const std::vector<int64_t> *dims) {
-  outputs.push_back({name, dtype, dims == nullptr ? std::nullopt : DeclaredShape(*dims), std::nullopt});
+  outputs.push_back({MakeName(name), dtype, dims == nullptr ? std::nullopt : DeclaredShape(*dims), std::nullopt});
 }
 
 ModelInfo::ModelInfo(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
@@ -103,6 +127,14 @@ size_t ModelInfo::GetNumInputs() const {
 
 size_t ModelInfo::GetNumOutputs() const {
   return impl_->signature.outputs.size();
+}
+
+Status ModelInfo::GetInputName(size_t index, ge::AscendString &name) const {
+  return GetName(impl_->signature.inputs, index, name);
+}
+
+Status ModelInfo::GetOutputName(size_t index, ge::AscendString &name) const {
+  return GetName(impl_->signature.outputs, index, name);
 }
 
 Status ModelInfo::GetInputName(size_t index, const char **name) const {

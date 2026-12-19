@@ -268,6 +268,10 @@ EpairModelLoader::EpairModelLoader(const char *archive_path) : impl_(MakeShared<
 
 EpairModelLoader::~EpairModelLoader() = default;
 
+Status EpairModelLoader::Compile(const Options &options) {
+  return Compile(options, options);
+}
+
 Status EpairModelLoader::Compile(const Options &session_options, const Options &graph_options) {
   TD_CHK_STATUS(GetInitStatus());
   return detail::InvokeModelApi("Compile", [&] { return impl_->Compile(session_options, graph_options); });

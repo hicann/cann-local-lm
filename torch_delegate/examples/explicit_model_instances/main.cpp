@@ -138,6 +138,10 @@ void CheckSignature(const td::EpairModelLoader &loader) {
   if (info->GetNumInputs() != 1 || info->GetNumOutputs() != 1) {
     throw std::runtime_error("expected one input and one output");
   }
+  ge::AscendString input_name, output_name;
+  CHECK_OK(info->GetInputName(0, input_name));
+  CHECK_OK(info->GetOutputName(0, output_name));
+  std::cout << "Model input " << input_name.GetString() << ", output " << output_name.GetString() << '\n';
   gert::Shape shape;
   gert::Shape max_shape;
   td::DataType dtype;
@@ -159,9 +163,9 @@ void RunModel(const char *path) {
     // 在调用方的 ACL Context 内准备流和缓冲区。保存这个 Context 供加载和工作线程使用。
     workers[0].Prepare(false);
     workers[1].Prepare(true);
-    const td::Options session_options{{"ge.session_device_id", "0"}};
-    const td::Options graph_options{{"ge.exec.static_model_ops_lower_limit", "-1"}, {"ge.topoSortingMode", "1"}};
-    CHECK_OK(loader.Compile(session_options, graph_options));
+    const td::Options options{
+        {"ge.session_device_id", "0"}, {"ge.exec.static_model_ops_lower_limit", "-1"}, {"ge.topoSortingMode", "1"}};
+    CHECK_OK(loader.Compile(options));
     td::CompiledOutputInfo summary;
     CHECK_OK(loader.GetCompiledOutputInfo(summary));
     if (summary.is_static_graph || !summary.output_shapes.empty()) {

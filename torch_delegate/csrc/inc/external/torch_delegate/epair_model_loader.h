@@ -49,6 +49,9 @@ class ModelInfo {
 
   size_t GetNumInputs() const;
   size_t GetNumOutputs() const;
+  /// 返回的名称可在模型快照释放后继续使用。
+  Status GetInputName(size_t index, ge::AscendString &name) const;
+  Status GetOutputName(size_t index, ge::AscendString &name) const;
   /// 名称由快照持有，调用方不得释放。最后一个快照引用释放后指针失效。
   Status GetInputName(size_t index, const char **name) const;
   Status GetOutputName(size_t index, const char **name) const;
@@ -105,7 +108,7 @@ using ModelInstancePtr = std::shared_ptr<ModelInstance>;
  * 应用初始化设备和 td::Initialize 后，可以选择单实例或显式实例方式。以下省略状态检查。
  * @code
  *   td::EpairModelLoader loader("/path/to/model.epair");
- *   loader.Compile(session_options, graph_options);
+ *   loader.Compile(options);
  *   td::ModelInstancePtr instance;
  *   loader.CreateInstance({}, stream, instance);
  *   instance->RunModelWithStreamAsync(stream, inputs, outputs);
@@ -127,6 +130,9 @@ class EpairModelLoader {
 
   EpairModelLoader(const EpairModelLoader &) = delete;
   EpairModelLoader &operator=(const EpairModelLoader &) = delete;
+
+  /// 等价于 Compile(options, options)。仅会话副本补入缺省的 ge.constLifecycle=session。
+  Status Compile(const Options &options);
 
   /// 准备首图。会话选项 ge.constLifecycle 默认为 session，调用方可覆盖。
   /// 其余会话和图选项分别原样传给 GeSession 和 AddGraph，后续实例复用相同配置。

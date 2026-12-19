@@ -158,7 +158,8 @@ build/release/executorch_npu_mm_session gemma4 \
   /tmp/gemma4/mm_pte/prefill/model.pte /tmp/gemma4/mm_pte/prefill/ascend.weights.package.ge_aot.ptd \
   /tmp/gemma4/mm_pte/decode/model.pte /tmp/gemma4/mm_pte/decode/ascend.weights.package.ge_aot.ptd \
   /tmp/gemma4/mm_demo/bins 0 gemma-session
-build/release/executorch_npu_mm_session gemma4demo <同上6个PTE/PTD> \
+build/release/executorch_npu_mm_session gemma4demo \
+  /tmp/gemma4/mm_pte/model.pte /tmp/gemma4/mm_pte/ascend.weights.package.ge_aot.ptd \
   /tmp/gemma4/mm_demo/bins 0 gemma-demo 32
 ```
 

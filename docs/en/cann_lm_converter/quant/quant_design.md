@@ -144,6 +144,8 @@ cann_local_lm/converter/quant_entry.py        ← facade, re-export run_auto_qua
 
 ### I/O Positioning
 
+`dopt_lm.common_tools.log.Logger` manages file handlers by name. Registering a duplicate name or removing an unknown name logs a warning and leaves the configuration unchanged. Removing a registered handler also closes its file.
+
 | File | Who reads | How |
 |------|------|--------|
 | `config.yaml` | `dopt_wrapper.py` (via `--optimize-config`) | Inside the lightweight tool subprocess, **not through converter-side .py** |

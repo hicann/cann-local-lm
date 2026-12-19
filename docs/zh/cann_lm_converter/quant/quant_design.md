@@ -144,6 +144,8 @@ cann_local_lm/converter/quant_entry.py        ← facade，re-export run_auto_qu
 
 ### I/O 定位
 
+`dopt_lm.common_tools.log.Logger` 按名称管理文件日志。重复注册同名处理器或移除未注册的处理器时，记录警告并保留现有配置。移除已注册的处理器时，同时关闭对应的文件。
+
 | 文件 | 谁读 | 怎么读 |
 |------|------|--------|
 | `config.yaml` | `dopt_wrapper.py`（via `--optimize-config`） | 轻量化工具 subprocess 内部，**不经 converter 侧 .py** |

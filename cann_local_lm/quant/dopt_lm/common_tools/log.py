@@ -26,7 +26,7 @@ class Logger(object):
 
         handlers = Logger.handlers
         if name in handlers:
-            Logger.logger.warning(f"{name} is registered yet")
+            logger.warning("%s is already registered", name)
             return
         fh = logging.FileHandler(file_path)
         fh.setLevel(logging.INFO)
@@ -39,9 +39,11 @@ class Logger(object):
 
         handlers = Logger.handlers
         if name not in handlers:
-            Logger.logger.warning(f"{name} is not registered")
+            logger.warning("%s is not registered", name)
             return
-        logger.removeHandler(handlers.pop(name))
+        handler = handlers.pop(name)
+        logger.removeHandler(handler)
+        handler.close()
 
     @staticmethod
     def logger(level, *msg):

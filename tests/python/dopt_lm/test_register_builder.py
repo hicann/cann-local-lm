@@ -161,6 +161,24 @@ def test_record_mode_and_visualize_distribution(tmp_path, monkeypatch):
     assert (tmp_path / "dist_others.txt").exists()
 
 
+def test_file_handler_registration_and_cleanup(tmp_path, caplog):
+    name = "unit_test_log"
+    Logger.add_file_handler(name, tmp_path / "first.log")
+    handler = Logger.handlers[name]
+    try:
+        with caplog.at_level(logging.WARNING):
+            Logger.add_file_handler(name, tmp_path / "second.log")
+            Logger.remove_file_handler("missing_handler")
+        assert "unit_test_log is already registered" in caplog.text
+        assert "missing_handler is not registered" in caplog.text
+        assert Logger.handlers[name] is handler
+        assert not (tmp_path / "second.log").exists()
+    finally:
+        Logger.remove_file_handler(name)
+    assert name not in Logger.handlers
+    assert handler.stream is None
+
+
 def test_logger_suppresses_nonzero_local_rank(monkeypatch, caplog):
     monkeypatch.setenv("LOCAL_RANK", "1")
     with caplog.at_level(logging.INFO):

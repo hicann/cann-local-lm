@@ -82,10 +82,12 @@ export TORCH_NPU_DIR=/path/to/libtorch_npu
 **Purpose**: controls whether the generated `.cpp`, `CMakeLists.txt`, and `.so` files are kept after online compilation completes.
 
 **Values**:
-- `1`: keep them under `${TORCH_DELEGATE_OUTPUT_DIR}/` (`./output_dir/` when `OUTPUT_DIR` is not set)
+
+- `1`: keep them under `${TORCH_DELEGATE_OUTPUT_DIR}/` (`./output_dir/` when `TORCH_DELEGATE_OUTPUT_DIR` is not set)
 - `0` or not set: do not keep (default); the temporary directory is cleaned up after compilation
 
 **Notes**:
+
 - When kept, the artifacts include `custom_op.cpp` (header contains the full g++ command in comments), `CMakeLists.txt`, and `libcust_opapi.so`
 - Mainly useful for debugging build issues or for cross-environment deployment
 

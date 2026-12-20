@@ -82,10 +82,12 @@ export TORCH_NPU_DIR=/path/to/libtorch_npu
 **作用**：控制在线编译完成后是否保留生成的 `.cpp`、`CMakeLists.txt`、`.so` 文件。
 
 **取值**：
-- `1`：保留到 `${TORCH_DELEGATE_OUTPUT_DIR}/` 下（未设置 `OUTPUT_DIR` 时为 `./output_dir/`）
+
+- `1`：保留到 `${TORCH_DELEGATE_OUTPUT_DIR}/` 下（未设置 `TORCH_DELEGATE_OUTPUT_DIR` 时为 `./output_dir/`）
 - `0` 或未设置：不保留（默认），编译后清理临时目录
 
 **说明**：
+
 - 保留时产物包含 `custom_op.cpp`（头部含完整g++命令注释）、`CMakeLists.txt`、`libcust_opapi.so`
 - 主要用于调试编译问题或跨环境部署
 

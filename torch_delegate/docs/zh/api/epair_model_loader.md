@@ -379,7 +379,7 @@ Status GetGEGraph(ge::Graph *graph) const
 <a id="table_get_ge_graph_ret"></a>
 | 参数名 | 类型 | 说明 |
 | --- | --- | --- |
-| - | td::Status | `td::SUCCESS`：获取成功<br>`td::FAILED`：初始化失败（归档解析或Graph构建失败）/ 内部Graph为空 / 拷贝失败<br>`td::INVALID_PARAM`：构造函数传入null路径 |
+| - | td::Status | `td::SUCCESS`：获取成功<br>`td::FAILED`：初始化失败（归档解析或Graph构建失败）/ 内部Graph为空 / 拷贝失败<br>`td::INVALID_PARAM`：构造函数传入null路径 / 初始化成功后传入空的 `graph` 输出指针 |
 
 #### 约束说明<a id="section_get_ge_graph_constraints"></a>
 

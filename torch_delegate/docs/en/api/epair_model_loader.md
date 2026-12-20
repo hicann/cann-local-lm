@@ -379,7 +379,7 @@ Status GetGEGraph(ge::Graph *graph) const
 <a id="table_get_ge_graph_ret"></a>
 | Parameter | Type | Description |
 | --- | --- | --- |
-| - | td::Status | `td::SUCCESS`: retrieval succeeded<br>`td::FAILED`: initialization failed (archive parsing or Graph construction failed) / internal Graph is empty / copy failed<br>`td::INVALID_PARAM`: a null path was passed to the constructor |
+| - | td::Status | `td::SUCCESS`: retrieval succeeded<br>`td::FAILED`: initialization failed (archive parsing or Graph construction failed) / internal Graph is empty / copy failed<br>`td::INVALID_PARAM`: a null path was passed to the constructor / a null `graph` output pointer was passed after successful initialization |
 
 #### Constraints<a id="section_get_ge_graph_constraints"></a>
 

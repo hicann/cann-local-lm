@@ -159,7 +159,7 @@ class EpairModelLoader {
    * @brief 编译并加载模型到指定流。
    * @param options 编译选项。
    * @param stream ACL 流指针，用于异步执行。
-   * @return 成功返回 Status::SUCCESS，失败返回对应错误码。
+   * @return 成功返回 td::SUCCESS，失败返回对应错误码。
    * @note 该方法组合了 Compile 和 Load 两个步骤。
    *       传入显式流前请先设置其 Context。加载失败后，TD 在该 Context 同步原流。
    *       同步失败须保留原流和 Context 供重试或析构。析构仍失败时原 Context 须保持到 Finalize 成功。
@@ -172,7 +172,7 @@ class EpairModelLoader {
    * @param inputs 输入张量列表, tensor 输入数据位于 Device 侧；SymInt/SymFloat/SymBool
    *               输入必须位于 Host 侧（否则返回 INVALID_PARAM）。
    * @param outputs 输出张量列表，用于存储计算结果，数据位于 Device 侧。
-   * @return 成功返回 Status::SUCCESS，失败返回对应错误码。
+   * @return 成功返回 td::SUCCESS，失败返回对应错误码。
    * @pre 必须先调用 CompileAndLoad 成功。
    * @note 本接口与 RunModel 互斥，同一模型不可混用：若同一实例已调用过
    *       RunModel，本接口将直接返回错误并打印明确日志提示互斥。
@@ -186,7 +186,7 @@ class EpairModelLoader {
    *               SymInt/SymFloat/SymBool 输入必须位于 Host 侧（否则返回 INVALID_PARAM）。
    * @param outputs 输出张量列表，调用方无需分配内存，执行完成后由 GE 自动分配
    *                Host 内存赋值返回。
-   * @return 成功返回 Status::SUCCESS，失败返回对应错误码。
+   * @return 成功返回 td::SUCCESS，失败返回对应错误码。
    * @pre 必须先调用 CompileAndLoad 成功。
    * @note 与 RunModelWithStreamAsync 不同，本接口返回时输出已可读取，
    *       无需再调用 aclrtSynchronizeStream 同步；本接口与 RunModelWithStreamAsync
@@ -199,7 +199,7 @@ class EpairModelLoader {
   /**
    * @brief 获取内部 GE Graph 的副本。
    * @param graph 输出参数，用于存储 GE Graph 的副本，必须非空。
-   * @return 成功返回 Status::SUCCESS，失败返回对应错误码。
+   * @return 成功返回 td::SUCCESS，失败返回对应错误码。
    * @pre 构造函数必须成功执行（模型初始化成功）。
    * @note 该方法通过拷贝返回内部 Graph 副本，可单独编译和执行。
    */
@@ -207,7 +207,7 @@ class EpairModelLoader {
 
   /**
    * @brief 获取构造初始化状态。
-   * @return 构造初始化成功返回 Status::SUCCESS，失败返回对应错误码。
+   * @return 构造初始化成功返回 td::SUCCESS，失败返回对应错误码。
    * @note 构造函数不抛出异常，初始化失败时可通过本方法查询具体错误码；
    *       初始化失败后继续调用其他方法均返回对应错误码。
    */

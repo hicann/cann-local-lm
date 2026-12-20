@@ -8,6 +8,7 @@
 import os
 import json
 import dataclasses
+from typing import Optional
 
 import torch.export
 from torch.export import ExportedProgram
@@ -53,7 +54,7 @@ def _torchair_dependency_error(exc: BaseException) -> RuntimeError:
 
 
 def export_to_epair(
-    ep: ExportedProgram, config: EpairConfig = EpairConfig()
+    ep: ExportedProgram, config: Optional[EpairConfig] = None
 ) -> EpairContents:
     """将 PyTorch ExportedProgram 转换为含 Ascend IR 注解的 EpairContents。
 
@@ -93,6 +94,8 @@ def export_to_epair(
         - 转换结果中的 ascend_ir.source 字段标识转换来源：
           "converter" 表示成功转换，空字符串表示 fallback 节点。
     """
+    if config is None:
+        config = EpairConfig()
     logger.info("Exporting ExportedProgram to epair...")
     with export_lock():
         lite_config = active_config()

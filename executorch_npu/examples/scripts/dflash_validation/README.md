@@ -63,7 +63,7 @@ NPU_RUN=/home/npuuser/dflash-run
 
 如需在设备上构建 runner，可从 CPU 端依次执行 `bash "$scripts/device.sh" source` 和 `bash "$scripts/device.sh" build`。源码默认传到 `$NPU_RUN/device-src/executorch_npu`，runner 默认构建到其 `build/release`。已有设备端源码时，可直接设置 `NPU_SRC` 为该机的 `executorch_npu` 目录并执行 `build`。`NPU_RUNNER_DIR` 可覆盖设备构建和运行目录，`NPU_VENV` 可指定设备上的 ExecuTorch 虚拟环境。[设备构建依赖](../../../docs/runtime.md)
 
-文本会话另需设备端的模型配置、分词器和 Transformers。在 CPU 端设置 `NPU_SRC` 或先执行 `source`，再设置 `NPU_MODEL_ROOT` 为设备端包含 `gemma-4-E2B-it` 或 `Qwen3.5-0.8B` 的目录，执行 `bash "$scripts/device.sh" smoke gemma`。直接在设备上使用 `text_smoke.sh` 时，设置该机的 `RUN` 和 `MODEL_ROOT`。脚本加载仓库的 `env.sh`，依次从 `RUNNER_DIR`、`CANN_ET_BUILD_DIR` 和模块的 `build/release` 查找 runner。`DEVICE_ID` 选择逻辑设备，省略时使用设备 1。
+文本会话另需设备端的模型配置、分词器和 Transformers（请按 [requirements-examples.txt](../../../requirements-examples.txt) 安装并对齐 `huggingface-hub<2.0`，避免混入 `huggingface-hub` 2.x 与 `transformers==5.17.0` 冲突导致导入报错）。在 CPU 端设置 `NPU_SRC` 或先执行 `source`，再设置 `NPU_MODEL_ROOT` 为设备端包含 `gemma-4-E2B-it` 或 `Qwen3.5-0.8B` 的目录，执行 `bash "$scripts/device.sh" smoke gemma`。直接在设备上使用 `text_smoke.sh` 时，设置该机的 `RUN` 和 `MODEL_ROOT`。脚本加载仓库的 `env.sh`，依次从 `RUNNER_DIR`、`CANN_ET_BUILD_DIR` 和模块的 `build/release` 查找 runner。`DEVICE_ID` 选择逻辑设备，省略时使用设备 1。
 
 ## 查看结果
 

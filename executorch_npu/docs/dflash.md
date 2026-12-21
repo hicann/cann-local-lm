@@ -4,6 +4,28 @@
 
 Gemma4 和 Qwen3.5 的 `export-pt2`、`export-pte` 和 `session` 默认使用普通推理，也可以显式指定 `--provider off`。需要 DFlash 时，在三个入口分别加上 `--provider dflash`。已有的普通 PTE/PTD 可以继续配合原会话命令使用。
 
+## 模型与草稿检查点获取
+
+在执行 `export-pt2 --provider dflash` 前，需要将**目标模型**与**配套的 DFlash / DFlash2 草稿检查点**（HuggingFace safetensors 格式，非 GGUF）预先下载到 CPU 导出机本地目录：
+
+| 模型系列 | 目标模型 | 配套草稿检查点（示例） | 草稿格式要求 |
+|---|---|---|---|
+| `gemma4` | [google/gemma-4-E2B-it](https://huggingface.co/google/gemma-4-E2B-it) | [rasyosef/gemma-4-E2B-it-dflash2](https://huggingface.co/rasyosef/gemma-4-E2B-it-dflash2) | DFlash2（`config.json` 含 `"speculators_model_type": "dflash2"`） |
+| `qwen3_5` | [Qwen/Qwen3.5-0.8B](https://huggingface.co/Qwen/Qwen3.5-0.8B) | [Moonlight556/Qwen3.5-0.8B-DFlash](https://huggingface.co/Moonlight556/Qwen3.5-0.8B-DFlash) | DFlash（`config.json` 含 `"dflash_config"`） |
+
+可使用仓库根目录自带的 `scripts/pull_models.sh`（基于 `git-lfs`）或 `hf download` 下载到本地目录，例如：
+
+```bash
+# 从 HuggingFace 下载（Gemma4 需先在 HuggingFace 页面同意许可并完成登录认证）
+hf download google/gemma-4-E2B-it --local-dir /path/to/models/gemma-4-E2B-it
+hf download rasyosef/gemma-4-E2B-it-dflash2 --local-dir /path/to/models/gemma-4-E2B-it-dflash
+
+hf download Qwen/Qwen3.5-0.8B --local-dir /path/to/models/Qwen3.5-0.8B
+hf download Moonlight556/Qwen3.5-0.8B-DFlash --local-dir /path/to/models/Qwen3.5-0.8B-DFlash
+```
+
+也可以从国内镜像或 ModelScope 获取同源权重，或使用同架构自训练的 DFlash / DFlash2 检查点；要求草稿检查点的 `hidden_size`、`vocab_size` 与目标层数与目标模型严格一致。捕获（`export-pt2`）阶段需要本地同时提供目标模型和草稿检查点；设备端运行（`session`）阶段只需目标模型配置、分词器和编译产物，无需草稿检查点。
+
 ## 导出和运行
 
 下面的 Gemma4 DFlash2 示例从仓库根目录开始，使用已加载 CANN 的导出环境。请将模型路径和 SoC 换成实际配置，为 DFlash 选择独立的输出目录。环境依赖见[模型导出](export.md)和[C++ 运行](runtime.md)。

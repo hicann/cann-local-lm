@@ -21,6 +21,11 @@ from typing import Any, Mapping
 from ..shared.compilation import compile_lock
 
 
+# Host-side bookkeeping files written by CANN/GE into ge.externalWeightDir.
+# They are not FileConstant payloads and must never be moved into PTD weights.
+_HOST_BOOKKEEPING_FILES = frozenset({"meta.json", "meta.lock"})
+
+
 class OfflineCompiler:
     """Lazily initialize one GE target and serialize its native operations."""
 
@@ -67,8 +72,9 @@ class OfflineCompiler:
         destination.mkdir(parents=True, exist_ok=True)
         for source in self._workspace.iterdir():
             # CANN's global weight directory also contains host-side bookkeeping.
-            # meta.json is not a FileConstant payload and must not enter PTD.
-            if source.name == "meta.json":
+            # meta.json and meta.lock are not FileConstant payloads and must not
+            # enter PTD.
+            if source.name in _HOST_BOOKKEEPING_FILES:
                 continue
             target = destination / source.name
             if target.exists():

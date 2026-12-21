@@ -176,7 +176,7 @@ ge.offline_compile.build_initialize({
 在 `build_model` 的图级选项中设置该目录。保存每个OM后，编译器将这次构建的
 权重转移到对应partition的 `weight/`，失败构建的残留文件也会清理。
 GE先完成finalization，再删除会话目录；不同method的权重不会混入后续产物。
-会话目录中的 `meta.json` 是CANN的宿主端索引，不是FileConstant张量，
+会话目录中的 `meta.json` 和 `meta.lock` 是CANN的宿主端簿记文件，不是FileConstant张量，
 转移权重时必须排除，不能写入PTD或登记为外置权重绑定。
 编译器不改变调用进程的工作目录和 `ASCEND_WORK_PATH`。
 

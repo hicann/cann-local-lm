@@ -175,8 +175,8 @@ During initialization, the session holds a dedicated `ge.externalWeightDir` temp
 setting this directory in the graph-level options of `build_model`. After each OM is saved, the compiler moves the weights from this build
 into the corresponding partition's `weight/`, and residual files from failed builds are also cleaned up.
 GE completes finalization first, and then the session directory is deleted; weights from different methods will not be mixed into subsequent artifacts.
-The `meta.json` in the session directory is CANN's host-side index, not a FileConstant tensor,
-and must be excluded when moving weights — it must not be written into the PTD or registered as an external weight binding.
+The `meta.json` and `meta.lock` in the session directory are CANN's host-side bookkeeping files, not FileConstant tensors,
+and must be excluded when moving weights — they must not be written into the PTD or registered as an external weight binding.
 The compiler does not change the calling process's working directory or `ASCEND_WORK_PATH`.
 
 Within the same process, the compilation entry point, compatibility patches, temporary environment variables, and GE operations share a single reentrant lock.

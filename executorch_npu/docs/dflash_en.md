@@ -4,6 +4,28 @@
 
 The Gemma4 and Qwen3.5 `export-pt2`, `export-pte` and `session` entry points default to ordinary decoding. You can also request it explicitly with `--provider off`. Pass `--provider dflash` to each stage to use DFlash. Existing ordinary PTE/PTD pairs continue to use the original session command.
 
+## Target and draft checkpoints
+
+Before running `export-pt2 --provider dflash`, download both the **target model** and its **paired DFlash / DFlash2 draft checkpoint** (HuggingFace safetensors format, not GGUF) to local directories on the CPU export host:
+
+| Family | Target model | Paired draft checkpoint (example) | Draft config requirement |
+|---|---|---|---|
+| `gemma4` | [google/gemma-4-E2B-it](https://huggingface.co/google/gemma-4-E2B-it) | [rasyosef/gemma-4-E2B-it-dflash2](https://huggingface.co/rasyosef/gemma-4-E2B-it-dflash2) | DFlash2 (`"speculators_model_type": "dflash2"` in `config.json`) |
+| `qwen3_5` | [Qwen/Qwen3.5-0.8B](https://huggingface.co/Qwen/Qwen3.5-0.8B) | [Moonlight556/Qwen3.5-0.8B-DFlash](https://huggingface.co/Moonlight556/Qwen3.5-0.8B-DFlash) | DFlash (`"dflash_config"` in `config.json`) |
+
+You can download the checkpoints using `hf download` or the repository's `scripts/pull_models.sh` (`git-lfs`), for example:
+
+```bash
+# Download from HuggingFace (Gemma4 requires accepting the license and authenticating on HuggingFace)
+hf download google/gemma-4-E2B-it --local-dir /path/to/models/gemma-4-E2B-it
+hf download rasyosef/gemma-4-E2B-it-dflash2 --local-dir /path/to/models/gemma-4-E2B-it-dflash
+
+hf download Qwen/Qwen3.5-0.8B --local-dir /path/to/models/Qwen3.5-0.8B
+hf download Moonlight556/Qwen3.5-0.8B-DFlash --local-dir /path/to/models/Qwen3.5-0.8B-DFlash
+```
+
+Equivalent mirrors (such as ModelScope) or custom-trained DFlash / DFlash2 checkpoints are also supported as long as the draft checkpoint matches the target model's `hidden_size`, `vocab_size`, and target layer count. Both target and draft checkpoints are required on CPU during capture (`export-pt2`); on-device `session` runs only need the target configuration, tokenizer, and compiled package.
+
 ## Export and run
 
 Start at the repository root with the CANN export environment active. This example pairs Gemma4 with its DFlash2 checkpoint. Set the paths and SoC for your machine and choose a separate output directory. See [Model export](export_en.md) and [C++ runtime](runtime_en.md) for environment setup.

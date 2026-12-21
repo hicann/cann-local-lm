@@ -9,8 +9,11 @@
 --extra-index-url https://download.pytorch.org/whl/cpu
 
 # Qwen and Gemma model definitions. Keep this aligned with the validated
-# version recorded in docs/supported_versions.md.
+# version recorded in docs/supported_versions.md. Transformers 5.17.0 requires
+# huggingface-hub>=1.5.0,<2.0; declare the upper bound explicitly so hub 2.x
+# does not break imports in existing environments.
 transformers==5.17.0
+huggingface-hub>=1.5.0,<2.0
 
 # MobileNetV2 model definition for the default Torch 2.11.0 profile. Other
 # supported Torch releases need the matching Torchvision version documented in

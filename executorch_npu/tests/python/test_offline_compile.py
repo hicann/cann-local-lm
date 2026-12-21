@@ -373,9 +373,13 @@ def test_session_metadata_is_not_packaged_as_a_weight(
         model = build_model(*args)
         workspace = Path(ge.global_options["ge.externalWeightDir"])
         (workspace / "meta.json").write_text('{"weight_file_path": "session metadata"}')
+        # CANN 9.3.0 also writes a 0-byte meta.lock bookkeeping file alongside
+        # meta.json.
+        (workspace / "meta.lock").write_bytes(b"")
         # File extensions do not identify tensor payloads; only CANN's reserved
-        # bookkeeping filename must be excluded.
+        # bookkeeping filenames must be excluded.
         (workspace / "opaque_weight.json").write_bytes(b"tensor-bytes")
+        (workspace / "opaque_weight.lock").write_bytes(b"tensor-bytes")
         return model
 
     monkeypatch.setattr(ge, "build_model", build_with_metadata)
@@ -386,5 +390,6 @@ def test_session_metadata_is_not_packaged_as_a_weight(
     assert {artifact.file_name for artifact in artifacts} == {
         "weight_0",
         "opaque_weight.json",
+        "opaque_weight.lock",
     }
     assert not list(Path(ge.global_options["ge.externalWeightDir"]).iterdir())

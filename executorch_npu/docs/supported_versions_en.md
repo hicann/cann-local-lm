@@ -14,6 +14,7 @@ the support scope.
 | torchao | `>=0.18.0,<0.19`, installed by ExecuTorch |
 | Torchvision | Matched to Torch, see the table below; required only for model examples |
 | Transformers | `5.17.0`; required only for the Qwen3.5 / Gemma4 examples, kept consistent with `requirements-examples.txt` |
+| tokenizers | `0.23.3`; the version required by Transformers `5.17.0` |
 | CMake | Backend build `>=3.24` |
 | C++ | C++17, currently validated with GCC 9.4 |
 | CANN | 9.1.0 and 9.2.0 validation environments |
@@ -28,14 +29,14 @@ explicitly install the CPU wheel from the official PyTorch CPU index. The defaul
 python -m pip install \
   --index-url https://download.pytorch.org/whl/cpu \
   "torch==2.11.0+cpu" "torchvision==0.26.0+cpu"
-python -m pip install "executorch==1.5.0"
+python -m pip install "executorch==1.5.0" "tokenizers==0.23.3"
 ```
 
 Additional dependencies for multimodal evaluation (`examples/common/mm_eval/`, `requirements-examples.txt`), pinned to the acceptance-run versions:
 
 ```bash
 python -m pip install "pyarrow==26.0.0" "soundfile==0.14.0" \
-  "opencv-python-headless==5.1.0" "sacrebleu==2.6.0"
+  "opencv-python-headless==5.1.0.95" "sacrebleu==2.6.0"
 ```
 
 Validated model dependency combinations:

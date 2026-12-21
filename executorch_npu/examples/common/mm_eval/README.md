@@ -5,33 +5,109 @@
 `eager`（NPU eager 参照）、`score`（计分与对比）、`run`（一键跑通 eager +
 PTE runner + 计分对比）四个子命令。
 
-> **前置依赖（Depends on PR #143）**：本评测套件直接调用 PR #143 提供的 `examples/{qwen3_5,gemma4}/export/*` 模块及 `build/release/executorch_npu_mm_session` 二进制，请在合入 PR #143 后使用。
-
-方案说明与通过标准见 `docs/design/multimodal/overview_for_test.md`（位于配套测试总览 PR）；判据与门禁定义见
-`docs/design/multimodal/README.md`（K3/C6）。
+评测套件依赖仓库内的多模态导出模块 `examples/{qwen3_5,gemma4}/export/*` 和
+runner 可执行文件 `executorch_npu_mm_session`。验收判据见
+[多模态设计说明](../../../docs/design/multimodal/README.md)（K3 / C6）。
 
 ## 使用流程
 
-```text
-1. 下载数据集（见下表）与模型，按现场修改并 source env.sh（模板见 env.sh.example）；
-   评测额外依赖：`pip install pyarrow==26.0.0 soundfile==0.14.0 opencv-python-headless==5.1.0 sacrebleu==2.6.0`
-   （已固定于 `requirements-examples.txt`）
-2. 准备确定性输入 bins（CPU）：
-   python3 ocrbench.py prepare --model qwen|gemma ...
-   python3 covost.py   prepare --split ende|xen ...
-   python3 mmmu.py     prepare --model qwen|gemma ...
-   python3 mvbench.py  prepare --model qwen|gemma ...
-3. 使用 `examples/{qwen3_5,gemma4}/export/mm_pt2*.py` 与 `mm_pte.py` 导出并编译 PTE；
-4. source env.sh 后一键执行端到端评测（eager 参照 + mm_session PTE 跑批 + score 对比）：
-   单图 OCRBench：python3 ocrbench.py run --model qwen|gemma
-   音频 CoVoST2 ：python3 covost.py   run
-   多图 MMMU    ：python3 mmmu.py     run --model qwen|gemma
-   视频 MVBench ：python3 mvbench.py  run --model qwen|gemma
-5. 产出位于 `$WORK_DIR`：`eager.txt`、`pte.txt` 与计分报告 `score_*.txt`。
+下面的命令都在 `executorch_npu/` 目录下执行。`MODEL_PATH`、`PTE_DIR`、
+`BINS_DIR`、`WORK_DIR` 等变量由 `env.sh` 提供。
+
+### 1. 准备环境
+
+```bash
+pip install -r requirements-examples.txt
+cp examples/common/mm_eval/env.sh.example env.sh    # 按现场路径修改
+source env.sh
+cmake --build build/release --target executorch_npu_mm_session
 ```
 
-所有脚本也支持单独调用 `prepare` / `eager` / `score` 子命令（`python3 <bench>.py <subcmd> --help` 查看全部参数）。
-NPU 工具链环境（`set_env.sh`、`PYTHONPATH`、`LD_LIBRARY_PATH`、`ACL_SOC_NAME` 等）由 `env.sh` 提供，模板见 `env.sh.example`。
+CMake 配置时需要打开 `-DEXECUTORCH_NPU_BUILD_RUNNER=ON`，否则没有
+`executorch_npu_mm_session` 这个构建目标。`env.sh` 需要加载 CANN 的
+`set_env.sh`，并设置 `ACL_SOC_NAME`。
+
+### 2. 准备输入
+
+```bash
+python3 examples/common/mm_eval/ocrbench.py prepare --model gemma --out $BINS_DIR/ocr
+python3 examples/common/mm_eval/covost.py   prepare --split ende  --out $BINS_DIR/covost
+python3 examples/common/mm_eval/mmmu.py     prepare --model qwen  --out $BINS_DIR/mmmu
+python3 examples/common/mm_eval/mvbench.py  prepare --model gemma --out $BINS_DIR/mvbench
+```
+
+数据集路径取自 `env.sh`，来源见下一节的表。首次使用可以加 `--limit 10`，
+只准备少量样本。每个基准的输出目录里有 `manifest.txt`、`meta.jsonl` 和
+`cases/`。
+
+### 3. 导出并编译 PTE
+
+按模型和基准选择对应的产物：
+
+```bash
+# Qwen3.5 单图（OCRBench）
+python -m examples.qwen3_5.export.mm_pt2 --model-path $MODEL_PATH --dynamic-vision \
+    --device npu:0 --output-dir $WORK_DIR/qwen_image
+python -m examples.qwen3_5.export.mm_pte --pt2-dir $WORK_DIR/qwen_image --output-dir $WORK_DIR/qwen_image/pte
+
+# Qwen3.5 多图、视频（MMMU、MVBench）
+python -m examples.qwen3_5.export.mm_multi_pt2 --model-path $MODEL_PATH \
+    --device npu:0 --output-dir $WORK_DIR/qwen_multi
+python -m examples.qwen3_5.export.mm_pte --pt2-dir $WORK_DIR/qwen_multi --output-dir $WORK_DIR/qwen_multi/pte
+
+# Gemma4 单图、音频（OCRBench、CoVoST2）
+python -m examples.gemma4.export.mm_pt2 --model-path $MODEL_PATH --with-scatter-prefill --with-audio \
+    --max-seq-len 2048 --device npu:0 --output-dir $WORK_DIR/gemma_2048
+python -m examples.gemma4.export.mm_pte --pt2-dir $WORK_DIR/gemma_2048 --output-dir $WORK_DIR/gemma_2048/pte
+
+# Gemma4 多图、视频（MMMU、MVBench）
+python -m examples.gemma4.export.mm_pt2 --model-path $MODEL_PATH --with-scatter-prefill \
+    --max-seq-len 4096 --device npu:0 --output-dir $WORK_DIR/gemma_4096
+python -m examples.gemma4.export.mm_pte --pt2-dir $WORK_DIR/gemma_4096 --output-dir $WORK_DIR/gemma_4096/pte
+```
+
+编译输出的目录里有 `model.pte` 和 `ascend.weights.package.ge_aot.ptd`，
+评测时把 `PTE_DIR` 指向这个目录。
+
+### 4. 运行评测
+
+```bash
+python3 examples/common/mm_eval/ocrbench.py run --model gemma    # 单图
+python3 examples/common/mm_eval/covost.py   run                  # 音频
+python3 examples/common/mm_eval/mmmu.py     run --model qwen     # 多图
+python3 examples/common/mm_eval/mvbench.py  run --model gemma    # 视频
+```
+
+`run` 依次完成 eager 参照、runner 批处理和计分对比。`PTE_DIR`、`BINS_DIR`、
+`WORK_DIR` 取自 `env.sh`，也可以用 `--pte-dir`、`--bins-dir`、`--work-dir`
+逐个指定。只想跑少量样本时加 `--limit 10`。
+
+### 5. 查看结果
+
+结果写在 `WORK_DIR` 下：
+
+| 文件 | 内容 |
+|---|---|
+| `score_pte.txt` | PTE 的得分，以及与 eager 的得分差、逐条一致率 |
+| `score_eager.txt` | eager 参照的得分 |
+| `pte.txt` | runner 输出的 token 序列 |
+| `eager.txt` | eager 参照输出的 token 序列 |
+
+### 分步执行
+
+排查问题时可以分开运行。`eager` 把 token 序列写到标准输出，需要保存到文件：
+
+```bash
+B=examples/common/mm_eval; M=$BINS_DIR/mmmu/manifest.txt; META=$BINS_DIR/mmmu/meta.jsonl
+python3 $B/mmmu.py eager --model gemma --manifest $M > $WORK_DIR/eager.txt
+build/release/executorch_npu_mm_session gemma4batch $PTE_DIR/model.pte \
+    $PTE_DIR/ascend.weights.package.ge_aot.ptd $M 0 mm-eval 64 1,106,50 512 > $WORK_DIR/pte.txt
+python3 $B/mmmu.py score --tokens $WORK_DIR/pte.txt --meta $META --compare $WORK_DIR/eager.txt
+```
+
+上面 runner 的调用形式属于 Gemma4。Qwen3.5 使用 `batch` 模式，结束符为
+`248044`，并且没有最后的窗口参数。各子命令的全部参数用
+`python3 <脚本> <子命令> --help` 查看。
 
 ## 数据集来源
 

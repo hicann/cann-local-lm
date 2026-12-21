@@ -13,6 +13,9 @@
 # huggingface-hub>=1.5.0,<2.0; declare the upper bound explicitly so hub 2.x
 # does not break imports in existing environments.
 transformers==5.17.0
+# Version required by transformers==5.17.0; ExecuTorch's pytorch-tokenizers
+# pulls an unpinned tokenizers.
+tokenizers==0.23.3
 huggingface-hub>=1.5.0,<2.0
 
 # MobileNetV2 model definition for the default Torch 2.11.0 profile. Other
@@ -28,5 +31,5 @@ torchvision==0.26.0+cpu
 # sampling — both influence reported scores.
 pyarrow==26.0.0
 soundfile==0.14.0
-opencv-python-headless==5.1.0
+opencv-python-headless==5.1.0.95
 sacrebleu==2.6.0

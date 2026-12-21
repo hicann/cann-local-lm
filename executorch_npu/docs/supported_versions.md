@@ -14,6 +14,7 @@ ExecuTorch 1.5.0是ExecuTorch-NPU首个支持的正式发布版本。更早版�
 | torchao | `>=0.18.0,<0.19`，由ExecuTorch安装 |
 | Torchvision | 与Torch对应，见下表；仅模型示例需要 |
 | Transformers | `5.17.0`；仅Qwen3.5 / Gemma4示例需要，与 `requirements-examples.txt` 保持一致 |
+| tokenizers | `0.23.3`；Transformers `5.17.0` 要求的版本 |
 | CMake | Backend构建 `>=3.24` |
 | C++ | C++17，当前验证使用GCC 9.4 |
 | CANN | 9.1.0、9.2.0验证环境 |
@@ -28,14 +29,14 @@ PyTorch官方CPU index显式安装CPU wheel。默认profile为：
 python -m pip install \
   --index-url https://download.pytorch.org/whl/cpu \
   "torch==2.11.0+cpu" "torchvision==0.26.0+cpu"
-python -m pip install "executorch==1.5.0"
+python -m pip install "executorch==1.5.0" "tokenizers==0.23.3"
 ```
 
 多模态评测（`examples/common/mm_eval/`，`requirements-examples.txt`）额外依赖，钉验收跑批版本：
 
 ```bash
 python -m pip install "pyarrow==26.0.0" "soundfile==0.14.0" \
-  "opencv-python-headless==5.1.0" "sacrebleu==2.6.0"
+  "opencv-python-headless==5.1.0.95" "sacrebleu==2.6.0"
 ```
 
 已验证的模型依赖组合：

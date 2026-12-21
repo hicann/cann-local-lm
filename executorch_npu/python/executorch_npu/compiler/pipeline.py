@@ -26,6 +26,7 @@ from ..passes import (
     lower_edge_copy_ops,
     lower_edge_ops_to_aten,
     lower_static_split_with_sizes_copy,
+    remove_assert_async_nodes,
 )
 from ..shared.compilation import compile_lock
 from ..shared.diagnostics import diagnostic, external_call, log_memory
@@ -73,6 +74,8 @@ def compile_partition(
         # caller sees the misuse instead of a downstream fx2ge conversion error.
         reject_delegated_graph(edge_program, specs.method_name, specs.delegate_index)
         lower_edge_ops_to_aten(edge_program)
+        # Asserts from newer PyTorch have no GE converter; drop them before lowering.
+        remove_assert_async_nodes(edge_program)
         lower_static_split_with_sizes_copy(edge_program)
         lower_edge_copy_ops(edge_program)
         folded_casts = fold_scalar_constant_casts(edge_program)

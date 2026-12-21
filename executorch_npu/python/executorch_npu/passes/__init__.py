@@ -7,6 +7,7 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 """Graph rewrites applied before torch-delegate conversion."""
 
+from .assert_pass import remove_assert_async_nodes
 from .edge_copy_pass import lower_edge_copy_ops
 from .edge_ops_pass import lower_edge_ops_to_aten
 from .scalar_constant_cast_pass import fold_scalar_constant_casts
@@ -18,4 +19,5 @@ __all__ = [
     "lower_edge_copy_ops",
     "lower_edge_ops_to_aten",
     "lower_static_split_with_sizes_copy",
+    "remove_assert_async_nodes",
 ]

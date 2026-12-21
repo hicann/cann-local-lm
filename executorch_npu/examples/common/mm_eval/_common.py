@@ -409,45 +409,69 @@ def normalize_open(text: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
+def _reads_as_article(text: str, end: int, letter: str) -> bool:
+    """Whether a matched lowercase letter is the article or the pronoun."""
+    return letter in ("a", "i") and re.match(r"\s+[a-z]", text[end:]) is not None
+
+
+# "answer is B", "The answer: B", "Final answer = (B)".
+_ANSWER_CUE = re.compile(
+    r"(?i:(?:final\s+)?answer)\s*(?:is\b|[:=])[:\s]*\**\s*\(?([A-Za-z])\)?(?![A-Za-z])"
+)
+_OPTION_CUE = re.compile(
+    r"(?i:(?:option|choice))\s*(?i:is|:|=|be)?\s*\**\s*\(?([A-Za-z])\)?(?![A-Za-z])"
+)
+# A lone answer letter, optionally wrapped in brackets or markdown bold markers.
+_LEADING_LETTER = re.compile(
+    r"^\**\s*\(?([A-Za-z])\)?(?:[\.\,\:\)\-](?:\*|\s|$)|\**\s*$)"
+)
+_STANDALONE_LETTER = re.compile(r"\b([A-J])\b")
+
+
 def extract_choice(text: str, options: list) -> str | None:
     n = len(options)
     valid = LETTERS[:n]
     t = text.strip()
-    hits = [
-        h
-        for h in re.findall(
-            r"(?i:(?:final\s+)?answer\s+is)[:\s]*\**\s*\(?([A-J])\)?(?![A-Za-z])",
-            t,
-        )
-        if h in valid
-    ]
-    if hits:
-        return hits[-1]
-    m = re.search(
-        r"(?i:(?:option|choice))\s*(?i:is|:|=|be)?\s*\**\s*\(?([A-J])\)?(?![A-Za-z])",
-        t,
-    )
-    if m and m.group(1) in valid:
-        return m.group(1)
-    m = re.match(r"^\**\s*\(?([A-J])\)?(?:[\.\,\:\)\-](?:\*|\s|$)|\**\s*$)", t)
-    if m and m.group(1) in valid:
-        return m.group(1)
+    for pattern in (_ANSWER_CUE, _OPTION_CUE):
+        for m in reversed(list(pattern.finditer(t))):
+            letter = m.group(1).upper()
+            if letter in valid and not _reads_as_article(t, m.end(), m.group(1)):
+                return letter
+    m = _LEADING_LETTER.match(t)
+    if m and m.group(1).upper() in valid:
+        return m.group(1).upper()
     low = t.lower()
     for i in sorted(range(n), key=lambda idx: -len(str(options[idx]))):
         o = str(options[i]).lower().strip()
         if not o:
             continue
-        if len(o) <= 3 or o.isalnum():
+        if o.isdigit():
+            # A digit option is not part of a longer number such as "5.5" or "14".
+            if re.search(rf"(?<![\w.]){re.escape(o)}(?!\.?\d)", low):
+                return LETTERS[i]
+        elif len(o) <= 3 or o.isalnum():
             if re.search(rf"(?<!\w){re.escape(o)}(?!\w)", low):
                 return LETTERS[i]
         elif o in low:
             return LETTERS[i]
-    found = [f for f in re.findall(r"\b([A-J])\b", t) if f in valid]
-    if len(found) == 1 and not re.match(r"^A\s+[a-z]", t):
-        return found[0]
-    if len(found) > 1:
-        return found[-1]
-    return None
+    # Without a cue, a letter that opens the output and is followed by an
+    # explanation is the answer; otherwise the last standalone letter is.
+    # An article or pronoun that opens the sentence is not a choice.
+    found = [
+        m
+        for m in _STANDALONE_LETTER.finditer(t)
+        if m.group(1) in valid
+        and not (
+            m.start() == 0
+            and m.group(1) in ("A", "I")
+            and re.match(r"\s+[a-z]", t[m.end() :])
+        )
+    ]
+    if not found:
+        return None
+    if found[0].start() == 0 and re.match(r"\s*[a-z(]", t[found[0].end() :]):
+        return found[0].group(1)
+    return found[-1].group(1)
 
 
 def predict_mc_one(

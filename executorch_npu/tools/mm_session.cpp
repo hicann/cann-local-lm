@@ -1500,8 +1500,24 @@ int RunGemma4Batch(int argc, char **argv) {
                 << " s2=" << s2 << " k=" << k_img << "\n";
       return 1;
     }
-    positions_data.resize(static_cast<size_t>(s_total));
-    std::iota(positions_data.begin(), positions_data.end(), static_cast<int64_t>(0));
+    if (multi_line) {
+      // A multi-image line carries the host-built positions in its last path field.
+      const std::vector<uint8_t> stored_positions = ReadFile(toks[5]);
+      if (stored_positions.size() != static_cast<size_t>(s_total) * sizeof(int64_t)) {
+        std::cerr << "MM_BATCH_ERROR id=" << case_id << " reason=positions_bin\n";
+        return 1;
+      }
+      positions_data.resize(static_cast<size_t>(s_total));
+      std::memcpy(positions_data.data(), stored_positions.data(), stored_positions.size());
+      if (std::any_of(positions_data.begin(), positions_data.end(),
+                      [&](int64_t position) { return position < 0 || position >= kv_capacity; })) {
+        std::cerr << "MM_BATCH_ERROR id=" << case_id << " reason=positions_range\n";
+        return 1;
+      }
+    } else {
+      positions_data.resize(static_cast<size_t>(s_total));
+      std::iota(positions_data.begin(), positions_data.end(), static_cast<int64_t>(0));
+    }
     FillGemmaMasks(s_total, kv_capacity, window, mask_meta->scalar_type(), &sliding_data, &mask_data);
     auto prefill_out = ExecuteGemma4Prefill(*mods.prefill, prefill_scatter, prefill_native, multi_line, before_data,
                                             after_data, s1, s2, s_total, k_img, kv_capacity, mask_meta->scalar_type(),

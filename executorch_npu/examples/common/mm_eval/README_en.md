@@ -2,44 +2,117 @@
 
 Self-contained evaluation toolkit covering four multimodal benchmarks
 (single-image OCRBench, audio CoVoST2, multi-image MMMU, video MVBench):
-**one file per benchmark**, each exposing four subcommands — `prepare`
+**one file per benchmark**, each exposing four subcommands: `prepare`
 (deterministic dataset preparation), `eager` (NPU eager reference),
 `score` (metric computation and comparison), and `run` (end-to-end eager +
 PTE runner + score comparison).
 
-> **Prerequisite (Depends on PR #143)**: This suite imports `examples/{qwen3_5,gemma4}/export/*` and invokes `build/release/executorch_npu_mm_session` introduced by PR #143.
-
-See `docs/design/multimodal/overview_for_test_en.md` (companion test-overview PR) for test plans and pass
-criteria, and `docs/design/multimodal/README_en.md` (K3/C6) for gate
-definitions.
+The suite builds on the in-repo multimodal export modules
+`examples/{qwen3_5,gemma4}/export/*` and on the runner executable
+`executorch_npu_mm_session`. Acceptance criteria are defined in the
+[multimodal design notes](../../../docs/design/multimodal/README_en.md) (K3 / C6).
 
 ## Workflow
 
-```text
-1. Download datasets (see table below) and model weights, adapt env.sh from
-   env.sh.example, and run `source env.sh`.
-   Extra evaluation dependencies:
-   `pip install pyarrow==26.0.0 soundfile==0.14.0 opencv-python-headless==5.1.0 sacrebleu==2.6.0`
-   (pinned in `requirements-examples.txt`).
-2. Prepare deterministic binary inputs (CPU):
-   python3 ocrbench.py prepare --model qwen|gemma ...
-   python3 covost.py   prepare --split ende|xen ...
-   python3 mmmu.py     prepare --model qwen|gemma ...
-   python3 mvbench.py  prepare --model qwen|gemma ...
-3. Export and compile the PTE via `examples/{qwen3_5,gemma4}/export/mm_pt2*.py`
-   and `mm_pte.py`.
-4. After `source env.sh`, run end-to-end evaluation (eager + mm_session PTE + score):
-   Single image (OCRBench): python3 ocrbench.py run --model qwen|gemma
-   Audio (CoVoST2)        : python3 covost.py   run
-   Multi-image (MMMU)     : python3 mmmu.py     run --model qwen|gemma
-   Video (MVBench)        : python3 mvbench.py  run --model qwen|gemma
-5. Outputs are written to `$WORK_DIR`: `eager.txt`, `pte.txt`, and `score_*.txt`.
+Run every command below from the `executorch_npu/` directory. `MODEL_PATH`,
+`PTE_DIR`, `BINS_DIR` and `WORK_DIR` come from `env.sh`.
+
+### 1. Set up the environment
+
+```bash
+pip install -r requirements-examples.txt
+cp examples/common/mm_eval/env.sh.example env.sh    # edit the paths
+source env.sh
+cmake --build build/release --target executorch_npu_mm_session
 ```
 
-Each subcommand (`prepare`, `eager`, `score`, `run`) can also be invoked
-independently; run `python3 <bench>.py <subcmd> --help` for full options.
-NPU toolchain variables (`set_env.sh`, `PYTHONPATH`, `LD_LIBRARY_PATH`,
-`ACL_SOC_NAME`, etc.) are supplied by `env.sh` (template: `env.sh.example`).
+CMake must be configured with `-DEXECUTORCH_NPU_BUILD_RUNNER=ON`; otherwise the
+`executorch_npu_mm_session` target does not exist. `env.sh` has to load the CANN
+`set_env.sh` and set `ACL_SOC_NAME`.
+
+### 2. Prepare the inputs
+
+```bash
+python3 examples/common/mm_eval/ocrbench.py prepare --model gemma --out $BINS_DIR/ocr
+python3 examples/common/mm_eval/covost.py   prepare --split ende  --out $BINS_DIR/covost
+python3 examples/common/mm_eval/mmmu.py     prepare --model qwen  --out $BINS_DIR/mmmu
+python3 examples/common/mm_eval/mvbench.py  prepare --model gemma --out $BINS_DIR/mvbench
+```
+
+Dataset locations come from `env.sh`; sources are listed in the next section.
+Add `--limit 10` for a quick run on a few samples. Each output directory holds
+`manifest.txt`, `meta.jsonl` and `cases/`.
+
+### 3. Export and compile the PTE
+
+Pick the artifact that matches the model and the benchmark:
+
+```bash
+# Qwen3.5 single image (OCRBench)
+python -m examples.qwen3_5.export.mm_pt2 --model-path $MODEL_PATH --dynamic-vision \
+    --device npu:0 --output-dir $WORK_DIR/qwen_image
+python -m examples.qwen3_5.export.mm_pte --pt2-dir $WORK_DIR/qwen_image --output-dir $WORK_DIR/qwen_image/pte
+
+# Qwen3.5 multi-image and video (MMMU, MVBench)
+python -m examples.qwen3_5.export.mm_multi_pt2 --model-path $MODEL_PATH \
+    --device npu:0 --output-dir $WORK_DIR/qwen_multi
+python -m examples.qwen3_5.export.mm_pte --pt2-dir $WORK_DIR/qwen_multi --output-dir $WORK_DIR/qwen_multi/pte
+
+# Gemma4 single image and audio (OCRBench, CoVoST2)
+python -m examples.gemma4.export.mm_pt2 --model-path $MODEL_PATH --with-scatter-prefill --with-audio \
+    --max-seq-len 2048 --device npu:0 --output-dir $WORK_DIR/gemma_2048
+python -m examples.gemma4.export.mm_pte --pt2-dir $WORK_DIR/gemma_2048 --output-dir $WORK_DIR/gemma_2048/pte
+
+# Gemma4 multi-image and video (MMMU, MVBench)
+python -m examples.gemma4.export.mm_pt2 --model-path $MODEL_PATH --with-scatter-prefill \
+    --max-seq-len 4096 --device npu:0 --output-dir $WORK_DIR/gemma_4096
+python -m examples.gemma4.export.mm_pte --pt2-dir $WORK_DIR/gemma_4096 --output-dir $WORK_DIR/gemma_4096/pte
+```
+
+Each compiled directory contains `model.pte` and
+`ascend.weights.package.ge_aot.ptd`; point `PTE_DIR` at it for evaluation.
+
+### 4. Run the evaluation
+
+```bash
+python3 examples/common/mm_eval/ocrbench.py run --model gemma    # single image
+python3 examples/common/mm_eval/covost.py   run                  # audio
+python3 examples/common/mm_eval/mmmu.py     run --model qwen     # multi-image
+python3 examples/common/mm_eval/mvbench.py  run --model gemma    # video
+```
+
+`run` performs the eager reference, the runner batch and the score comparison
+in sequence. `PTE_DIR`, `BINS_DIR` and `WORK_DIR` are read from `env.sh` and
+can be overridden with `--pte-dir`, `--bins-dir` and `--work-dir`. Add
+`--limit 10` to run a few samples only.
+
+### 5. Read the results
+
+The results are written to `WORK_DIR`:
+
+| File | Content |
+|---|---|
+| `score_pte.txt` | PTE score, score delta against eager and item-level agreement |
+| `score_eager.txt` | Score of the eager reference |
+| `pte.txt` | Token sequences emitted by the runner |
+| `eager.txt` | Token sequences emitted by the eager reference |
+
+### Running the steps separately
+
+Use this when investigating a problem. `eager` writes the token sequences to
+stdout, so redirect them to a file:
+
+```bash
+B=examples/common/mm_eval; M=$BINS_DIR/mmmu/manifest.txt; META=$BINS_DIR/mmmu/meta.jsonl
+python3 $B/mmmu.py eager --model gemma --manifest $M > $WORK_DIR/eager.txt
+build/release/executorch_npu_mm_session gemma4batch $PTE_DIR/model.pte \
+    $PTE_DIR/ascend.weights.package.ge_aot.ptd $M 0 mm-eval 64 1,106,50 512 > $WORK_DIR/pte.txt
+python3 $B/mmmu.py score --tokens $WORK_DIR/pte.txt --meta $META --compare $WORK_DIR/eager.txt
+```
+
+The runner invocation above is the Gemma4 form. Qwen3.5 uses `batch` mode with
+end-of-sequence id `248044` and without the trailing window argument. Run
+`python3 <script> <subcommand> --help` for the full option list.
 
 ## Datasets
 

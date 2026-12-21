@@ -74,6 +74,43 @@ def test_extract_choice_word_boundaries_no_false_positives() -> None:
     assert common.extract_choice("The count is 2.", num_opts) == "B"
 
 
+def test_extract_choice_lowercase_and_explanations() -> None:
+    common = _load_mm_eval_module("_common")
+    opts = ["w", "x", "y", "z"]
+    # A lowercase letter is the same choice as its uppercase form.
+    for text in ("b", "b.", "(b)", "answer is b"):
+        assert common.extract_choice(text, opts) == "B"
+    # The article and the pronoun are still not choices.
+    assert common.extract_choice("answer is a dog.", opts) is None
+    assert common.extract_choice("I think B is right.", opts) == "B"
+    # Letters quoted in an explanation are not the answer.
+    for text in (
+        "B because A is wrong.",
+        "B (A is wrong).",
+        "The answer: B because A and C are wrong.",
+        "Final answer: B (A is incorrect).",
+    ):
+        assert common.extract_choice(text, opts) == "B"
+    # Letters mentioned before the answer are not the answer.
+    for text in (
+        "Between A and B, I choose B.",
+        "Since C is wrong, B.",
+        "Not A, it is B.",
+    ):
+        assert common.extract_choice(text, opts) == "B"
+
+
+def test_extract_choice_digit_options_are_whole_numbers() -> None:
+    common = _load_mm_eval_module("_common")
+    opts = ["1", "2", "3", "4", "5"]
+    assert common.extract_choice("The value is 5.5", opts) is None
+    assert common.extract_choice("pi is 3.14", opts) is None
+    assert common.extract_choice("The answer is 5.", opts) == "E"
+    with_decimal = ["1", "2", "3", "4", "5", "5.5"]
+    assert common.extract_choice("The value is 5.5", with_decimal) == "F"
+    assert common.extract_choice("The answer is 5.", with_decimal) == "E"
+
+
 def test_covost_tokenize_13a_and_empty_audio() -> None:
     covost = _load_mm_eval_module("covost")
     toks = covost._tokenize_13a("Hello, world.")

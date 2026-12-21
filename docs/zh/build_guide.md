@@ -202,11 +202,14 @@ unzip -o /tmp/torch_npu_whl/torch_npu-*.whl 'torch_npu/dynamo/torchair/*' -d /tm
 # 拷到 P1 venv site-packages，目录名改为 torchair
 cp -r /tmp/torch_npu_extracted/torch_npu/dynamo/torchair \
   $VENV/lib/$PY_VER/site-packages/torchair
+
+# 补 torchair 运行时依赖（从 whl 拷贝同样不会带依赖；缺失时下方校验报 ModuleNotFoundError: No module named 'packaging'）
+$VENV/bin/pip install packaging cloudpickle -i https://repo.huaweicloud.com/repository/pypi/simple
 ```
 
 > 两种方式产出的 torchair 含相同的 `.so`（`_torchair.so`/`_npu_graph_executor.so` 等），差异在编译环境：方式 A 从源码编译（链本机 CANN），方式 B 用 torch_npu 官方构建。converter venv 不装 torch_npu。
 >
-> **方式 A 补依赖**：`--no-deps` 跳过了 torchair 声明的运行时依赖（`protobuf`/`decorator`/`psutil`/`scipy` 通常已由 CANN site-packages 或 torch 自动拉入，但 `packaging`/`cloudpickle` 需手动补——`torchair/__init__.py` 首行即 `from packaging import version`，缺失会导致 `ModuleNotFoundError`）。若不愿逐个补，也可 `pip install -r scripts/requirements-p1.txt` 一次性装齐。
+> **两种方式都需补运行时依赖**：`pip install packaging cloudpickle`（或 `pip install -r scripts/requirements-p1.txt` 一次装齐）。
 
 ### 校验
 
@@ -415,7 +418,6 @@ pip install torchaudio==2.9.0 --force-reinstall --no-deps --user   # 匹配 torc
 
 OHOS工具链cmake传递的冗余flag，**无害**，不影响编译结果。
 
-
 ### Q9: kirin平台模型调试工具
 
 [model_run_tool](https://kiri-obs.obs.cn-north-4.myhuaweicloud.com/Cann%20Large%20Model%20Foundation%208.5.0.rc003/CANN-Kit-tools-7.0.1.0.run) 详细使用说明请./model_run_tool -h 。
@@ -426,13 +428,12 @@ OHOS工具链cmake传递的冗余flag，**无害**，不影响编译结果。
 ### Q11 量化场景必须设置自定义融合算子
 `ASCEND_CUSTOM_OPP_PATH`、`ASCEND_GE_PY_PASS_PATH` 当前配套版本的量化算子仅支持`FRACTAL_Z`格式，权重转换和重排需在CPU侧去实现。
 
-
 ## 相关文件
 
 - `build.sh` — 根构建入口（`--pkg` 全量构建 + `-u` UT）
 - `scripts/build.sh` — 日常开发构建入口（subcommand调度）
 - `scripts/cann_lm_compile/build.conf` — 版本号 + 路径默认值
-- `scripts/set_env.sh` — converter+compile统一env
+- `scripts/cann_lm_compile/set_env.sh` — converter+compile统一env
 - `scripts/cann_lm_compile/build_cpp.sh` — C++ 构建
 - `scripts/cann_lm_compile/package_run.sh` — 打 `.run` 包
 - [env_dependencies.md](env_dependencies.md) — 环境依赖说明

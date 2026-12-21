@@ -41,7 +41,7 @@ source /opt/cann-local-lm/set_env.sh --npu
 $CONVERTER_PYTHON -m cann_local_lm.converter.cann_lm_converter \
   --hf-path "$GEMMA4_HF_PATH" \
   --output-dir epair_gemma4 \
-  --mode prefill-decode --target-soc Ascend910B
+  --mode prefill-decode --target-soc Ascend910_9362
 ```
 
 - 纯 embeddings（`--use-embeddings` 默认 True）：embed_tokens + PLE 查表外置到 host，图内不含。
@@ -51,18 +51,19 @@ $CONVERTER_PYTHON -m cann_local_lm.converter.cann_lm_converter \
 ### 2. 编译 epair → OM
 
 ```bash
-source /opt/cann-local-lm/set_env.sh   # 设 GE_FUSION_SWITCH_FILE + SOC_VERSION
+export SOC_VERSION=Ascend910_9362        # 包内 set_env.sh 默认 KirinX90，A3 需先设
+source /opt/cann-local-lm/set_env.sh     # 设 GE_FUSION_SWITCH_FILE 等
 
+mkdir -p epair_gemma4/prefill epair_gemma4/decode
 /opt/cann-local-lm/cann_lm_compile \
   epair_gemma4/prefill_ep_json_with_ascend_ir.json \
   epair_gemma4/weight_info.json \
-  epair_gemma4/prefill
+  epair_gemma4/prefill/prefill            # → epair_gemma4/prefill/prefill.om
 
 /opt/cann-local-lm/cann_lm_compile \
   epair_gemma4/decode_ep_json_with_ascend_ir.json \
   epair_gemma4/weight_info.json \
-  epair_gemma4/decode
-# → prefill/prefill.om + decode/decode.om
+  epair_gemma4/decode/decode               # → epair_gemma4/decode/decode.om
 ```
 
 > 编译结束后可能看到 `Aborted` 报错——这是 GE 库已知问题，不影响结果。检查 `.om` 文件存在即成功。
@@ -70,19 +71,21 @@ source /opt/cann-local-lm/set_env.sh   # 设 GE_FUSION_SWITCH_FILE + SOC_VERSION
 ### 3. 查看 OM 算子/I/O
 
 ```bash
-atc --mode=1 --om=prefill/prefill.om --json=/tmp/om.json   # OM→JSON
-atc --mode=6 --om=prefill/prefill.om                        # model info
+atc --mode=1 --om=epair_gemma4/prefill/prefill.om --json=/tmp/om.json   # OM→JSON
+atc --mode=6 --om=epair_gemma4/prefill/prefill.om                        # model info
 ```
 
 ### 4. NPU 出字验证
 
 ```bash
-source /opt/cann-local-lm/set_env.sh --npu
+source /opt/cann-local-lm/set_env.sh --npu      # 自动探测 DOPT_PYTHON、DEVICE=npu
+export PYTHONPATH=<仓根>:${ASCEND_HOME_PATH}/python/site-packages:${PYTHONPATH:-}   # runner 需 import cann_local_lm / acl
 
 cd examples/test_converter/export_llm_model/om_npu_verify
 PREFILL_OM=epair_gemma4/prefill/prefill.om \
 DECODE_OM=epair_gemma4/decode/decode.om \
-HF="$GEMMA4_HF_PATH" \
+HOST_WEIGHTS_INFO=epair_gemma4/host_weights_info.json \
+HF="$GEMMA4_HF_PATH" PREFILL_SEQ=64 \
 $DOPT_PYTHON run_gemma4_gen.py "Hello, my name is"
 ```
 
@@ -96,7 +99,8 @@ $DOPT_PYTHON run_gemma4_gen.py "Hello, my name is"
 ### 单 OM vs eager 验证
 
 ```bash
-GEMMA4_OM=<om_path> HF="$GEMMA4_HF_PATH" $DOPT_PYTHON run_gemma4_om.py
+# OM 为 --mode single 导出（seq_len 固定 64）；脚本默认 SEQ=8，须显式对齐
+GEMMA4_OM=<om_path> HF="$GEMMA4_HF_PATH" SEQ=64 $DOPT_PYTHON run_gemma4_om.py
 ```
 
 - OM logits vs eager logits maxdiff < 1.0 → MATCH（运行机制正确）
@@ -188,21 +192,21 @@ prompt 基串：`The quick brown fox jumps over the lazy dog. `（11 tok/重复�
 
 ```bash
 source /home/developer/Ascend/cann/set_env.sh
-export PYTHONPATH=/mnt/workspace/CANN-LM_5883:${PYTHONPATH:-}
-export LD_LIBRARY_PATH=/opt/buildtools/python-3.12.9/lib:${LD_LIBRARY_PATH}
+source /opt/cann-local-lm/set_env.sh --npu
+export PYTHONPATH=<仓根>:${ASCEND_HOME_PATH}/python/site-packages:${PYTHONPATH:-}
 export HF=<gemma-4-E2B-it 路径>
 export PREFILL_OM=<ring prefill.om>  DECODE_OM=<ring decode.om>
 export PREFILL_SEQ=64  MAX_NEW=10
 cd examples/test_converter/export_llm_model/om_npu_verify
 
 # case1 <64 (单 chunk)
-python3 run_gemma4_gen.py "$(python3 -c "print('The quick brown fox jumps over the lazy dog. '*5)")"
+$DOPT_PYTHON run_gemma4_gen.py "$($DOPT_PYTHON -c "print('The quick brown fox jumps over the lazy dog. '*5)")"
 # case2 >64 (多 chunk)
-python3 run_gemma4_gen.py "$(python3 -c "print('The quick brown fox jumps over the lazy dog. '*8)")"
+$DOPT_PYTHON run_gemma4_gen.py "$($DOPT_PYTHON -c "print('The quick brown fox jumps over the lazy dog. '*8)")"
 # case3 >576 (ring wrap)
-python3 run_gemma4_gen.py "$(python3 -c "print('The quick brown fox jumps over the lazy dog. '*60)")"
+$DOPT_PYTHON run_gemma4_gen.py "$($DOPT_PYTHON -c "print('The quick brown fox jumps over the lazy dog. '*60)")"
 # case4 >2048 (full KV 溢出)
-python3 run_gemma4_gen.py "$(python3 -c "print('The quick brown fox jumps over the lazy dog. '*210)")"
+$DOPT_PYTHON run_gemma4_gen.py "$($DOPT_PYTHON -c "print('The quick brown fox jumps over the lazy dog. '*210)")"
 ```
 
 **临界点说明**：

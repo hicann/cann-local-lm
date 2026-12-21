@@ -432,3 +432,7 @@ def main():
 
 if __name__ == "__main__":
     main()
+    # 结果已全部输出，直接退出。
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)

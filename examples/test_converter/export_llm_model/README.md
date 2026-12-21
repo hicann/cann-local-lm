@@ -34,6 +34,11 @@ SOC_VERSION=Ascend910_9362 GE_EXTERNAL_WEIGHT=2 bash run_e2e_pipeline.sh \
 bash run_e2e_pipeline.sh --check-env --model-type gemma4 --hf-path "/path/to/gemma-4-E2B-it"
 ```
 
+> 环境变量（一般无需设置，脚本自动探测）：
+>
+> - `CONVERTER_PYTHON`：① 导出用的 P1 venv python，默认 `deps/torch-delegate/.venv/bin/python`（按 [构建指南](../../../docs/zh/build_guide.md) Part 1 在 `deps/` 下构建 torch-delegate 产生；若直接在 `torch_delegate/` 目录构建，用 `export CONVERTER_PYTHON=$PWD/torch_delegate/.venv/bin/python` 指过去即可）。
+> - `DOPT_PYTHON`：③ 出字 / 量化 Step A 用的、装了 torch_npu 的系统 python。未设置时自动探测；探测失败时 ③ 跳过并提示重跑命令。
+
 ## 跑端到端
 
 ```bash

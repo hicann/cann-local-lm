@@ -17,15 +17,15 @@
 # 前置: 先 source CANN set_env.sh (设 ASCEND_HOME_PATH)。
 #
 # 用法: source scripts/cann_lm_compile/set_env.sh
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "${SCRIPT_DIR}/_env_common.sh" || return 1 2>/dev/null || exit 1   # 校验 ASCEND_HOME_PATH + 通用变量
+_CANN_LM_ENV_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "${_CANN_LM_ENV_DIR}/_env_common.sh" || return 1 2>/dev/null || exit 1   # 校验 ASCEND_HOME_PATH + 通用变量
 
 # ── converter 用 ──
 export TORCH_DELEGATE_HOME="${TORCH_DELEGATE_HOME}"
 # CONVERTER_PYTHON: 尊重外部预置 (whl 模式用户设自己 venv); 否则从 TORCH_DELEGATE_HOME/.venv 派生
 export CONVERTER_PYTHON="${CONVERTER_PYTHON:-${TORCH_DELEGATE_HOME}/.venv/bin/python}"
 export TORCH_DELEGATE_ENABLE_FALLBACK_CODEGEN=0
-export ASCEND_SLOG_PRINT_TO_STDOUT=1   # GE 详细日志 (定位 not registered 等)
+export ASCEND_SLOG_PRINT_TO_STDOUT="${ASCEND_SLOG_PRINT_TO_STDOUT:-0}"
 
 # ── compile 用 ──
 # 环境变量说明 (与发布包 set_env.sh 语义一致, 区别仅在插件目录取自源码树):
@@ -71,18 +71,14 @@ esac
 #   无 stubs, 幂等 (重复 lib64 无害, 最前者优先). ──
 export LD_LIBRARY_PATH="${ASCEND_HOME_PATH}/lib64:${LD_LIBRARY_PATH:-}"
 
-# ── cann_local_lm 自定位 PYTHONPATH (反查 P1 venv site-packages; compile 不用 python, 无影响) ──
-_CANN_LM_SITE=""
+# ── PYTHONPATH: 仓根 (P2 侧脚本 import cann_local_lm 用); P1 venv 的 site-packages 不进 PYTHONPATH,
+#    否则用系统 python 跑的 dopt 子进程会先 import 到 venv 里的 torch ──
 if [[ -x "${CONVERTER_PYTHON}" ]]; then
-    _CANN_LM_SITE=$("${CONVERTER_PYTHON}" -c "import sysconfig; print(sysconfig.get_path('purelib'))" 2>/dev/null)
-    if [[ -n "${_CANN_LM_SITE}" && -d "${_CANN_LM_SITE}/cann_local_lm" ]]; then
-        if [[ ":${PYTHONPATH:-}:" != *":${_CANN_LM_SITE}:"* ]]; then
-            export PYTHONPATH="${_CANN_LM_SITE}:${PYTHONPATH:-}"
-        fi
-    else
-        _CANN_LM_SITE=""
-        echo "[set_env] warning: cann_local_lm 未装于 P1 venv; 跑 bash scripts/build.sh deps" >&2
-    fi
+    "${CONVERTER_PYTHON}" -c "import cann_local_lm" 2>/dev/null \
+        || echo "[set_env] warning: cann_local_lm 未装于 P1 venv; 跑 bash build.sh deps" >&2
+fi
+if [[ ":${PYTHONPATH:-}:" != *":${PROJECT_ROOT}:"* ]]; then
+    export PYTHONPATH="${PROJECT_ROOT}:${PYTHONPATH:-}"
 fi
 
 echo "[set_env] converter+compile 统一 env (真 CANN, 无 stubs)"

@@ -78,7 +78,11 @@ cmd_check() {
   # ── 可选 (仅量化需 NPU 加速时需要, converter/compile 不依赖) ──
   echo "  可选 (仅量化 NPU 加速):"
   if [[ -x "${DOPT_PYTHON:-}" ]]; then _ok "P2 ${DOPT_PYTHON} (量化 NPU 加速用)"; else _ng "P2 python ${DOPT_PYTHON:-<未设>} (可选, 仅量化 NPU 加速时需; 见 docs/build_guide.md)"; fi
-  if [[ -x "${DOPT_PYTHON:-}" ]] && "${DOPT_PYTHON}" -c "import torch_npu" 2>/dev/null; then _ok "torch_npu (P2, 量化 NPU 加速用)"; else _ng "torch_npu (可选, 仅量化需 NPU 加速时装; converter/compile 不需)"; fi
+   # P2 python 探测：PYTHONPATH 不含 P1 venv 的 site-packages
+   _P1_SITE=""; [[ -x "${CONVERTER_PYTHON:-}" ]] && _P1_SITE="$("${CONVERTER_PYTHON}" -c "import sysconfig; print(sysconfig.get_path('purelib'))" 2>/dev/null || true)"
+   _PP_NO_P1="$(echo "${PYTHONPATH:-}" | tr ':' '\n' | grep -v -x -F "${_P1_SITE}" | paste -sd: -)"
+   if [[ -x "${DOPT_PYTHON:-}" ]] && PYTHONPATH="${_PP_NO_P1}" "${DOPT_PYTHON}" -c "import torch_npu" 2>/dev/null; then _ok "torch_npu (P2, 量化 NPU 加速用)"; else _ng "torch_npu (可选, 仅量化需 NPU 加速时装; converter/compile 不需; 排查: PYTHONPATH= ${DOPT_PYTHON:-python3} -c 'import torch_npu')"; fi
+   unset _P1_SITE _PP_NO_P1
   set -e
   echo ""
   if [[ $fail -eq 0 ]]; then _ok "基底齐 (converter+compile ①② 必需项就绪; ③ NPU 量化加速为可选)"; else _ng "缺 ${fail} 项必需项 (按提示补)"; return 1; fi

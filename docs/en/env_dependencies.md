@@ -204,10 +204,11 @@ This section is the aggregate group for **runtime tasks that use torch_npu/NPU**
 | Component | Version | Local verified | Source |
 |------|------|---------|------|
 | **python** | 3.12.9 | 3.12.9 ✓ | `/opt/buildtools/python-3.12.9/bin/python3` |
-| **torch** | 2.9.0+cpu | pending verification | pre-installed (currently 2.7.1+cpu, needs upgrade) |
-| **torch_npu** | 2.9.0.post8 | pending verification | currently 2.7.1.post4 (TorchNPU 26.0.0), needs upgrade to 2.9.0.post8 (TorchNPU 26.1.1, paired with CANN 9.3.0, see compatibility table above) |
-| torchvision | 0.22.1 | — | pre-installed (optional) |
-| torchaudio | 2.9.0 | pending verification | `pip install torchaudio==2.9.0 --force-reinstall --no-deps --user` (matches torch 2.9.0, installs to `~/.local/` shadowing the system old version) |
+| **torch** | 2.9.0+cpu | 2.9.0+cpu ✓ | pre-installed old version (e.g. 2.7.1+cpu) must be upgraded: `pip install torch==2.9.0 --index-url https://download.pytorch.org/whl/cpu --user` (installs to `~/.local/`) |
+| **torch_npu** | 2.9.0.post8 | pending verification | currently 2.7.1.post4 (TorchNPU 26.0.0), needs upgrade to 2.9.0.post8 (TorchNPU 26.1.1, paired with CANN 9.3.0, see compatibility table above); use 2.9.0.post9 (TorchNPU 26.2.0) on a CANN 9.2.0 host |
+| torchvision | 0.24.0 | 0.24.0 ✓ | pairs with torch 2.9.0: `pip install torchvision==0.24.0 --no-deps --user --index-url https://download.pytorch.org/whl/cpu` (no `+cpu` wheel for this version on aarch64) |
+| torchaudio | 2.9.0 | 2.9.0 ✓ | `pip install torchaudio==2.9.0 --force-reinstall --no-deps --user` (matches torch 2.9.0, installs to `~/.local/` shadowing the system old version) |
+| datasets | ≥3 | 3.6.0 ✓ | top-level import in the dopt GPTQ entry `train.py` (calibration-set loading); missing → `No module named 'datasets'`: `pip install datasets --user` (listed in `scripts/requirements-p2.txt`) |
 
 **NPU device**: this machine has 2 Ascend910 cards (64GB HBM), `npu-smi` 25.5.5
 
@@ -218,15 +219,16 @@ This section is the aggregate group for **runtime tasks that use torch_npu/NPU**
 - During detection, LD prepends the candidate python's `<prefix>/lib` + CANN lib64 (prevents loading an old libpython that mis-computes site-packages)
 - No change needed when switching machines: a new machine with a torch_npu-capable python in the candidate paths or PATH is auto-detected
 
-**⚠️ Three P2 pitfalls** (from the triple binding above + verification):
+**⚠️ Five P2 pitfalls** (from the triple binding above + verification):
 
 1. **CANN version compatibility**: torch_npu 2.9.0.post8 (TorchNPU 26.1.1) nominally pairs with **CANN 9.3.0**, matching this machine's runtime CANN 9.3.0 — no version mismatch risk.
 2. **torch_npu version**: 2.9.0.post8 (TorchNPU 26.1.1) includes `npu_chunk_gated_delta_rule` (available from ≥2.7.1.post8 / TorchNPU 26.1.0+), no missing operators.
-3. **torchaudio version match**: torchaudio must match the torch version (torchaudio 2.9.0 ↔ torch 2.9.0). If versions mismatch (e.g. system has torchaudio 2.11.0 + torch 2.9.0), `import torchaudio` reports `undefined symbol: torch_library_impl`. Fix:
+3. **torchaudio version match**: torchaudio must match the torch version (torchaudio 2.9.0 ↔ torch 2.9.0). If versions mismatch (e.g. system has torchaudio 2.11.0 + torch 2.9.0), `import torchaudio` reports `undefined symbol: torch_library_impl`. Fix: `pip install torchaudio==2.9.0 --force-reinstall --no-deps --user` (installs to `~/.local/`)
 
-```bash
-pip install torchaudio==2.9.0 --force-reinstall --no-deps --user   # install to ~/.local/, shadowing the system old version
-```
+4. **torch: use the `+cpu` wheel from the official CPU index**: `pip install torch==2.9.0 --index-url https://download.pytorch.org/whl/cpu`. The Linux aarch64 `torch==2.11.0`–`2.13.0` wheels on PyPI / the Huawei Cloud pypi mirror are CUDA builds (`+cu130`); `import torch_npu` then fails with `Duplicated key 'pinned_reserve_segment_size_mb'`.
+
+5. **torchvision pairs with torch** (torch 2.9.0 ↔ torchvision 0.24.0):
+`pip install torchvision==0.24.0 --no-deps --user --index-url https://download.pytorch.org/whl/cpu`
 
 **Another P2 environment pitfall** (`build_guide.md` Q8):
 - **`_ctypes` undefined symbol / `No module named 'torch_npu'` (actually installed)**: A clean shell sourcing CANN leaves LD without the python `<prefix>/lib` → loads the system's old libpython. Fix: prepend `/opt/buildtools/python-3.12.9/lib` to `LD_LIBRARY_PATH` (`_env_common.sh` already auto-derives and persistently prepends it)

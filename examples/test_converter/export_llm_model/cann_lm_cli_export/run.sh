@@ -26,11 +26,14 @@ source "$PROJECT_ROOT/scripts/cann_lm_compile/set_env_export.sh"
 
 PYTHON="${CONVERTER_PYTHON}"
 
-# model -> HF path 映射 (由调用方 export 必填; 无机器默认)
-declare -A HF_PATHS=(
-  [gemma4]="${GEMMA4_HF_PATH:?请 export GEMMA4_HF_PATH=<gemma4 model dir>}"
-  [qwen3_5]="${QWEN3_5_HF_PATH:?请 export QWEN3_5_HF_PATH=<qwen3.5 model dir>}"
-)
+# model -> HF path（由调用方 export；只要求实际导出的模型）
+hf_path_of() {
+  case "$1" in
+    gemma4)  echo "${GEMMA4_HF_PATH:-}" ;;
+    qwen3_5) echo "${QWEN3_5_HF_PATH:-}" ;;
+    *)       echo "" ;;
+  esac
+}
 
 MODE="${MODE:-single}"
 DTYPE="${DTYPE:-}"   # 空=converter 按 --target-soc 派生 (Ascend→bf16, Kirin→fp16); float16/float32 覆盖
@@ -41,16 +44,23 @@ MODELS="${1:-gemma4 qwen3_5}"
 cd "${ROOT_DIR}"
 
 for m in ${MODELS}; do
-  [[ -n "${HF_PATHS[$m]:-}" ]] || { echo "[✗] unknown model '${m}', available: ${!HF_PATHS[*]}"; exit 1; }
+  HF_PATH="$(hf_path_of "${m}")"
+  if [[ -z "${HF_PATH}" ]]; then
+    case "${m}" in
+      gemma4|qwen3_5) echo "[✗] 未设 ${m^^}_HF_PATH (请 export ${m^^}_HF_PATH=<model dir>)" ;;
+      *) echo "[✗] unknown model '${m}', available: gemma4 qwen3_5" ;;
+    esac
+    exit 1
+  fi
   echo ""
   echo "========================================"
   echo " cann_lm_converter.py: ${m}"
-  echo "   HF:    ${HF_PATHS[$m]}"
+  echo "   HF:    ${HF_PATH}"
   echo "   mode:  ${MODE}  dtype: ${DTYPE}${NUM_LAYERS:+  layers: ${NUM_LAYERS}}"
   echo "========================================"
   out="${ROOT_DIR}/epair_${m}"
   rm -rf "${out}"
-  args=(--hf-path "${HF_PATHS[$m]}" --output-dir "${out}")
+  args=(--hf-path "${HF_PATH}" --output-dir "${out}")
   [[ -n "${DTYPE:-}" ]] && args+=(--dtype "${DTYPE}")
   if [[ "${MODE}" == "prefill-decode" ]]; then
     args+=(--mode prefill-decode)

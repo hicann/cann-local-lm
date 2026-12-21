@@ -22,15 +22,23 @@ MODEL="${1:-simple}"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# ── 环境设置 (从已安装的 .run 包) ──
+# ── 环境设置: 已安装的 .run 包, 或源码仓 (scripts/cann_lm_compile/set_env.sh + build/cann_lm_compile) ──
 CANN_LOCAL_LM="${CANN_LOCAL_LM:-/opt/cann-local-lm}"
+PROJECT_ROOT="$(cd "${ROOT_DIR}/../../.." && pwd)"
 source "$HOME/Ascend/cann/set_env.sh"
-source "${CANN_LOCAL_LM}/set_env.sh"
+DEFAULT_PYTHON="${PROJECT_ROOT}/deps/torch-delegate/.venv/bin/python"
+if [[ -f "${CANN_LOCAL_LM}/set_env.sh" ]]; then
+  source "${CANN_LOCAL_LM}/set_env.sh"
+  COMPILE_BIN="${CANN_LOCAL_LM}/cann_lm_compile"
+else
+  source "${PROJECT_ROOT}/scripts/cann_lm_compile/set_env.sh"
+  COMPILE_BIN="${PROJECT_ROOT}/build/cann_lm_compile"
+fi
+[[ -x "${DEFAULT_PYTHON}" ]] || DEFAULT_PYTHON="/path/to/venv/bin/python"
 export TORCH_DEVICE_BACKEND_AUTOLOAD=0
-export CONVERTER_PYTHON="${CONVERTER_PYTHON:-/path/to/venv/bin/python}"
+export CONVERTER_PYTHON="${CONVERTER_PYTHON:-${DEFAULT_PYTHON}}"
 
 PYTHON="${CONVERTER_PYTHON}"
-COMPILE_BIN="${CANN_LOCAL_LM}/cann_lm_compile"
 
 phase() { echo ""; echo "==== $1 ===="; }
 ok()   { echo "  [✓] $1"; }
@@ -70,7 +78,7 @@ print(f"[✓] torch {torch.__version__}")
 for m in ("torchair", "torch_delegate", "cann_local_lm"):
     print(f"[{'✓' if u.find_spec(m) else '✗'}] {m} {'importable' if u.find_spec(m) else 'MISSING'}")
 PY
-[[ -x "${COMPILE_BIN}" ]] || die "cann_lm_compile 不存在: ${COMPILE_BIN} (先装 .run 包)"
+[[ -x "${COMPILE_BIN}" ]] || die "cann_lm_compile 不存在: ${COMPILE_BIN} (装 .run 包, 或源码仓 bash build.sh cpp)"
 ok "cann_lm_compile: ${COMPILE_BIN}"
 
 # =========================================================
@@ -93,8 +101,9 @@ phase "OM 编译 (cann_lm_compile: epair → OM)"
   "${EPAIR_DIR}/${MODEL}" 2>&1 | grep -vE "^\[INFO\]" || true
 
 OM_FILE="${EPAIR_DIR}/${MODEL}.om"
+[[ -f "${OM_FILE}" ]] || OM_FILE="${EPAIR_DIR}/${MODEL}.omc"   # Kirin 链路产物为 .omc
 if [[ -f "${OM_FILE}" ]]; then
-  ok "${MODEL}.om ($(ls -lh "${OM_FILE}" | awk '{print $5}'))"
+  ok "$(basename "${OM_FILE}") ($(ls -lh "${OM_FILE}" | awk '{print $5}'))"
 else
   die "${OM_FILE} 未产出 (见上方日志)"
 fi

@@ -6,8 +6,8 @@
 
 | 文件 | 作用 |
 |------|------|
-| `run.sh` | source 环境后循环调 `cann_lm_converter.py` 导出两模型,再调 `verify.py` |
-| `verify.py` | 检查每个 `epair_<model>/` 目录产物:ep_json / model_config / weight_info / weights_*.bin / tokenizer |
+| `run.sh` | source 环境后循环调 `cann_lm_converter.py` 导出指定模型(默认两模型),再调 `verify.py`;只要求实际导出模型的 `*_HF_PATH` |
+| `verify.py` | 检查导出目录产物:ep_json(节点数/ascend_ir 标注) / model_config / weight_info(当前 `blobs`/`graphs` 结构) / weights_*.bin / tokenizer。默认查 `epair_<model>/`,`--out-dir <dir>` 或直接传目录可校验任意导出产物 |
 
 ## 用法
 
@@ -38,10 +38,10 @@ NUM_LAYERS=5 MODE=prefill-decode bash run.sh gemma4
 | `MODE` | `single` | `single`(一张形状特化图) 或 `prefill-decode`(prefill+decode 两图) |
 | `DTYPE` | `bfloat16` | 两模型原生 bfloat16 |
 | `NUM_LAYERS` | (空=全部) | 只导出前 N 层(`--num-layers`),截断 `model.model.layers`,不改 `config.num_hidden_layers` |
-| `GEMMA4_HF_PATH` | (必填) | gemma4 HF 模型目录;`run.sh` 内映射到 `[gemma4]` |
-| `QWEN3_5_HF_PATH` | (必填) | qwen3.5 HF 模型目录 |
+| `GEMMA4_HF_PATH` | 导出 gemma4 时必填 | gemma4 HF 模型目录;只跑 `run.sh qwen3_5` 时无需设置 |
+| `QWEN3_5_HF_PATH` | 导出 qwen3_5 时必填 | qwen3.5 HF 模型目录;只跑 `run.sh gemma4` 时无需设置 |
 
-> `run.sh` 已 `source $PROJECT_ROOT/scripts/set_env_export.sh`(① converter 基底),自动设好 `CONVERTER_PYTHON`(=.venv/bin/python)、`PYTHONPATH`、stubs `LD_LIBRARY_PATH` 等;HF 路径由调用方必填 export。
+> `run.sh` 已 `source scripts/cann_lm_compile/set_env_export.sh`(① converter 基底),自动设好 `CONVERTER_PYTHON`(=.venv/bin/python)、`PYTHONPATH`、stubs `LD_LIBRARY_PATH` 等;HF 路径由调用方按需 export(仅要求实际导出的模型)。
 
 > `--use-embeddings` 默认 **True**（纯 embeddings，图外查表；CLI 自带，`run.sh` 未暴露开关）。要图内查表直接调 `cann_lm_converter.py ... --no-use-embeddings`。`--mode` 默认 `prefill-decode`（CLI）；`run.sh` 的 `MODE` 默认 `single`（快测）。
 
@@ -97,7 +97,7 @@ qwen3.5 的 linear attention 层(GatedDeltaNet)原本用纯 torch `torch_chunk_g
 ```
 epair_<model>/
 ├── ep_json_with_ascend_ir.json   # torch.export 序列化 + ascend_ir 标注 (GE 转换后)
-├── weight_info.json              # 权重索引 {weights_0.bin: [{name, offset, size}, ...]}
+├── weight_info.json              # 权重索引 {blobs: {h_<hash>: {bin, offset, size, ...}}, graphs: {prefill|decode: {param: h_<hash>}}}
 ├── weights_0.bin                 # 权重数据 (bfloat16 → view(int16) 打包; 不含 embed_tokens 查表权重)
 ├── model_config.json             # {model_type, config: {...}, hf_config: {...}, use_embeddings}
 ├── tokenizer.json                # 从 HF 复制
@@ -111,24 +111,40 @@ epair_<model>/
 
 ## 验证项
 
-`verify.py` 检查:
+`run.sh` 导出完成后会自动调用 `verify.py`;也可单独运行(在仓根执行,`$VENV` 为 converter venv):
 
-1. `ep_json_with_ascend_ir.json` 存在且 JSON 可解析
+```bash
+# 校验 run.sh 的默认产物目录 epair_gemma4 / epair_qwen3_5(缺省=全部模型)
+$VENV/bin/python3 examples/test_converter/export_llm_model/cann_lm_cli_export/verify.py gemma4
+
+# 校验任意导出目录(converter --output-dir 的产物),两种写法等价
+$VENV/bin/python3 examples/test_converter/export_llm_model/cann_lm_cli_export/verify.py \
+  --out-dir examples/test_converter/export_llm_model/om_npu_verify/epair_gemma4_pd
+$VENV/bin/python3 examples/test_converter/export_llm_model/cann_lm_cli_export/verify.py \
+  examples/test_converter/export_llm_model/om_npu_verify/epair_gemma4_pd
+```
+
+退出码 0 = 全部 `[OK]`,1 = 有 `[FAIL]`。`verify.py` 检查:
+
+1. `ep_json_with_ascend_ir.json` 存在且 JSON 可解析,节点数取自 `graph_module.graph.nodes`(须 > 0),并统计带 `ascend_ir` 标注的节点数
 2. `model_config.json` 存在,`config` 子键含 `model_type/hidden_size/num_hidden_layers/vocab_size`
-3. `weight_info.json` 存在,bin 文件名与实际 `weights_*.bin` 一致,权重条目数 > 0
+3. `weight_info.json` 存在,`blobs` 中引用的 bin 文件名与实际 `weights_*.bin` 一致,blob 条目数 > 0(兼容旧版 `{<bin>: [...]}` 结构)
 4. 至少一个 `weights_*.bin`
 5. 至少一个 tokenizer 文件
 6. 目录总大小 > 0
 
 ## C++ OM 编译 (`cann_lm_compile`)
 
+以下命令在**仓根**执行（`build/cann_lm_compile` 与 `scripts/` 均相对仓根；A3 设备先 `export SOC_VERSION=Ascend910_9362` 再 source env）。
+
 用 `cann_local_lm/converter/export/csrc/tools/compile_main.cc` 加载 epair → 构建 GE Graph → 编译 OM(`aclgrphBuildModel`)。本机 NPU Ascend910_9362,soc_version 用 `SOC_VERSION` 环境变量(默认 `Ascend910_9362`)。
 
 ### 编译 + 运行
 
 ```bash
-source $PROJECT_ROOT/scripts/set_env_cann.sh        # ② OM 编译基底 (真 CANN; 含 SOC_VERSION + 关 AUB + 权值分离)
-bash scripts/build.sh cpp                            # 产 build/cann_lm_compile
+export SOC_VERSION=Ascend910_9362
+source scripts/cann_lm_compile/set_env_cann.sh   # ② OM 编译基底 (真 CANN)
+bash build.sh cpp                               # 产 build/cann_lm_compile
 
 ./build/cann_lm_compile \
   "$(pwd)/examples/test_converter/export_llm_model/cann_lm_cli_export/epair_gemma4/ep_json_with_ascend_ir.json" \

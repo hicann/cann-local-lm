@@ -14,7 +14,7 @@ PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 COMPILE_BIN="${PROJECT_ROOT}/build/cann_lm_compile"
 [[ -x "${COMPILE_BIN}" ]] || { echo "[compile_om] cann_lm_compile 未构建: ${COMPILE_BIN} (跑 bash scripts/build.sh cpp)"; exit 1; }
 # cann_lm_compile 退出时 GE teardown 可能 abort, 用 || true 容错, 以 .om 存在判定
-"${COMPILE_BIN}" compile --ep-path "${EPAIR_DIR}/op_model.pt2" --output-dir "${EPAIR_DIR}" || true
+"${COMPILE_BIN}" "${EPAIR_DIR}/ep_json_with_ascend_ir.json" "${EPAIR_DIR}/weight_info.json" "${EPAIR_DIR}/op_model" || true
 OM="${EPAIR_DIR}/op_model.om"
 if [[ -f "${OM}" ]]; then
   echo "[compile_om] ${OM} ($(ls -lh "${OM}" | awk '{print $5}'))"

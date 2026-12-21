@@ -14,7 +14,7 @@ Qwen3.5-0.8B 模型的推理、精度验证、chunk 推理、epair 导出全流�
 
 ```bash
 # source 基底 (① converter: CPU venv + torchair stubs; 或 source ../check_env.sh 一次性设好 HF 路径)
-source ../../../../scripts/set_env_export.sh
+source ../../../../scripts/cann_lm_compile/set_env_export.sh
 export QWEN3_5_HF_PATH=<qwen3.5 model dir>   # 必填
 ```
 

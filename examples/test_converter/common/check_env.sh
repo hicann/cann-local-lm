@@ -56,14 +56,30 @@ export TORCHAIR_ROOT="${TORCHAIR_ROOT:-${PROJECT_ROOT}/deps/torchair}"
 export CONVERTER_PYTHON="${CONVERTER_PYTHON:-${TORCH_DELEGATE_HOME}/.venv/bin/python}"
 export STUBS_DIR="${TORCHAIR_ROOT}/build/stubs"
 export BACKEND_LIB="${PROJECT_ROOT}/build/libtorch_delegate_backend.so"
-export DOPT_PYTHON="${DOPT_PYTHON:-}"  # 装 torch_npu 的系统 python; 由 scripts/cann_lm_compile/_env_common.sh 自动探测 (source set_env_cann.sh --npu 后已设)
+export DOPT_PYTHON="${DOPT_PYTHON:-}"  # 装 torch_npu 的系统 python; 显式设值优先
+# ── DOPT_PYTHON 未设时自动探测（③ NPU 出字 / 量化 Step A 需要）──
+if [[ $NPU_MODE == 1 && -z "${DOPT_PYTHON}" ]]; then
+  _COMMON_ENV="${PROJECT_ROOT}/scripts/cann_lm_compile/_env_common.sh"
+  if [[ -f "${_COMMON_ENV}" ]]; then
+    # 在子 shell 里 source，只取回 DOPT_PYTHON（不把 set -u / AUTOLOAD 等设置泄漏到本脚本）
+    _DOPT_RESOLVED="$(set +u; source "${_COMMON_ENV}" >/dev/null 2>&1; printf '%s' "${DOPT_PYTHON:-}")"
+    if [[ -n "${_DOPT_RESOLVED}" ]]; then
+      DOPT_PYTHON="${_DOPT_RESOLVED}"
+      echo "[env] DOPT_PYTHON 自动探测: ${DOPT_PYTHON}"
+    else
+      echo "[env] [!] 未探测到装 torch_npu 的 python (③ NPU 出字 / 量化需要); 可 export DOPT_PYTHON=/path/to/python3 显式指定" >&2
+    fi
+    unset _DOPT_RESOLVED
+  fi
+  unset _COMMON_ENV
+fi
 # ── SoC 探测: NPU 模式用 torch_npu 读精确型号 (A3=Ascend910_93xx / A5=Ascend950xx)，
 #    探测失败回退历史默认 Ascend910_9362；无 NPU 默认 kirinx90。SOC_VERSION 环境变量可显式覆盖。──
 if [[ -z "${SOC_VERSION:-}" ]]; then
   if [[ $NPU_MODE == 1 ]]; then
     # || true: 系统 python 无 torch/torch_npu 时命令替换非零, 在 source 方 (run_e2e_pipeline
     # set -euo pipefail) 下会直接杀脚本; 探测失败走空值回退即可。
-    _SOC="$(python3 -c 'import torch, torch_npu; print(torch.npu.get_device_name(0))' 2>/dev/null | tail -1 || true)"
+    _SOC="$("${DOPT_PYTHON:-python3}" -c 'import torch, torch_npu; print(torch.npu.get_device_name(0))' 2>/dev/null | tail -1 || true)"
     if [[ -z "${_SOC}" ]]; then
       # 兜底: 无 torch_npu 的环境 (如昇腾边缘 SoC) 直接 ctypes 问驱动 (aclplatformGetDeviceInfo,
       # 需先 aclInit + aclrtSetDevice 打开设备)。ASCEND_HOME_PATH 下找 libplatform.so。
@@ -169,7 +185,8 @@ source "${_COMMON_DIR}/ensure_backend.sh" && ensure_backend || return 1 2>/dev/n
 # liberror_manager, 不需 devlib 的 libascend_hal.so (后者只被 DVPP/dump/ml 库引用).
 export TORCH_DEVICE_BACKEND_AUTOLOAD=0
 export TORCH_DELEGATE_ENABLE_FALLBACK_CODEGEN=0
-export ASCEND_SLOG_PRINT_TO_STDOUT=1
+# plog 写入 ~/ascend/log/；需打屏时 export ASCEND_SLOG_PRINT_TO_STDOUT=1
+export ASCEND_SLOG_PRINT_TO_STDOUT="${ASCEND_SLOG_PRINT_TO_STDOUT:-0}"
 export PYTHONPATH="${PROJECT_ROOT}:${PYTHONPATH:-}"
 
 # ── LD: 真 CANN lib64 优先 (liberror_manager 取 host 版, 避免 devlib/aarch64 device 版干扰致

@@ -29,7 +29,7 @@ OM 运行/出字 (系统 Python + torch_npu + acl + NPU)
 | **基础 e2e**　　　　 | [`export_epair_and_compile/`](export_epair_and_compile/)　　　　　　　　　　| ①②③ 导出+C++加载 | 最小回归（SimpleNetwork 单 op）；自带 `run.sh`（含环境检查）+ README　　　　　　　　　　　　　　　　　　　　　　　　　　|
 | **LLM 主流程**　　　 | [`export_llm_model/`](export_llm_model/)　　　　　　　　　　　　　　　| 全链路　　　　　 | 两模型端到端（①→②③）；`run_e2e_pipeline.sh`（含 `--check-env` 验前置 + 真实执行记录）；产物 gitignore（`output/`）　　　　　 |
 | ├ CLI 导出测试　　　 | `export_llm_model/cann_lm_cli_export/`　　　　　　　　　　　　　　　| ①②　　　　　　　 | `run.sh`(source ①基底) + `verify.py` + `run_pd6_cases.sh`；HF 路径必填 env（`*_HF_PATH`）　　　　　　　　　　　　　 |
-| ├ OM 编译+出字　　　 | `export_llm_model/om_npu_verify/`　　　　　　　　　　　　　　　　　　 | ②③　　　　　　　 | `run_*_gen.py`/`run_*_om.py` + `check_env.sh`(source ①基底) + README；OM/HF 路径经 env 传入　　　　　　　　　　　　　|
+| ├ OM 编译+出字　　　 | `export_llm_model/om_npu_verify/`　　　　　　　　　　　　　　　　　　 | ②③　　　　　　　 | `run_*_gen.py`/`run_*_om.py` + README；由 `run_e2e_pipeline.sh` 编排（source `../common/check_env.sh`）；OM/HF 路径经 env 传入　　　　　　　　　　　　　|
 | └ e2e 编排　　　　　 | `export_llm_model/run_e2e_pipeline.sh`　　　　　　　　　　　　　　　| ①②③　　　　　　 | 串 cli_export→OM 编译→NPU 出字；每步子 shell source 对应基底脚本（隔离 LD）；产物落 `output/`　　　　　　　　　 |
 | **CPU 调试验证**　　 | [`llm_models_run_on_cpu/`](llm_models_run_on_cpu/)　　　　　　　　　　　　　| ①③(ep回环)　　　 | 脱离 epair 编译链；`check_env.sh`(source ①基底) + `debug_*/verify_*.py`（ep 回环、vs HF、chunk）+ skills；HF 路径必填 env　　　 |
 | └ OM 编译器+算子注册 | `cann_local_lm/converter/export/csrc/{tools/compile_main.cc, inc/external/reg_register.h}` | ③　　　　　　　　| `compile_main.cc`=EpairModelLoader→OM（产 `build/cann_lm_compile`）；`reg_register.h`=IR 校准 81 ops（master，om_npu_verify/export_epair_and_compile 经 backend PUBLIC include 引用） |
@@ -37,7 +37,9 @@ OM 运行/出字 (系统 Python + torch_npu + acl + NPU)
 
 ## 端到端流程（从 CLI 到验证 PASS）
 
-以 gemma4 为例（qwen3.5 同理，换 `--hf-path`）。
+以 gemma4 为例（qwen3.5 同理，换 `--hf-path`）。**以下命令均在仓根目录执行**（相对路径以仓根为基准）。
+
+> 环境变量 `PROJECT_ROOT` / `TORCH_DELEGATE_HOME` / `TORCHAIR_ROOT` 由 `source examples/test_converter/common/check_env.sh` 自动派生（`deps/torch-delegate/.venv` 即 P1 venv，构建方式见 [构建指南](../../docs/zh/build_guide.md) Part 1）。
 
 ### ① CLI 导出 epair（converter venv）
 ```bash
@@ -54,12 +56,13 @@ $VENV/bin/python3 cann_local_lm/converter/cann_lm_converter.py \
   --dtype bfloat16 --mode prefill-decode   # --use-embeddings 默认 True; seq_len 固定 64
 ```
 - **PASS**：`Done. Output: epair_gemma4_pd` + 产物含 `prefill_ep_json_with_ascend_ir.json` + `decode_ep_json_with_ascend_ir.json` + `weight_info.json` + `weights_0.bin` + `host_weights_*.bin`。
-- 批量两模型 + 产物校验见 `cann_lm_cli_export/run.sh` + `verify.py`。
+- 批量两模型 + 产物校验见 `export_llm_model/cann_lm_cli_export/run.sh` + `verify.py`（`run.sh gemma4` 只导出单个模型，只需设该模型的 `*_HF_PATH`；`verify.py` 可用 `--out-dir` 校验任意导出目录）。
 
 ### ② 产物校验 + IR 算子统计
 ```bash
-# 结构校验
-$VENV/bin/python3 examples/test_converter/export_llm_model/cann_lm_cli_export/verify.py gemma4
+# 结构校验（目录须与 ① 的 --output-dir 一致；也可直接把导出目录当参数传给 verify.py）
+$VENV/bin/python3 examples/test_converter/export_llm_model/cann_lm_cli_export/verify.py \
+  --out-dir examples/test_converter/export_llm_model/om_npu_verify/epair_gemma4_pd
 # IR 算子清单（确认 FusedInferAttentionScore/RotaryMul 等出现）
 python3 -c "import json; ..."   # 见 flow doc 阶段3 one-liner
 ```
@@ -68,46 +71,53 @@ python3 -c "import json; ..."   # 见 flow doc 阶段3 one-liner
 ### ③ C++ OM 编译（真 CANN，CPU 侧，不需 NPU）
 ```bash
 source /home/developer/Ascend/cann/set_env.sh
-export LD_LIBRARY_PATH=${ASCEND_HOME_PATH}/lib64:${LD_LIBRARY_PATH:-}
-export SOC_VERSION=Ascend910_9362                 # 算子对该 Soc 存在；错误 Soc → 算子缺失失败
-export GE_FUSION_SWITCH_FILE=/tmp/fusion_autoub_off.cfg   # 关 AUB
-# echo '{"Switch":{"UBFusion":{"AutomaticUbFusion":"off"}}}' > /tmp/fusion_autoub_off.cfg  # 一次性建
-cd examples/test_converter/export_llm_model
-TORCH_PKG_DIR=$TORCH_DELEGATE_HOME/.venv/lib/python3.12/site-packages/torch
-cmake -S . -B build -DCANN_ROOT=$ASCEND_HOME_PATH -DTORCH_PKG_DIR=$TORCH_PKG_DIR   # 一次性
-cmake --build build -j4
-./build/cann_lm_compile om_npu_verify/epair_gemma4_pd/prefill_ep_json_with_ascend_ir.json \
-  om_npu_verify/epair_gemma4_pd/weight_info.json /tmp/opencode/gemma4_pd/prefill
-./build/cann_lm_compile om_npu_verify/epair_gemma4_pd/decode_ep_json_with_ascend_ir.json  \
-  om_npu_verify/epair_gemma4_pd/weight_info.json /tmp/opencode/gemma4_pd/decode
-ln -sf prefill_linux_aarch64.om prefill.om   # 在 /tmp/opencode/gemma4_pd/
+export SOC_VERSION=Ascend910_9362            # 开发态 set_env.sh 默认 KirinX90，A3 需先设
+source scripts/cann_lm_compile/set_env.sh    # 自动设 GE_FUSION_SWITCH_FILE / GE_EXTERNAL_WEIGHT=2 等
+bash build.sh cpp                            # 产 build/cann_lm_compile（一次性，不需 torch / NPU）
+E=examples/test_converter/export_llm_model/om_npu_verify/epair_gemma4_pd   # ① 的导出目录
+mkdir -p $E/prefill $E/decode
+./build/cann_lm_compile $E/prefill_ep_json_with_ascend_ir.json $E/weight_info.json $E/prefill/prefill
+./build/cann_lm_compile $E/decode_ep_json_with_ascend_ir.json  $E/weight_info.json $E/decode/decode
 ```
-- **PASS**：3 阶段（Load→GetGEGraph→Compile）全 `[PASS]` + `prefill.om`/`decode.om` 生成（~6GB 各）。
-- 环境检查：`om_npu_verify/check_env.sh`（Flow 2 段）。
+
+- **PASS**：4 阶段（Load→GetGEGraph→Compile→Save）全 `[PASS]`；产物 `$E/prefill/prefill.om` + `$E/prefill/weight/`（外置权重），decode 同理。
+- 输出目录须与仓在同一文件系统（外置权重模式下 GE 先在当前目录写临时权重再 move 到输出目录，跨文件系统会 `aclgrphSaveModel failed`）。
+- 环境检查：`source examples/test_converter/common/check_env.sh`（含 `cann_lm_compile` 是否已构建）。
 
 ### ④ OM 运行/出字 + 数值验证（系统 Python + torch_npu + NPU）
 ```bash
 source /home/developer/Ascend/cann/set_env.sh
-export PYTHONPATH=/home/developer/Ascend/cann-9.2.0/python/site-packages:$PROJECT_ROOT:${PYTHONPATH:-}
+source scripts/cann_lm_compile/set_env_cann.sh --npu   # 自动探测 DOPT_PYTHON、DEVICE=npu、CONVERTER_PYTHON
+export PYTHONPATH=$PROJECT_ROOT:${ASCEND_HOME_PATH}/python/site-packages:${PYTHONPATH:-}   # runner 需 import cann_local_lm / acl
+G=<gemma4 模型目录>
+E=$PROJECT_ROOT/examples/test_converter/export_llm_model/om_npu_verify/epair_gemma4_pd   # ① 的导出目录
 cd examples/test_converter/export_llm_model/om_npu_verify
 
-# 出字（prefill OM + decode OM）
+# 出字（prefill OM + decode OM + 导出目录中的 host 侧 embedding 权重）
+PREFILL_OM=$E/prefill/prefill.om DECODE_OM=$E/decode/decode.om \
+HF="$G" PREFILL_SEQ=64 HOST_WEIGHTS_INFO=$E/host_weights_info.json \
 $DOPT_PYTHON run_gemma4_gen.py "Hello, my name is"
-# 数值（单 OM vs eager, maxdiff）
-GEMMA4_OM=/tmp/opencode/gemma4_calib/gemma4_calib_noaub.om $DOPT_PYTHON run_gemma4_om.py
+
+# 数值验证（单图 OM vs eager）：另导一份 --mode single（seq_len 固定 64）并编译
+TORCH_DEVICE_BACKEND_AUTOLOAD=0 "$CONVERTER_PYTHON" -m cann_local_lm.converter.cann_lm_converter \
+  --hf-path "$G" --output-dir epair_gemma4_single --mode single --target-soc Ascend910_9362
+SOC_VERSION=Ascend910_9362 $PROJECT_ROOT/build/cann_lm_compile \
+  epair_gemma4_single/ep_json_with_ascend_ir.json epair_gemma4_single/weight_info.json epair_gemma4_single/gemma4_single
+GEMMA4_OM=epair_gemma4_single/gemma4_single.om HF="$G" SEQ=64 $DOPT_PYTHON run_gemma4_om.py
 ```
-- **PASS**：出字合理（如 `"Hello! It's nice to meet you. What is your name? 😊"`）+ `run_gemma4_om.py` `maxdiff<1.0 → MATCH`。
-- 环境检查：`om_npu_verify/check_env.sh`（Flow 3 段）。
+
+- **PASS**：出字合理（如 `"Hello! It's nice to meet you. What is your name?"`，到 EOS 正常停止）+ `run_gemma4_om.py` `maxdiff<1.0 → MATCH`。
+- 环境检查：`source examples/test_converter/common/check_env.sh`（含 `DOPT_PYTHON` / torch_npu 探测）。
 
 ## 环境速查
 
 | 环境 | 用于 | 关键 |
 |---|---|---|
 | converter venv（CPU+stubs） | ①导出 | `torchair/build/stubs` 在 LD_LIBRARY_PATH 前；`TORCH_DEVICE_BACKEND_AUTOLOAD=0` |
-| 真 CANN（CPU 侧） | ③OM 编译 | 不带 stubs；`SOC_VERSION=Ascend910_9362`；`GE_FUSION_SWITCH_FILE` 关 AUB；不需 NPU |
+| 真 CANN（CPU 侧） | ③OM 编译 | 不带 stubs；`SOC_VERSION=Ascend910_9362` 需在 `source scripts/cann_lm_compile/set_env.sh` 前设（其余 GE 变量由其自动设置）；不需 NPU |
 | 系统 Python+torch_npu+NPU | ④OM 运行/出字 | `$DOPT_PYTHON`；PYTHONPATH 含 CANN `python/site-packages`；需 NPU |
 
-- 环境检查脚本：`export_llm_model/om_npu_verify/check_env.sh`（三套全覆盖）、`export_epair_and_compile/run.sh`（基础 e2e，内置 phase 1）。
+- 环境检查脚本：`common/check_env.sh`（三套全覆盖，由 `run_e2e_pipeline.sh` 等用例 source）、`export_epair_and_compile/run.sh`（基础 e2e，内置 phase 1）。
 
 ## 产物与 .gitignore
 

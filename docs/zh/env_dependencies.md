@@ -204,10 +204,11 @@ bash scripts/build.sh cpp --asan && ctest --test-dir build
 | 组件 | 版本 | 本机实测 | 来源 |
 |------|------|---------|------|
 | **python** | 3.12.9 | 3.12.9 ✓ | `/opt/buildtools/python-3.12.9/bin/python3` |
-| **torch** | 2.9.0+cpu | 待验证 | 系统预装（当前2.7.1+cpu，需升级） |
-| **torch_npu** | 2.9.0.post8 | 待验证 | 当前2.7.1.post4（TorchNPU 26.0.0），需升级到2.9.0.post8（TorchNPU 26.1.1，配CANN 9.3.0，见上方配套表） |
-| torchvision | 0.22.1 | — | 系统预装（可选） |
-| torchaudio | 2.9.0 | 待验证 | `pip install torchaudio==2.9.0 --force-reinstall --no-deps --user`（匹配torch 2.9.0，装到 `~/.local/` shadow系统旧版） |
+| **torch** | 2.9.0+cpu | 2.9.0+cpu ✓ | 系统预装旧版（如2.7.1+cpu）需升级：`pip install torch==2.9.0 --index-url https://download.pytorch.org/whl/cpu --user`（装到 `~/.local/`） |
+| **torch_npu** | 2.9.0.post8 | 待验证 | 当前2.7.1.post4（TorchNPU 26.0.0），需升级到2.9.0.post8（TorchNPU 26.1.1，配CANN 9.3.0，见上方配套表）；CANN 9.2.0 环境用 2.9.0.post9（TorchNPU 26.2.0） |
+| torchvision | 0.24.0 | 0.24.0 ✓ | 与 torch 2.9.0 配套：`pip install torchvision==0.24.0 --no-deps --user --index-url https://download.pytorch.org/whl/cpu`（aarch64 上该版本无 `+cpu` 后缀的 wheel） |
+| torchaudio | 2.9.0 | 2.9.0 ✓ | `pip install torchaudio==2.9.0 --force-reinstall --no-deps --user`（匹配torch 2.9.0，装到 `~/.local/` shadow系统旧版） |
+| datasets | ≥3 | 3.6.0 ✓ | dopt GPTQ 入口 `train.py` 顶层 import（校准集加载），缺失报 `No module named 'datasets'`：`pip install datasets --user`（已列入 `scripts/requirements-p2.txt`） |
 
 **NPU设备**：本机2张Ascend910（64GB HBM），`npu-smi` 25.5.5
 
@@ -218,15 +219,16 @@ bash scripts/build.sh cpp --asan && ctest --test-dir build
 - 探测时LD前置候选python的 `<prefix>/lib` + CANN lib64（防加载旧libpython致site-packages计算错）
 - 换机器无需改：新机有装torch_npu的python在候选路径或PATH即自动命中
 
-**⚠️ P2三个坑**（源自上方三重绑定 + 实测）：
+**⚠️ P2五个坑**（源自上方三重绑定 + 实测）：
 
 1. **CANN版本配套**：torch_npu 2.9.0.post8（TorchNPU 26.1.1）标称配套 **CANN 9.3.0**，与本机runtime CANN 9.3.0一致，无版本错位风险。
 2. **torch_npu版本**：2.9.0.post8（TorchNPU 26.1.1）含 `npu_chunk_gated_delta_rule`（≥2.7.1.post8 / TorchNPU 26.1.0+ 即有），不缺算子。
-3. **torchaudio版本匹配**：torchaudio须与torch同版本（torchaudio 2.9.0 ↔ torch 2.9.0）。若版本不匹配（如系统装了torchaudio 2.11.0 + torch 2.9.0），`import torchaudio` 报 `undefined symbol: torch_library_impl`。修复：
+3. **torchaudio版本匹配**：torchaudio须与torch同版本（torchaudio 2.9.0 ↔ torch 2.9.0）。若版本不匹配（如系统装了torchaudio 2.11.0 + torch 2.9.0），`import torchaudio` 报 `undefined symbol: torch_library_impl`。修复：`pip install torchaudio==2.9.0 --force-reinstall --no-deps --user`（装到 `~/.local/`）
 
-```bash
-pip install torchaudio==2.9.0 --force-reinstall --no-deps --user   # 装到 ~/.local/，shadow 系统旧版
-```
+4. **torch 使用官方 CPU index 的 `+cpu` wheel**：`pip install torch==2.9.0 --index-url https://download.pytorch.org/whl/cpu`。PyPI / 华为云 pypi 镜像上 Linux aarch64 的 `torch==2.11.0`~`2.13.0` 是 CUDA 构建（`+cu130`），`import torch_npu` 时报 `Duplicated key 'pinned_reserve_segment_size_mb'`。
+
+5. **torchvision 与 torch 配套**（torch 2.9.0 ↔ torchvision 0.24.0）：
+`pip install torchvision==0.24.0 --no-deps --user --index-url https://download.pytorch.org/whl/cpu`
 
 **另一个P2环境坑**（`build_guide.md` Q8）：
 - **`_ctypes` undefined symbol / `No module named 'torch_npu'`（实际装了）**：干净shell source CANN后LD不含python `<prefix>/lib` → 加载系统旧libpython。处理：`LD_LIBRARY_PATH` 前置 `/opt/buildtools/python-3.12.9/lib`（`_env_common.sh` 已自动派生并持久prepend）

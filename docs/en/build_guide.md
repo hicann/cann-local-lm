@@ -190,11 +190,14 @@ unzip -o /tmp/torch_npu_whl/torch_npu-*.whl 'torch_npu/dynamo/torchair/*' -d /tm
 # Copy to P1 venv site-packages, rename dir to torchair
 cp -r /tmp/torch_npu_extracted/torch_npu/dynamo/torchair \
   $VENV/lib/$PY_VER/site-packages/torchair
+
+# Install torchair runtime deps (copying from the whl brings no deps either; without them the verify step fails with ModuleNotFoundError: No module named 'packaging')
+$VENV/bin/pip install packaging cloudpickle -i https://repo.huaweicloud.com/repository/pypi/simple
 ```
 
 > Both methods produce torchair with the same `.so` files (`_torchair.so`/`_npu_graph_executor.so` etc.), differing only in build environment: Option A builds from source (linked against local CANN), Option B uses official torch_npu build. The converter venv does not install torch_npu; Option A is the recommended path.
 >
-> **Option A dependencies**: `--no-deps` skips torchair's declared runtime deps (`protobuf`/`decorator`/`psutil`/`scipy` are usually already provided by CANN site-packages or torch, but `packaging`/`cloudpickle` must be installed manually — `torchair/__init__.py` begins with `from packaging import version`, and a missing `packaging` causes `ModuleNotFoundError`). Alternatively, `pip install -r scripts/requirements-p1.txt` installs them all at once.
+> **Both options need runtime deps installed**: `pip install packaging cloudpickle` (or `pip install -r scripts/requirements-p1.txt`).
 
 ### Verify
 
@@ -420,7 +423,7 @@ Redundant flags passed by the OHOS toolchain cmake; **harmless** and does not af
 - `build.sh` — root build entry (`--pkg` full build + `-u` UT)
 - `scripts/build.sh` — daily development build entry (subcommand dispatch)
 - `scripts/cann_lm_compile/build.conf` — version numbers + path defaults
-- `scripts/set_env.sh` — unified converter + compile env
+- `scripts/cann_lm_compile/set_env.sh` — unified converter + compile env
 - `scripts/cann_lm_compile/build_cpp.sh` — C++ build
 - `scripts/cann_lm_compile/package_run.sh` — package the `.run`
 - [env_dependencies.md](env_dependencies.md) — environment dependency description

@@ -398,9 +398,11 @@ def main():
     )
     runner_pf.destroy()
     runner_dc.destroy()
-    acl.rt.reset_device(DEV)
-    acl.finalize()
 
 
 if __name__ == "__main__":
     main()
+    # 结果已全部输出，直接退出。
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)

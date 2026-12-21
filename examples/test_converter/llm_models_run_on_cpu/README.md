@@ -27,7 +27,7 @@ llm_models_run_on_cpu/
 
 ```bash
 # source 基底 (① converter: CPU venv + torchair; 已设 PYTHONPATH/LD_LIBRARY_PATH/CONVERTER_PYTHON 等)
-source ../../../../scripts/set_env.sh
+source ../../../../scripts/cann_lm_compile/set_env.sh
 # 增量: HF 模型路径 (必填; 或一次性 source check_env.sh)
 export GEMMA4_HF_PATH=<gemma4 model dir>
 export QWEN3_5_HF_PATH=<qwen3.5 model dir>

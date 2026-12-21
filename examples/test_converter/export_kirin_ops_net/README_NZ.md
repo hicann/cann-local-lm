@@ -14,57 +14,65 @@
 ### 1. 导出(converter env, ①)
 
 ```bash
-source scripts/set_env_export.sh
+export SOC_VERSION=Ascend910_9362
+source scripts/cann_lm_compile/set_env_export.sh    # 仓根执行; 设 CONVERTER_PYTHON / PYTHONPATH / stubs
 cd examples/test_converter/export_kirin_ops_net
 
 # bare-matmul(无 Transpose_1)
-python matmul_single_net.py export --output out/matmul_single.pt2
-CANN_LM_ENABLE_WEIGHT_TRANS=1 python matmul_single_net.py compile \
+"$CONVERTER_PYTHON" matmul_single_net.py export --output out/matmul_single.pt2
+CANN_LM_ENABLE_WEIGHT_TRANS=1 "$CONVERTER_PYTHON" matmul_single_net.py compile \
     --ep-path out/matmul_single.pt2 --output-dir out/matmul_single_nz_epair
 
 # nn.Linear(有 Transpose_1)
-python transdata_probe.py export --net single --output out/single.pt2
-CANN_LM_ENABLE_WEIGHT_TRANS=1 python transdata_probe.py compile \
+"$CONVERTER_PYTHON" transdata_probe.py export --net single --output out/single.pt2
+CANN_LM_ENABLE_WEIGHT_TRANS=1 "$CONVERTER_PYTHON" transdata_probe.py compile \
     --ep-path out/single.pt2 --output-dir out/single_nz_epair
 
 # 对照(ND, env off)
-python matmul_single_net.py compile \
+"$CONVERTER_PYTHON" matmul_single_net.py compile \
     --ep-path out/matmul_single.pt2 --output-dir out/matmul_single_nd_epair
-python transdata_probe.py compile \
+"$CONVERTER_PYTHON" transdata_probe.py compile \
     --ep-path out/single.pt2 --output-dir out/single_nd_epair
 ```
 
 ### 2. OM 编译(CANN env, ②)
 
 ```bash
-source scripts/set_env_cann.sh
+cd "$PROJECT_ROOT"                                  # 回仓根
+export SOC_VERSION=Ascend910_9362                   # 须在 source 之前设
+source scripts/cann_lm_compile/set_env_cann.sh      # 真 CANN env
+D=examples/test_converter/export_kirin_ops_net
 
 # NZ 版
 SOC_VERSION=Ascend910_9362 GE_EXTERNAL_WEIGHT=0 \
-    build/cann_lm_compile out/matmul_single_nz_epair/ep_json_with_ascend_ir.json \
-    out/matmul_single_nz_epair/weight_info.json out/matmul_single_nz
+    build/cann_lm_compile $D/out/matmul_single_nz_epair/ep_json_with_ascend_ir.json \
+    $D/out/matmul_single_nz_epair/weight_info.json $D/out/matmul_single_nz
 
 # ND 对照
 SOC_VERSION=Ascend910_9362 GE_EXTERNAL_WEIGHT=0 \
-    build/cann_lm_compile out/matmul_single_nd_epair/ep_json_with_ascend_ir.json \
-    out/matmul_single_nd_epair/weight_info.json out/matmul_single_nd
+    build/cann_lm_compile $D/out/matmul_single_nd_epair/ep_json_with_ascend_ir.json \
+    $D/out/matmul_single_nd_epair/weight_info.json $D/out/matmul_single_nd
 ```
 
 ### 3. NPU 输出对比(NPU env, ③)
 
 ```bash
 source /home/developer/Ascend/cann/set_env.sh
+export SOC_VERSION=Ascend910_9362
+source scripts/cann_lm_compile/set_env_cann.sh --npu    # 设 DOPT_PYTHON (装 torch_npu 的 python)
+export PYTHONPATH=$PROJECT_ROOT:${ASCEND_HOME_PATH}/python/site-packages:${PYTHONPATH:-}
+D=examples/test_converter/export_kirin_ops_net
 
 # bare-matmul 对比
-python3 examples/test_converter/export_kirin_ops_net/run_nz_npu_compare.py \
-    --nz-om out/matmul_single_nz.om \
-    --nd-om out/matmul_single_nd.om \
+"$DOPT_PYTHON" $D/run_nz_npu_compare.py \
+    --nz-om $D/out/matmul_single_nz.om \
+    --nd-om $D/out/matmul_single_nd.om \
     --input-shape 1 128 --input-dtype float16 --input-value ones
 
 # nn.Linear 对比
-python3 examples/test_converter/export_kirin_ops_net/run_nz_npu_compare.py \
-    --nz-om out/single_nz.om \
-    --nd-om out/single_nd.om \
+"$DOPT_PYTHON" $D/run_nz_npu_compare.py \
+    --nz-om $D/out/single_nz.om \
+    --nd-om $D/out/single_nd.om \
     --input-shape 1 128 --input-dtype float16 --input-value ones
 ```
 

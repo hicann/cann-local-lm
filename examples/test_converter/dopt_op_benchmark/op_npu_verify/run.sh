@@ -17,6 +17,7 @@ BENCH_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 OP_NAME="${1:?usage: run.sh <op_name> [target_soc]}"
 TARGET_SOC="${2:-Ascend910B}"
+export SOC_VERSION="${TARGET_SOC}"   # 须在 source set_env*.sh 之前设
 EPAIR_DIR="${SCRIPT_DIR}/epair_out_$(echo "${TARGET_SOC}" | tr A-Z a-z)"
 CONV_PY="${CONV_PY:-${PROJECT_ROOT}/deps/torch-delegate/.venv/bin/python}"
 NPU_PY="${NPU_PY:-/opt/buildtools/python-3.12.9/bin/python3}"

@@ -183,8 +183,6 @@ def run_om(sample):
     for buf, _, _ in out_meta:
         acl.rt.free(buf)
     acl.mdl.unload(mid)
-    acl.rt.reset_device(DEV)
-    acl.finalize()
     return outs, in_names, out_names
 
 
@@ -269,3 +267,7 @@ def main():
 
 if __name__ == "__main__":
     main()
+    # 结果已全部输出，直接退出。
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)

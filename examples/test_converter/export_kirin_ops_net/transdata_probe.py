@@ -160,14 +160,17 @@ def export_program(
 
 def compile_to_epair(ep_path: Path, output_dir: Path, max_file_size: int) -> Path:
     import torch_delegate
+    from torch_delegate import LiteConfig, lite_export_context
     from cann_local_lm.converter.export.epair_utils import consolidated_weights_save
     from cann_local_lm.converter.export.ge_converters import register_ge_converters
 
     output_dir = Path(output_dir).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     ep = torch.export.load(Path(ep_path).resolve())
-    register_ge_converters()
-    epair = torch_delegate.export_to_epair(ep)
+    lite_config = LiteConfig(target_soc=os.environ.get("SOC_VERSION", "Ascend910_9362"))
+    with lite_export_context(lite_config):
+        register_ge_converters()
+        epair = torch_delegate.export_to_epair(ep)
     consolidated_weights_save(
         epair, output_dir, save_weights=True, max_file_size=max_file_size
     )

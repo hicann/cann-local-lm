@@ -15,9 +15,9 @@
 # 用法:
 #   source scripts/cann_lm_compile/set_env_cann.sh --npu    # ③ NPU
 # 前置: 先 source CANN set_env.sh (设 ASCEND_HOME_PATH)。
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_CANN_LM_ENV_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-source "${SCRIPT_DIR}/_env_common.sh" || return 1 2>/dev/null || exit 1   # 校验 ASCEND_HOME_PATH + 通用变量
+source "${_CANN_LM_ENV_DIR}/_env_common.sh" || return 1 2>/dev/null || exit 1   # 校验 ASCEND_HOME_PATH + 通用变量
 
 # 真 CANN lib64 (无 stubs; ③ NPU 基底); 幂等 prepend
 _CANN_LIB64="${ASCEND_HOME_PATH}/lib64"

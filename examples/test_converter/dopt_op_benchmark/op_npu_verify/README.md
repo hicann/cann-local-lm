@@ -21,6 +21,8 @@ export DOPT_QUANT_DIR=<轻量化工具量化输出目录>   # 含 trained_quant_
 bash examples/test_converter/dopt_op_benchmark/op_npu_verify/run.sh model.layers.0.self_attn.q_proj Ascend910B
 ```
 
+> 当前 OM 编译阶段不可用（GE 侧 `Bitcast` IR 输出命名不匹配）；导出 epair 与 GE 初始化可用。
+
 - `Ascend910B`：int8 nibble 路径（本机 Ascend910 可跑）。
 - `KirinX90`：int4pack int32 路径（需 kirinx90 硬件/模拟器，本机跑不了 OM）。
 

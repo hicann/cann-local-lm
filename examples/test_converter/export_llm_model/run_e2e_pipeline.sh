@@ -16,7 +16,7 @@
 #
 # 用法:
 #   bash run_e2e_pipeline.sh --hf-path /path/to/Qwen3.5-0.8B
-#   bash run_e2e_pipeline.sh --hf-path /path/to/gemma-4-E2B-it --model-type gemma4
+#   bash run_e2e_pipeline.sh --hf-path /path/to/gemma-4-E2B-it   # --model-type 可省略, 由 config.json 识别; 给出时须一致
 #   bash run_e2e_pipeline.sh --skip-npu                        # 只跑 ①② (无 NPU)
 #   bash run_e2e_pipeline.sh --skip-export --hf-path /x        # 复用已有 epair, 只跑 ②③
 #   bash run_e2e_pipeline.sh --check-env --model-type gemma4   # 只验 env (不跑全流程)
@@ -34,6 +34,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/../common/check_env.sh"
 
 MODEL_TYPE="qwen3_5"
+MODEL_TYPE_GIVEN=0
 HF_PATH="${HF_PATH:-}"
 PROMPT="Hello, my name is"
 SEQ_LEN=64
@@ -53,12 +54,12 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --hf-path)     require_value "$1" "${2:-}"; HF_PATH="$2"; shift 2;;
     --prompt)     require_value "$1" "${2:-}"; PROMPT="$2"; shift 2;;
-    --seq-len)     require_value "$1" "${2:-}"; SEQ_LEN="$2"; shift 2;;
-    --model-type)     require_value "$1" "${2:-}"; MODEL_TYPE="$2"; shift 2;;
-    --output-dir)     require_value "$1" "${2:-}"; OUTPUT_DIR="$2"; shift 2;;
-    --num-layers)     require_value "$1" "${2:-}"; NUM_LAYERS="$2"; shift 2;;
-    --quant-path)     require_value "$1" "${2:-}"; QUANT_DIR="$2"; shift 2;;
-    --weight-bits)     require_value "$1" "${2:-}"; WEIGHT_BITS="$2"; shift 2;;
+    --seq-len)    require_value "$1" "${2:-}"; SEQ_LEN="$2"; shift 2;;
+    --model-type) require_value "$1" "${2:-}"; MODEL_TYPE="$2"; MODEL_TYPE_GIVEN=1; shift 2;;
+    --output-dir) require_value "$1" "${2:-}"; OUTPUT_DIR="$2"; shift 2;;
+    --num-layers) require_value "$1" "${2:-}"; NUM_LAYERS="$2"; shift 2;;
+    --quant-path) require_value "$1" "${2:-}"; QUANT_DIR="$2"; shift 2;;
+    --weight-bits) require_value "$1" "${2:-}"; WEIGHT_BITS="$2"; shift 2;;
     --skip-export) SKIP_EXPORT=1; shift;;
     --skip-om)    SKIP_OM=1; shift;;
     --skip-npu)   SKIP_NPU=1; shift;;
@@ -77,12 +78,22 @@ elif [[ -n "$QUANT_DIR" ]]; then
 elif [[ -n "$WEIGHT_BITS" ]]; then
   quant_args=(--quant-method gptq --weight-bits "$WEIGHT_BITS")
 fi
-[[ -z "$OUTPUT_DIR" ]] && OUTPUT_DIR="$SCRIPT_DIR/output/e2e_${MODEL_TYPE}"
-OUTPUT_DIR="$(realpath -m "$OUTPUT_DIR")"
 if [[ $CHECK_ENV -eq 0 ]]; then
   [[ -n "$HF_PATH" ]] || { echo "需要 --hf-path 或 export HF_PATH=<model dir> (--check-env 不需要)" >&2; exit 1; }
   HF_PATH="$(realpath "$HF_PATH")"
 fi
+if [[ -n "$HF_PATH" && -f "$HF_PATH/config.json" ]]; then
+  DETECTED_MODEL_TYPE="$("$CONVERTER_PYTHON" -c 'import json, sys; from cann_local_lm.models.model_registry import REGISTRY, detect_model_type; e = detect_model_type(json.load(open(sys.argv[1]))); print([k for k, v in REGISTRY.items() if v is e][0])' "$HF_PATH/config.json" 2>/dev/null || true)"
+  if [[ -n "$DETECTED_MODEL_TYPE" ]]; then
+    if [[ $MODEL_TYPE_GIVEN -eq 1 && "$MODEL_TYPE" != "$DETECTED_MODEL_TYPE" ]]; then
+      echo "--model-type $MODEL_TYPE 与 config.json 识别的模型类型 ($DETECTED_MODEL_TYPE) 不一致" >&2
+      exit 1
+    fi
+    MODEL_TYPE="$DETECTED_MODEL_TYPE"
+  fi
+fi
+[[ -z "$OUTPUT_DIR" ]] && OUTPUT_DIR="$SCRIPT_DIR/output/e2e_${MODEL_TYPE}"
+OUTPUT_DIR="$(realpath -m "$OUTPUT_DIR")"
 
 CONVERTER="$PROJECT_ROOT/cann_local_lm/converter/cann_lm_converter.py"
 COMPILE_BIN="$PROJECT_ROOT/build/cann_lm_compile"
@@ -114,7 +125,13 @@ if [[ $CHECK_ENV -eq 1 ]]; then
   echo ""
   echo "== ③ NPU 出字 (DOPT_PYTHON + torch_npu) =="
   if [[ "$NPU_MODE" == "1" ]]; then
-    "$DOPT_PYTHON" -c "import torch_npu" 2>/dev/null && ok "torch_npu" || echo "  [!] torch_npu 未装 (③ 需)"
+    if [[ -z "${DOPT_PYTHON:-}" || ! -x "$DOPT_PYTHON" ]]; then
+      echo "  [!] DOPT_PYTHON 未设/不可执行 (③ 需装 torch_npu 的 python; check_env.sh 已尝试自动探测)"
+    elif "$DOPT_PYTHON" -c "import torch_npu" 2>/dev/null; then
+      ok "torch_npu ($DOPT_PYTHON)"
+    else
+      echo "  [!] $DOPT_PYTHON 无法 import torch_npu (③ 需; 常见为 torch/torch_npu/torchvision 版本错配)"
+    fi
     [[ -f "$RUNNER" ]] && ok "runner: $(basename "$RUNNER")" || ng "runner 缺失"
   else
     echo "  [○] NPU_MODE=0 → ③ 跳过 (无 NPU)"
@@ -166,7 +183,15 @@ fi
 # ── ③ NPU 出字 (仅 NPU_MODE=1; set_env_cann --npu) ──
 phase ③ "NPU 出字"
 if [[ $SKIP_NPU -eq 1 ]]; then ok "skip ③ (--skip-npu)"; else
-  if [[ "$NPU_MODE" == "1" ]] && "$DOPT_PYTHON" -c "import torch_npu, torch; assert torch.npu.is_available()" 2>/dev/null; then
+  _npu_gate=""
+  if [[ "$NPU_MODE" != "1" ]]; then
+    _npu_gate="NPU_MODE=0 (无 NPU)"
+  elif [[ -z "${DOPT_PYTHON:-}" || ! -x "$DOPT_PYTHON" ]]; then
+    _npu_gate="DOPT_PYTHON 未设或不可执行 (当前: ${DOPT_PYTHON:-<空>}; check_env.sh 已尝试自动探测). 修复: export DOPT_PYTHON=/path/to/python3, 该 python 需能 import torch_npu"
+  elif ! "$DOPT_PYTHON" -c "import torch_npu, torch; assert torch.npu.is_available()" 2>/dev/null; then
+    _npu_gate="$DOPT_PYTHON 无法 import torch_npu 或 torch.npu.is_available()=False (排查: $DOPT_PYTHON -c 'import torch_npu'; 常见为 torch/torch_npu/torchvision 版本错配)"
+  fi
+  if [[ -z "$_npu_gate" ]]; then
     ok "检测到 NPU + torch_npu → 跑 npu_verify"
     PREFILL_OM="$OUTPUT_DIR/prefill/prefill.om"
     DECODE_OM="$OUTPUT_DIR/decode/decode.om"
@@ -190,7 +215,8 @@ if [[ $SKIP_NPU -eq 1 ]]; then ok "skip ③ (--skip-npu)"; else
     ) || die "③ npu_verify 失败"
     ok "③ npu_verify 出字完成"
   else
-    echo "  [○] NPU_MODE=$NPU_MODE 或 torch_npu 未装 → 跳过 ③ (①② 已完成)"
+    echo "  [!] 跳过 ③ (①② 已完成): ${_npu_gate}"
+    echo "      修复后可单独重跑 ③: bash $0 --model-type $MODEL_TYPE --hf-path \"$HF_PATH\" --skip-export --skip-om --output-dir \"$OUTPUT_DIR\" --prompt \"$PROMPT\""
   fi
 fi
 

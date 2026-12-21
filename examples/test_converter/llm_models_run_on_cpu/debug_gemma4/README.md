@@ -14,7 +14,7 @@ gemma4-E2B 模型的导出、推理、精度验证、chunk 推理、epair 回环
 
 ```bash
 # source 基底 (① converter: CPU venv + torchair stubs; 或 source ../check_env.sh 一次性设好 HF 路径)
-source ../../../../scripts/set_env_export.sh
+source ../../../../scripts/cann_lm_compile/set_env_export.sh
 export GEMMA4_HF_PATH=<gemma4 model dir>   # 必填
 ```
 

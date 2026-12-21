@@ -17,15 +17,26 @@ export_epair_and_compile/
 └── export_addrmsnorm_model/         # [用例2] AddRmsNorm 单算子 demo
 ```
 
+## 用法
+
+目标 SoC 由 `SOC_VERSION` 决定，**须在 `bash run.sh` 之前 export**：
+
+| 目标 | 命令 | 产物 |
+|---|---|---|
+| Kirin（默认 `KirinX90`，mobile 编译链） | `bash run.sh simple` | `*.omc` + 同目录 `weight/` |
+| Ascend A3 | `SOC_VERSION=Ascend910_9362 bash run.sh simple` | `*.om` |
+
+> 源码仓环境（`scripts/cann_lm_compile/set_env*.sh`）与 `.run` 包环境（`/opt/cann-local-lm/set_env.sh`）在新 shell 中分别使用。
+
 ## 用例
 
 ### 用例1 — SimpleNetwork（`bash run.sh simple`，默认）
 
 ```bash
-# 前置: source CANN + cann-local-lm env + 设 CONVERTER_PYTHON
+# 前置: source CANN; run.sh 自动选环境——已装 .run 包 (/opt/cann-local-lm) 用包内 set_env.sh + cann_lm_compile,
+# 未安装 .run 包时使用源码仓 scripts/cann_lm_compile/set_env.sh + build/cann_lm_compile (bash build.sh cpp 产出)
 source $HOME/Ascend/cann/set_env.sh
-source /opt/cann-local-lm/set_env.sh
-export CONVERTER_PYTHON=/path/to/venv/bin/python
+export CONVERTER_PYTHON=/path/to/venv/bin/python    # P1 venv; 源码仓默认 deps/torch-delegate/.venv/bin/python
 
 bash run.sh simple
 # run.sh 自动: [1]环境检查 → [2]导出 epair → [3]cann_lm_compile 编译 OM
@@ -36,7 +47,6 @@ bash run.sh simple
 ```bash
 bash run.sh addrmsnorm   # export+compile 两步 + cann_lm_compile 编译 OM
 ```
-
 
 ## 环境
 

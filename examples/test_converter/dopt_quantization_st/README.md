@@ -79,6 +79,8 @@ bash examples/test_converter/dopt_quantization_st/run.sh run \
 
 ```bash
 bash examples/test_converter/dopt_quantization_st/run.sh verify
+# 只验证指定模型：
+bash examples/test_converter/dopt_quantization_st/run.sh verify --models qwen3_5
 ```
 
 无权重、无设备检查：

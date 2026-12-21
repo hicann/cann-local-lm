@@ -8,8 +8,11 @@
 """Exercise the old session CLI and explicit DFlash dispatch without a device."""
 
 import argparse
+import json
+import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -151,3 +154,104 @@ def test_session_rejects_incompatible_package(monkeypatch):
     )
     with pytest.raises(ValueError, match="draft-tokens"):
         run._session_metadata(args)
+
+
+def _fake_tokenizer(eos_token_id=None):
+    return SimpleNamespace(
+        eos_token_id=eos_token_id,
+        apply_chat_template=lambda messages, tokenize, add_generation_prompt: messages[
+            0
+        ]["content"],
+        encode=lambda text, add_special_tokens: [10, 11, 12, 13],
+        decode=lambda ids, skip_special_tokens: "ok",
+    )
+
+
+def test_ordinary_session_passes_eos_tokens_from_generation_config(
+    monkeypatch, tmp_path
+):
+    (tmp_path / "config.json").write_text(
+        json.dumps({"text_config": {"eos_token_id": 1}, "eos_token_id": 99})
+    )
+    (tmp_path / "generation_config.json").write_text(
+        json.dumps({"eos_token_id": [1, 106, 1]})
+    )
+    captured = {}
+
+    def fake_run(command, capture_output):
+        captured["command"] = command
+        return subprocess.CompletedProcess(
+            command,
+            0,
+            stdout=b"ASCEND_SESSION_TOKEN index=0 token_id=42\n",
+            stderr=b"",
+        )
+
+    monkeypatch.setitem(
+        sys.modules,
+        "transformers",
+        SimpleNamespace(
+            AutoTokenizer=SimpleNamespace(
+                from_pretrained=lambda path, local_files_only: _fake_tokenizer(
+                    eos_token_id=7
+                )
+            )
+        ),
+    )
+    monkeypatch.setattr(inference.subprocess, "run", fake_run)
+
+    inference.run_session(
+        model_path=tmp_path,
+        pte_dir=tmp_path / "pte",
+        prompt="hi",
+        runner=Path("/bin/stateful"),
+        max_new_tokens=16,
+        max_seq_len=64,
+        device_id=0,
+        state_namespace="ns",
+        min_prefill_len=2,
+        mask_window=512,
+    )
+
+    assert captured["command"][-6:] == [
+        "--mask-window",
+        "512",
+        "--eos-token",
+        "1",
+        "--eos-token",
+        "106",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("files", "tokenizer_eos", "expected"),
+    [
+        ({"config.json": {"text_config": {"eos_token_id": 248044}}}, 9, [248044]),
+        ({"config.json": {"eos_token_id": [1, 106]}}, 9, [1, 106]),
+        ({"generation_config.json": {"eos_token_id": []}}, 9, []),
+        (
+            {
+                "config.json": {"eos_token_id": 5},
+                "generation_config.json": {"eos_token_id": None},
+            },
+            9,
+            [5],
+        ),
+        ({}, 42, [42]),
+        ({}, None, []),
+    ],
+)
+def test_eos_token_ids_resolution(tmp_path, files, tokenizer_eos, expected):
+    for name, payload in files.items():
+        (tmp_path / name).write_text(json.dumps(payload))
+    assert (
+        inference._eos_token_ids(tmp_path, _fake_tokenizer(tokenizer_eos)) == expected
+    )
+
+
+def test_eos_token_ids_rejects_invalid_values(tmp_path):
+    (tmp_path / "generation_config.json").write_text(
+        json.dumps({"eos_token_id": [1, True]})
+    )
+    with pytest.raises(ValueError, match="invalid eos_token_id"):
+        inference._eos_token_ids(tmp_path)

@@ -10,12 +10,45 @@
 from __future__ import annotations
 
 import argparse
+import json
 import struct
 import subprocess
 import tempfile
 from pathlib import Path
 
 from examples.common.dflash_cli import add_provider
+
+
+def _eos_token_ids(model_path: Path, tokenizer=None) -> list[int]:
+    eos = None
+    generation = model_path / "generation_config.json"
+    if generation.exists():
+        eos = json.loads(generation.read_text()).get("eos_token_id")
+    if eos is None:
+        config_path = model_path / "config.json"
+        if config_path.exists():
+            data = json.loads(config_path.read_text())
+            text_config = data.get("text_config")
+            if isinstance(text_config, dict):
+                eos = text_config.get("eos_token_id")
+            if eos is None:
+                eos = data.get("eos_token_id")
+    if eos is None and tokenizer is not None:
+        eos = getattr(tokenizer, "eos_token_id", None)
+    if eos is None:
+        return []
+    if isinstance(eos, int) and not isinstance(eos, bool):
+        raw_ids = [eos]
+    elif isinstance(eos, list):
+        raw_ids = eos
+    else:
+        raise ValueError(f"invalid eos_token_id in {model_path}: {eos!r}")
+    if not all(
+        isinstance(token_id, int) and not isinstance(token_id, bool) and token_id >= 0
+        for token_id in raw_ids
+    ):
+        raise ValueError(f"invalid eos_token_id in {model_path}: {eos!r}")
+    return list(dict.fromkeys(raw_ids))
 
 
 def run_session(
@@ -72,6 +105,8 @@ def run_session(
             command += ["--mask-window", str(mask_window)]
         elif causal_mask:
             command += ["--causal-mask"]
+        for eos_id in _eos_token_ids(model_path, tokenizer):
+            command += ["--eos-token", str(eos_id)]
         result = subprocess.run(command, capture_output=True)
     print_session_output(result, tokenizer)
 

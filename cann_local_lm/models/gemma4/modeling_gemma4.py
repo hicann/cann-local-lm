@@ -423,7 +423,9 @@ class Gemma4TextRotaryEmbedding(nn.Module):
     def __init__(self, config: Gemma4TextConfig, device=None):
         nn.Module.__init__(self)
         self.config = config
-        self.layer_types = set(config.layer_types)
+        # 保序去重 (dict.fromkeys): set 迭代序随 PYTHONHASHSEED 变, 致 cos/sin_cached_*
+        # buffer 注册序 run-to-run 变 → torch.export 节点命名序变 → epair 不可复现。
+        self.layer_types = list(dict.fromkeys(config.layer_types))
         self._rope_configs: dict[str, dict] = {}
 
         dev = device if device is not None else torch.device("cpu")
@@ -1021,7 +1023,8 @@ class Gemma4TextModel(nn.Module):
     ) -> dict[str, tuple[torch.Tensor, torch.Tensor]]:
         """Pre-compute RoPE cos/sin for each layer type."""
         rope_embs = {}
-        for layer_type in set(self.config.layer_types):
+        # 保序去重: set 迭代序随 PYTHONHASHSEED 变, 致 rope_embs dict key 序变。
+        for layer_type in dict.fromkeys(self.config.layer_types):
             rope_embs[layer_type] = self.rotary_emb(
                 inputs_embeds, position_ids, layer_type
             )

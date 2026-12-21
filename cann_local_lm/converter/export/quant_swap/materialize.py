@@ -214,7 +214,17 @@ def materialize_int8_per_channel_symmetric(
         raise ValueError(f"scale shape {tuple(scale.shape)} != ({vocab},)")
     # signed int8 range [-128, 127]; dopt embed uses offset=0 sym, q can hit -128
     qmin, qmax = -128, 127
-    s = scale.float().unsqueeze(1)  # [vocab, 1] broadcast over hidden
+    scale_fp32 = scale.float()
+    if not torch.isfinite(scale_fp32).all():
+        raise ValueError("scale must contain only finite values")
+    if (scale_fp32 < 0).any():
+        raise ValueError("scale must be non-negative")
+    zero_scale_rows = scale_fp32 == 0
+    nonzero_weight_rows = (w != 0).any(dim=1)
+    if (zero_scale_rows & nonzero_weight_rows).any():
+        raise ValueError("scale must be positive for rows with non-zero weights")
+    safe_scale = torch.where(zero_scale_rows, torch.ones_like(scale_fp32), scale_fp32)
+    s = safe_scale.unsqueeze(1)  # [vocab, 1] broadcast over hidden
     q = torch.round(w / s)
     q = q.clamp(qmin, qmax)
-    return q.to(torch.int8), scale.float()
+    return q.to(torch.int8), scale_fp32

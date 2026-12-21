@@ -214,6 +214,33 @@ def test_materialize_int8_dopt_fakequant_exact_roundtrip():
     assert torch.equal(q, q0)  # 精确重建 (clamp 不触发, 因 q0 在 [-127,127])
 
 
+def test_materialize_int8_zero_scale_rejects_nonzero_weight_row():
+    weight = torch.tensor([[1.0, -1.0]])
+    scale = torch.tensor([0.0])
+
+    with pytest.raises(ValueError, match="scale must be positive"):
+        materialize_int8_per_channel_symmetric(weight, scale)
+
+
+def test_materialize_int8_zero_scale_accepts_zero_weight_row():
+    weight = torch.zeros((1, 2), dtype=torch.float32)
+    scale = torch.zeros(1, dtype=torch.float32)
+
+    q, returned_scale = materialize_int8_per_channel_symmetric(weight, scale)
+
+    assert torch.equal(q, torch.zeros_like(q))
+    assert torch.equal(returned_scale, scale)
+
+
+@pytest.mark.parametrize("invalid_scale", [float("nan"), float("inf"), -0.1])
+def test_materialize_int8_rejects_non_finite_or_negative_scale(invalid_scale):
+    weight = torch.tensor([[1.0, -1.0]])
+    scale = torch.tensor([invalid_scale])
+
+    with pytest.raises(ValueError, match="finite|non-negative"):
+        materialize_int8_per_channel_symmetric(weight, scale)
+
+
 def test_materialize_int8_scale_shape_error():
     w = torch.randn(3, 4, dtype=torch.float32)
     s = torch.rand(4, dtype=torch.float32) + 0.1  # 应是 (3,) 不是 (4,)

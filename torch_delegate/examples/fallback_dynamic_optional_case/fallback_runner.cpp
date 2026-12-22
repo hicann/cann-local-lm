@@ -218,10 +218,8 @@ bool RunEpairModel(const std::string &epair_path, const std::string &prefix) {
 
   aclError sync_ret = aclrtSynchronizeStream(stream);
   if (sync_ret != ACL_ERROR_NONE) {
-    std::cerr << "[ERROR] aclrtSynchronizeStream failed, error: " << sync_ret << std::endl;
-    if (prealloc_out_ptr) {
-      aclrtFree(prealloc_out_ptr);
-    }
+    std::cerr << "[ERROR] aclrtSynchronizeStream failed, error: " << sync_ret
+              << " (retaining in-flight device output buffer until device reset)" << std::endl;
     return false;
   }
 

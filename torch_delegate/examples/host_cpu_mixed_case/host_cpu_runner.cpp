@@ -187,8 +187,13 @@ bool RunEpairModel(const std::string &epair_path) {
   const aclError sync_ret = aclrtSynchronizeStream(stream);
   const auto t_run_end = std::chrono::steady_clock::now();
   const double run_ms = std::chrono::duration<double, std::milli>(t_run_end - t_run_start).count();
-  if (run_status != td::SUCCESS || sync_ret != ACL_ERROR_NONE) {
-    std::cerr << "[ERROR] RunModelWithStreamAsync failed, status=" << run_status << ", sync=" << sync_ret << std::endl;
+  if (sync_ret != ACL_ERROR_NONE) {
+    std::cerr << "[ERROR] aclrtSynchronizeStream failed, status=" << run_status << ", sync=" << sync_ret
+              << " (retaining in-flight device output buffer until device reset)" << std::endl;
+    return false;
+  }
+  if (run_status != td::SUCCESS) {
+    std::cerr << "[ERROR] RunModelWithStreamAsync failed, status=" << run_status << std::endl;
     if (prealloc_out_ptr != nullptr) aclrtFree(prealloc_out_ptr);
     return false;
   }

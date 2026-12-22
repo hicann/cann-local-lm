@@ -279,11 +279,9 @@ bool RunEpairModel(const std::string &epair_path, const std::string &prefix) {
     // 异步接口，需同步 stream 后再读取输出或释放输入内存
     aclError sync_ret = aclrtSynchronizeStream(stream);
     if (sync_ret != ACL_ERROR_NONE) {
-      std::cerr << "[ERROR] aclrtSynchronizeStream failed (group " << group << "), error: " << sync_ret << std::endl;
-      if (prealloc_out_ptr) {
-        aclrtFree(prealloc_out_ptr);
-        prealloc_out_ptr = nullptr;
-      }
+      std::cerr << "[ERROR] aclrtSynchronizeStream failed (group " << group << "), error: " << sync_ret
+                << " (retaining in-flight device output buffer until device reset)" << std::endl;
+      prealloc_out_ptr = nullptr;
       return false;
     }
 

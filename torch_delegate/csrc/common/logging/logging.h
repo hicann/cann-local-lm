@@ -10,6 +10,7 @@
 #ifndef TORCH_DELEGATE_COMMON_LOGGING_LOGGING_H
 #define TORCH_DELEGATE_COMMON_LOGGING_LOGGING_H
 
+#include <cstdarg>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -38,9 +39,51 @@ inline void LogChunked(aclLogLevel level, const LogSite &site, const char *prefi
               text.substr(pos, kMaxLogChunkSize).c_str());
   }
 }
+
+namespace internal {
+// 本次调用内第一条 ERROR 日志的线程本地副本（最先报错处即根因，其后的 ERROR 多为逐层向上的 Check failed 包装）。
+// plog 之外没有诊断通道，C ABI 的 LastError 借此带出具体根因；
+// 仅在线程开启捕获（sink 非空）时才格式化，其余调用只多一次指针判空。
+inline thread_local std::string *g_error_log_sink = nullptr;
+
+inline void CaptureErrorLog(const char *fmt, ...) noexcept {
+  if (g_error_log_sink == nullptr || !g_error_log_sink->empty()) {
+    return;
+  }
+  char buffer[1024] = {0};
+  va_list args;
+  va_start(args, fmt);
+  std::vsnprintf(buffer, sizeof(buffer), fmt, args);
+  va_end(args);
+  try {
+    *g_error_log_sink = buffer;
+  } catch (...) {
+  }
+}
+}  // namespace internal
+
+// RAII：构造后本线程的 ERROR 日志写入 sink，析构时关闭捕获。不支持嵌套。
+class ErrorLogCapture {
+ public:
+  explicit ErrorLogCapture(std::string *sink) noexcept {
+    internal::g_error_log_sink = sink;
+    if (sink != nullptr) {
+      sink->clear();
+    }
+  }
+  ~ErrorLogCapture() {
+    internal::g_error_log_sink = nullptr;
+  }
+  ErrorLogCapture(const ErrorLogCapture &) = delete;
+  ErrorLogCapture &operator=(const ErrorLogCapture &) = delete;
+};
 }  // namespace td
 #define TDLOGI(fmt, ...) aclAppLog(ACL_INFO, __FUNCTION__, td::TDBaseName(__FILE__), __LINE__, fmt, ##__VA_ARGS__)
-#define TDLOGE(fmt, ...) aclAppLog(ACL_ERROR, __FUNCTION__, td::TDBaseName(__FILE__), __LINE__, fmt, ##__VA_ARGS__)
+#define TDLOGE(fmt, ...)                                                                        \
+  do {                                                                                          \
+    td::internal::CaptureErrorLog(fmt, ##__VA_ARGS__);                                          \
+    aclAppLog(ACL_ERROR, __FUNCTION__, td::TDBaseName(__FILE__), __LINE__, fmt, ##__VA_ARGS__); \
+  } while (0)
 #define TDLOGW(fmt, ...) aclAppLog(ACL_WARNING, __FUNCTION__, td::TDBaseName(__FILE__), __LINE__, fmt, ##__VA_ARGS__)
 #define TDLOGD(fmt, ...) aclAppLog(ACL_DEBUG, __FUNCTION__, td::TDBaseName(__FILE__), __LINE__, fmt, ##__VA_ARGS__)
 #define TDLOG_CHUNKED(level, prefix, text) \

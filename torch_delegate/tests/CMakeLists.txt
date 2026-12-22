@@ -42,6 +42,8 @@ endif()
 
 set(TORCH_DELEGATE_FIXTURE_OUTPUTS
     "${FIXTURES_DIR}/all_npu.epair"
+    "${FIXTURES_DIR}/cpu_scalar_args.epair"
+    "${FIXTURES_DIR}/cpu_weight_input.epair"
     "${FIXTURES_DIR}/mixed.epair"
     "${FIXTURES_DIR}/all_cpu.epair"
     "${FIXTURES_DIR}/empty_compute.epair"
@@ -122,6 +124,7 @@ file(GLOB TORCH_DELEGATE_TEST_SOURCES CONFIGURE_DEPENDS
 add_executable(torch_delegate_tests ${TORCH_DELEGATE_TEST_SOURCES})
 add_dependencies(torch_delegate_tests generate_fixtures)
 add_dependencies(torch_delegate_tests ge_runner_v2_stub)
+add_dependencies(torch_delegate_tests ge_compiler_stub)
 
 set_target_properties(torch_delegate_tests PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
@@ -138,11 +141,19 @@ target_compile_definitions(torch_delegate_tests PRIVATE
     FIXTURES_DIR="${FIXTURES_DIR}"
     ASCEND_HOME_PATH="$ENV{ASCEND_HOME_PATH}"
     CANN_STUB_LIB_DIR="${CANN_STUB_LIB_DIR}"
+    TORCH_DELEGATE_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+)
+# 含 CPU 段的 runner.so 需要编译期拿到 libtorch 的 include / lib 目录（与 aot.py 设置的环境变量同义）。
+list(GET TORCH_INCLUDE_DIRS 0 _TD_TORCH_INCLUDE_DIR)
+target_compile_definitions(torch_delegate_tests PRIVATE
+    TORCH_DELEGATE_TORCH_INCLUDE_DIR="${_TD_TORCH_INCLUDE_DIR}"
+    TORCH_DELEGATE_TORCH_LIB_DIR="${TORCH_LIB_PATH}"
 )
 
 target_link_directories(torch_delegate_tests PRIVATE ${TORCH_DELEGATE_CANN_RUNTIME_DIRS})
 target_link_libraries(torch_delegate_tests PRIVATE
     ge_runner_v2_stub
+    ge_compiler_stub
     torch_delegate_backend
     # 下面链接libtorch, arm平台链接时找不到torch.libs下的so
     libtorch_cpu::libtorch_cpu
@@ -158,6 +169,32 @@ target_link_options(torch_delegate_tests PRIVATE
     ${DELEGATE_COMMON_FLAGS}
     ${TORCH_DELEGATE_TEST_RPATH_OPTIONS}
 )
+
+# deployable_e2e 示例随测试树构建（仅做编译同步检查）：这里的二进制链接的是测试 stub 并带 stub RPATH，
+# 不能用于真机端到端运行；真机请以 -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=ON 单独构建（见 examples/deployable_e2e）。
+if(NOT BUILD_EXAMPLES)
+set(_TD_EXAMPLE_OUTPUT_DIR "${CMAKE_BINARY_DIR}/examples/deployable_e2e")
+foreach(_td_example_tool compile_deployable run_deployable)
+    add_executable(${_td_example_tool}
+        "${PROJECT_SOURCE_DIR}/examples/deployable_e2e/${_td_example_tool}.cc"
+    )
+    set_target_properties(${_td_example_tool} PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${_TD_EXAMPLE_OUTPUT_DIR}"
+    )
+    target_include_directories(${_td_example_tool} SYSTEM PRIVATE
+        "${PROJECT_SOURCE_DIR}/csrc/inc/external"
+    )
+    # libtorch_cpu 仅提供 -rpath-link 提示（backend 的传递依赖 libopenblas 需要 torch.libs 下的 libgfortran），
+    # 示例本身不包含任何 libtorch 头文件。
+    target_link_libraries(${_td_example_tool} PRIVATE torch_delegate_backend acl_rt libtorch_cpu::libtorch_cpu)
+    target_compile_options(${_td_example_tool} PRIVATE ${DELEGATE_COMMON_FLAGS})
+    target_link_options(${_td_example_tool} PRIVATE
+        ${DELEGATE_COMMON_FLAGS}
+        ${TORCH_DELEGATE_TEST_RPATH_OPTIONS}
+    )
+endforeach()
+unset(_td_example_tool)
+endif()
 
 add_test(NAME torch_delegate_tests COMMAND torch_delegate_tests)
 set_tests_properties(torch_delegate_tests PROPERTIES

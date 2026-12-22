@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <graph/gnode.h>
@@ -74,6 +75,17 @@ bool HasBuildableConverterOps(const ParsedNode &node);
 bool IsConverterNoOpNode(const ParsedNode &node);
 bool IsAssertTensorMetadataNode(const ParsedNode &node);
 bool IsSameTensorMeta(const ParsedTensorMeta &lhs, const ParsedTensorMeta &rhs);
+
+// 子图 Data 节点 / 整图 Data 节点共用的 shape range：静态维 [s, s]，动态维取 range_constraints（缺省 [0, -1]）。
+std::vector<std::pair<int64_t, int64_t>> BuildShapeRange(const ParsedTensorMeta &meta, const ParsedModel &model);
+
+// 图归一化（整图 GeGraphBuilder 与子图 SubgraphGraphBuilder 共用）：desc 默认值 + ascend_ir 布局信息。
+using OpNameMap = std::unordered_map<std::string, const ParsedAscendIrOp *>;
+OpNameMap BuildAscendIrOpMap(const ParsedModel &model);
+// 仅收集指定节点的算子：子图归一化用，避免套用子图之外同名算子的布局信息。
+OpNameMap BuildAscendIrOpMap(const ParsedModel &model, const std::vector<size_t> &node_indices);
+void NormalizeDescDefaults(ge::GNode &gnode);
+void ApplyLayoutInfo(ge::GNode &gnode, const OpNameMap &op_map);
 
 std::vector<std::string> CollectOutputTensorNames(const ParsedNodeOutput &output);
 std::vector<std::string> CollectNodeOutputTensorNames(const ParsedNode &node);

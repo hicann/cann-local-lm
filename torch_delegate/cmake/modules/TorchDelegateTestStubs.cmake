@@ -38,6 +38,37 @@ function(torch_delegate_add_ge_runner_v2_stub)
     target_link_options(ge_runner_v2_stub PRIVATE ${DELEGATE_COMMON_FLAGS})
 endfunction()
 
+function(torch_delegate_add_ge_compiler_stub)
+    if(TARGET ge_compiler_stub)
+        return()
+    endif()
+
+    set(_td_tests_dir "${TORCH_DELEGATE_SOURCE_DIR}/tests")
+    set(_td_ge_stub_lib_dir "${CMAKE_BINARY_DIR}/tests/cpp/ge_stub/lib64")
+
+    add_library(ge_compiler_stub SHARED
+        "${_td_tests_dir}/cpp/ge_stub/ge_compiler_stub.cc"
+    )
+
+    set_target_properties(ge_compiler_stub PROPERTIES
+        OUTPUT_NAME "ge_compiler"
+        LIBRARY_OUTPUT_DIRECTORY "${_td_ge_stub_lib_dir}"
+    )
+
+    target_include_directories(ge_compiler_stub PRIVATE
+        "${_td_tests_dir}/cpp"
+    )
+
+    target_link_libraries(ge_compiler_stub PRIVATE
+        graph
+        graph_base
+        metadef
+    )
+    target_compile_definitions(ge_compiler_stub PRIVATE _GLIBCXX_USE_CXX11_ABI=1)
+    target_compile_options(ge_compiler_stub PRIVATE ${DELEGATE_COMMON_FLAGS} -g)
+    target_link_options(ge_compiler_stub PRIVATE ${DELEGATE_COMMON_FLAGS})
+endfunction()
+
 # td_epair_loader_c_stub 不走 ASAN，原因：
 #   1) ASAN 运行时必须先于任何插桩模块完成初始化，要求主程序（首个加载的
 #      可执行文件）链接 -fsanitize=address 或通过 LD_PRELOAD 预载 libasan.so，

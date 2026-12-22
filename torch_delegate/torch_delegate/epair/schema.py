@@ -34,6 +34,9 @@ class EpairManifest:
     total_nodes: int
     converted_nodes: int
     cpu_nodes: int = 0
+    # deployable.epair 扩展字段（可选，annotated manifest 不带这些字段）。
+    epair_kind: str = "annotated"
+    compile: dict[str, Any] = dataclasses.field(default_factory=dict)
 
 
 @dataclasses.dataclass

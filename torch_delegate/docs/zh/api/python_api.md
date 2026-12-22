@@ -99,15 +99,31 @@ epair_save(contents, "model.epair")
 
 ---
 
-### `epair_save(contents, f)`
+### `epair_save(contents, f, *, output_format="origin", configs=None)`
 
 将 `EpairContents` 序列化为 `.epair` 文件。
 
 **签名：**
 
 ```python
-def epair_save(contents: EpairContents, f: str | os.PathLike) -> None
+def epair_save(
+    contents: EpairContents,
+    f: str | os.PathLike,
+    *,
+    output_format: str = "origin",  # "origin" | "aot" | "om"
+    configs: dict[str, Any] | None = None,
+) -> None
 ```
+
+`output_format` 决定产物形态：
+
+| 取值 | 产物 | 说明 |
+|------|------|------|
+| `"origin"`（默认） | annotated `.epair` | 与改动前字节级一致；`configs` 必须为空 |
+| `"aot"` | deployable `.epair` | C++ `EpairCompiler` 切图、离线编译并以 `runner.so` 打包；用 `load_epair()` 加载执行 |
+| `"om"` | OM / 外置权重目录 + `artifacts_manifest.json` | 只产 OM 产物（供 executorch 等自有运行时消费），仅支持全 NPU 图 |
+
+`configs` 的键为 `AotCompileOptions` 字段名（`backend`、`model_format`、`soc_version`、`precision_mode`、`global_options`、`build_options`、`external_weight_dir`、`reuse_existing_session`、`keep_intermediates`）加 Python 侧消费的 `overwrite`（bool，默认 `False`）；未知键抛 `TypeError`。
 
 **参数：**
 
@@ -120,8 +136,29 @@ def epair_save(contents: EpairContents, f: str | os.PathLike) -> None
 
 | 异常类型 | 触发条件 |
 |---------|---------|
-| `OSError` | 文件写入失败 |
-| `TypeError` | contents不是EpairContents类型 |
+| `OSError` / `FileExistsError` | 文件写入失败；`aot` / `om` 目标已存在且未设置 `overwrite=True` |
+| `TypeError` | contents不是EpairContents类型；`configs` 含未知键 |
+| `ValueError` | `output_format` 非法；`reuse_existing_session=True` 与 `global_options` 冲突 |
+| `NotImplementedError` | 模型含 fallback 节点（`om` 仅支持全 NPU 图），或后端 / 产物格式尚未实现（`ge_jit`、`om2`） |
+
+---
+
+## AOT 编译与部署执行
+
+`torch_delegate` 包公开以下符号（均定义在 `torch_delegate/aot.py`），完整说明见[《可部署 epair 设计》](../features/deployable_epair_20261024.md)：
+
+| 符号 | 说明 |
+|------|------|
+| `AotCompileOptions` | AOT 编译选项 dataclass，字段见上文 `configs` |
+| `aot_compile(model, output_path, *, overwrite=False, options=None, **overrides)` | `ExportedProgram` / `EpairContents` / annotated `.epair` 路径 → deployable `.epair`，返回产物路径（C++ `EpairCompiler` 的 Python 入口） |
+| `export_om(contents, f, configs=None, *, overwrite=None)` | 只导出 OM / 外置权重产物目录（`output_format="om"` 的底层实现） |
+| `load_epair(path)` | 加载 deployable `.epair`，返回 `EpairRunner` |
+| `EpairRunner` | 部署侧执行器：`runner(*inputs)` 推理，`close()` / 上下文管理器释放；属性 `input_count` / `output_count` / `backend` / `model_format` |
+| `read_epair_manifest(path)` | 只读 manifest 并返回 `EpairManifest`（annotated 与 deployable 均可读，不加载 ExportedProgram；定义在 `torch_delegate/epair/reader.py`） |
+| `is_om2_supported()` | OM2 产物能力查询（当前恒为 `False`） |
+| `AotCompileError` / `AotLoadError` | 编译 / 加载执行失败的受控异常（含 C++ 侧 `LastError` 信息） |
+
+`EpairRunner.__call__` 要求输入为 `torch.Tensor`：CPU 张量会搬到 NPU 并统一 `contiguous()`，多输入须位于同一 NPU 设备。
 
 **文件格式：**
 

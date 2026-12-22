@@ -273,8 +273,13 @@ Status ParseNodeOutputs(const OrderedJson &node, size_t json_node_index, const s
   if (!node.contains("outputs") || !node["outputs"].is_array()) {
     return SUCCESS;
   }
-  for (const auto &output : node["outputs"]) {
-    TD_CHK_STATUS(ParseSingleNodeOutput(output, json_node_index, target, parsed));
+  for (size_t i = 0; i < node["outputs"].size(); ++i) {
+    const size_t before = parsed.outputs.size();
+    TD_CHK_STATUS(ParseSingleNodeOutput(node["outputs"][i], json_node_index, target, parsed));
+    // 记录每个输出在原始 outputs 数组中的位置：as_none / 标量输出不入 outputs，后续按位置取值时不能靠下标。
+    for (size_t j = before; j < parsed.outputs.size(); ++j) {
+      parsed.outputs[j].json_index = i;
+    }
   }
   return SUCCESS;
 }

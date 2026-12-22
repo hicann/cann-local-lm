@@ -12,6 +12,16 @@ from .api import export_to_epair, epair_save, epair_load
 from .model_loader import EpairModelLoader, EpairModelLoaderError
 from .epair.schema import EpairContents, EpairManifest
 from .epair.config import EpairConfig
+from .epair.reader import read_epair_manifest
+from .aot import (
+    AotCompileError,
+    AotCompileOptions,
+    AotLoadError,
+    EpairRunner,
+    aot_compile,
+    is_om2_supported,
+    load_epair,
+)
 from .lite_context import (
     LiteConfig,
     LiteConversionError,
@@ -47,6 +57,14 @@ __all__ = [
     "export_to_epair",
     "epair_save",
     "epair_load",
+    "read_epair_manifest",
+    "AotCompileOptions",
+    "aot_compile",
+    "load_epair",
+    "EpairRunner",
+    "is_om2_supported",
+    "AotCompileError",
+    "AotLoadError",
     "EpairContents",
     "EpairManifest",
     "EpairConfig",

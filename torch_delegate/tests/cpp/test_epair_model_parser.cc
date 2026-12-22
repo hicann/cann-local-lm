@@ -128,8 +128,52 @@ TEST_F(EpairModelParserTest, IgnoresAsNoneOutputForAutoFunctionalizedNode) {
   EXPECT_EQ(model.Nodes()[0].inputs[2].tensor_name, "cos_cache");
   ASSERT_EQ(model.Nodes()[0].outputs.size(), 1u);
   EXPECT_EQ(model.Nodes()[0].outputs[0].tensor_name, "updated_x");
-  ASSERT_EQ(model.Nodes()[0].functionalize.runtime_input_tensor_names.size(), 3u);
+  // as_none 不进 outputs，但占 schema 的返回位置：记录其原始下标供按位置取值的调用方使用。
+  EXPECT_EQ(model.Nodes()[0].outputs[0].json_index, 1u);
+  EXPECT_EQ(model.Nodes()[0].functionalize.runtime_input_tensor_names.size(), 3u);
   EXPECT_EQ(model.Nodes()[0].functionalize.runtime_output_tensor_names[0], "updated_x");
+}
+
+// 静态 sym int（{"as_sym_int": {"as_int": 5}}，无 as_name）不是张量边：input_kind 必须是 SymInt，
+// 不能沿用默认的 Tensor 并带着空张量名进入代码生成。
+TEST_F(EpairModelParserTest, StaticSymIntInputIsClassifiedAsSymInt) {
+  const std::string model_json = R"JSON({
+      "graph_module": {
+        "graph": {
+          "inputs": [{"as_tensor": {"name": "x"}}],
+          "outputs": [{"as_tensor": {"name": "y"}}],
+          "nodes": [{
+            "target": "torch.ops.aten.reshape.default",
+            "inputs": [
+              {"name": "self", "arg": {"as_tensor": {"name": "x"}}, "kind": 2},
+              {"name": "shape", "arg": {"as_sym_ints": [{"as_int": 5}]}, "kind": 2},
+              {"name": "unused", "arg": {"as_sym_int": {"as_int": 5}}, "kind": 2}
+            ],
+            "outputs": [{"as_tensor": {"name": "y"}}]
+          }],
+          "tensor_values": {
+            "x": {"dtype": 0, "sizes": [5], "requires_grad": false, "strides": [1], "storage_offset": 0, "layout": 7},
+            "y": {"dtype": 0, "sizes": [5], "requires_grad": false, "strides": [1], "storage_offset": 0, "layout": 7}
+          }
+        },
+        "signature": {
+          "input_specs": [{"user_input": {"arg": {"as_tensor": {"name": "x"}}}}],
+          "output_specs": [{"user_output": {"arg": {"as_tensor": {"name": "y"}}}}]
+        }
+      },
+      "schema_version": {"major": 8, "minor": 7}
+    })JSON";
+
+  td::ParsedModel model;
+  ASSERT_EQ(td::ParsedModel::Parse(model_json, model), td::SUCCESS);
+  ASSERT_EQ(model.Nodes().size(), 1u);
+  const td::ParsedNode &node = model.Nodes()[0];
+  ASSERT_EQ(node.inputs.size(), 3u);
+  EXPECT_EQ(node.inputs[0].input_kind, td::NodeInputKind::Tensor);
+  EXPECT_EQ(node.inputs[1].input_kind, td::NodeInputKind::SymListInt);
+  EXPECT_EQ(node.inputs[2].input_kind, td::NodeInputKind::SymInt);
+  EXPECT_TRUE(node.inputs[2].tensor_name.empty());
+  EXPECT_EQ(node.fx_input_tensor_names, std::vector<std::string>({"x"}));
 }
 
 TEST_F(EpairModelParserTest, FunctionalizedBaseInputUsesSchemaArgName) {

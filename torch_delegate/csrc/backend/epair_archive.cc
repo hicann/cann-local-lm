@@ -18,6 +18,7 @@
 #include <nlohmann/json.hpp>
 
 #include "common/abi_compat_utils.h"
+#include "common/epair_archive_constants.h"
 #include "common/logging/assert_macros.h"
 #include "common/logging/logging.h"
 #include "common/memory_utils.h"
@@ -63,6 +64,49 @@ bool EpairArchive::HasRecord(const char *record_name) const noexcept {
     TDLOGW("EpairArchive::HasRecord failed: record=%s, error=%s", record_name, e.what());
     return false;
   }
+}
+
+EpairKind EpairArchive::Kind() const noexcept {
+  // manifest 是唯一判据：epair_kind=deployable → kDeployable；缺失 → kAnnotated；
+  // 值未知、或存在 runner.so 却无 epair_kind 字段 → kInvalidKind（严格报错，不静默归入 annotated）。
+  try {
+    if (!HasRecord(epair_spec::kAnnotatedManifestJson)) {
+      // manifest 缺失的存量 annotated 归档保持 kAnnotated；但带 runner.so 却无 manifest 的归档是损坏 / 手工拼装的
+      // deployable，不能静默当作 annotated。
+      return HasRecord(epair_spec::kRunnerEntryName) ? EpairKind::kInvalidKind : EpairKind::kAnnotated;
+    }
+    const RecordData record = ReadRecord(epair_spec::kAnnotatedManifestJson);
+    if (record.Empty()) {
+      TDLOGE("EpairArchive::Kind: manifest record is empty");
+      return EpairKind::kInvalidKind;
+    }
+    const nlohmann::json manifest = nlohmann::json::parse(record.AsString());
+    // 合法 JSON 但不是对象（如 [] / null）同样是损坏的 manifest。
+    if (!manifest.is_object()) {
+      TDLOGE("EpairArchive::Kind: manifest is not a JSON object");
+      return EpairKind::kInvalidKind;
+    }
+    if (!manifest.contains(epair_spec::kManifestKindField)) {
+      return HasRecord(epair_spec::kRunnerEntryName) ? EpairKind::kInvalidKind : EpairKind::kAnnotated;
+    }
+    const nlohmann::json &kind = manifest[epair_spec::kManifestKindField];
+    if (!kind.is_string()) {
+      return EpairKind::kInvalidKind;
+    }
+    const std::string value = kind.get<std::string>();
+    if (value == epair_spec::kDeployableKindValue) {
+      return EpairKind::kDeployable;
+    }
+    if (value == epair_spec::kAnnotatedKindValue) {
+      return EpairKind::kAnnotated;
+    }
+    TDLOGE("EpairArchive::Kind: unknown %s=%s", epair_spec::kManifestKindField, value.c_str());
+    return EpairKind::kInvalidKind;
+  } catch (const std::exception &error) {
+    // manifest 损坏同样属于"手工拼装 / 损坏的归档"，不静默归入 annotated。
+    TDLOGE("EpairArchive::Kind: manifest parse failed, error=%s", error.what());
+  }
+  return EpairKind::kInvalidKind;
 }
 
 RecordData EpairArchive::ReadRecord(const char *record_name) const noexcept {

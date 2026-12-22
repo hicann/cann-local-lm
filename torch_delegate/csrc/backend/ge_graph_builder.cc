@@ -20,12 +20,9 @@
 #include <graph/attr_value.h>
 #include <graph/graph.h>
 #include <graph/tensor.h>
-#include <graph/utils/type_utils.h>
 #include <nlohmann/json.hpp>
 
-#include "common/base64.h"
 #include "common/epair_archive_constants.h"
-#include "common/json_parse_utils.h"
 #include "common/logging/assert_macros.h"
 #include "common/logging/logging.h"
 #include "common/memory_utils.h"
@@ -39,34 +36,6 @@
 
 namespace td {
 namespace {
-
-std::vector<std::pair<int64_t, int64_t>> BuildShapeRange(const ParsedTensorMeta &meta, const ParsedModel &model) {
-  std::vector<std::pair<int64_t, int64_t>> shape_range;
-  shape_range.reserve(meta.sizes.size());
-  for (size_t i = 0; i < meta.sizes.size(); ++i) {
-    if (i < meta.dynamic_dim_symbols.size() && !meta.dynamic_dim_symbols[i].empty()) {
-      const std::string &symbol = meta.dynamic_dim_symbols[i];
-      const auto *range = model.FindRangeConstraint(symbol);
-      if (range != nullptr) {
-        shape_range.push_back(*range);
-        TDLOGI("BuildShapeRange: dim %zu is dynamic, symbol=%s, range=[%ld, %ld]", i, symbol.c_str(),
-               static_cast<long>(range->first), static_cast<long>(range->second));
-      } else {
-        shape_range.push_back({0, -1});
-        TDLOGW(
-            "BuildShapeRange: dim %zu is dynamic but no range constraint found for symbol=%s, "
-            "using default [0, -1]",
-            i, symbol.c_str());
-      }
-    } else if (meta.sizes[i] < 0) {
-      // 复合表达式或无符号的动态维不能直接使用某个符号的范围。
-      shape_range.emplace_back(0, -1);
-    } else {
-      shape_range.push_back({meta.sizes[i], meta.sizes[i]});
-    }
-  }
-  return shape_range;
-}
 
 Status PrepareTensorInput(GraphBuildContext &ctx, const ParsedModel &model, const std::string &input_name,
                           int64_t &user_input_index, const td::AtenTensorDescMapper &mapper) {
@@ -252,113 +221,6 @@ Status PrepareWeightInput(GraphBuildContext &ctx, const GeWeightLoader &loader, 
   return SUCCESS;
 }
 
-void NormalizeDescDefaults(ge::GNode &gnode) {
-  for (size_t i = 0; i < gnode.GetInputsSize(); ++i) {
-    ge::TensorDesc desc;
-    if (gnode.GetInputDesc(static_cast<int32_t>(i), desc) != ge::GRAPH_SUCCESS) {
-      continue;
-    }
-    desc.SetFormat(ge::FORMAT_ND);
-    if (desc.GetDataType() == ge::DT_UNDEFINED) {
-      desc.SetDataType(ge::DT_FLOAT);
-    }
-    gnode.UpdateInputDesc(static_cast<int32_t>(i), desc);
-  }
-  for (size_t i = 0; i < gnode.GetOutputsSize(); ++i) {
-    ge::TensorDesc desc;
-    if (gnode.GetOutputDesc(static_cast<int32_t>(i), desc) != ge::GRAPH_SUCCESS) {
-      continue;
-    }
-    desc.SetFormat(ge::FORMAT_ND);
-    if (desc.GetDataType() == ge::DT_UNDEFINED) {
-      desc.SetDataType(ge::DT_FLOAT);
-    }
-    gnode.UpdateOutputDesc(static_cast<int32_t>(i), desc);
-  }
-}
-
-bool ParseLayoutInfo(const OrderedJson &attrs, const std::string &attr_name, std::vector<int64_t> &indices,
-                     std::vector<ge::AscendString> &formats) {
-  if (!attrs.is_object() || !attrs.contains(attr_name)) {
-    return false;
-  }
-  const auto &layout_info = attrs[attr_name];
-  if (!layout_info.is_object() || !layout_info.contains("list")) {
-    return false;
-  }
-  const auto &list = layout_info["list"];
-  indices.clear();
-  formats.clear();
-  if (list.contains("i") && list["i"].is_array()) {
-    for (const auto &item : list["i"]) {
-      const std::optional<int64_t> val = ParseJsonIntLike(item);
-      if (val.has_value()) {
-        indices.push_back(val.value());
-      }
-    }
-  }
-  if (list.contains("s") && list["s"].is_array()) {
-    for (const auto &item : list["s"]) {
-      if (!item.is_string()) {
-        continue;
-      }
-      std::string decoded;
-      if (td::internal::DecodeBase64ToString(item.get<std::string>(), decoded)) {
-        formats.emplace_back(decoded.c_str());
-      }
-    }
-  }
-  return !indices.empty() && !formats.empty();
-}
-
-using OpNameMap = std::unordered_map<std::string, const ParsedAscendIrOp *>;
-
-void ApplyLayoutInfo(ge::GNode &gnode, const OpNameMap &op_map) {
-  ge::AscendString node_name;
-  if (gnode.GetName(node_name) != ge::GRAPH_SUCCESS || node_name.GetString() == nullptr) {
-    return;
-  }
-  const auto it = op_map.find(node_name.GetString());
-  if (it == op_map.end() || it->second == nullptr) {
-    return;
-  }
-  const auto &op = *it->second;
-  std::vector<int64_t> in_indices;
-  std::vector<ge::AscendString> in_formats;
-  if (ParseLayoutInfo(op.attrs, "input_layout_info", in_indices, in_formats)) {
-    for (size_t k = 0; k < in_indices.size() && k < in_formats.size(); ++k) {
-      const int32_t idx = static_cast<int32_t>(in_indices[k]);
-      if (idx < 0 || static_cast<size_t>(idx) >= gnode.GetInputsSize()) {
-        TDLOGW("ApplyLayoutInfo: input index %d out of range %zu, node=%s", idx, gnode.GetInputsSize(),
-               op.name.c_str());
-        continue;
-      }
-      ge::TensorDesc desc;
-      if (gnode.GetInputDesc(idx, desc) == ge::GRAPH_SUCCESS) {
-        desc.SetFormat(ge::TypeUtils::AscendStringToFormat(in_formats[k]));
-        gnode.UpdateInputDesc(idx, desc);
-      }
-    }
-  }
-  std::vector<int64_t> out_indices;
-  std::vector<ge::AscendString> out_formats;
-  if (ParseLayoutInfo(op.attrs, "output_layout_info", out_indices, out_formats)) {
-    for (size_t k = 0; k < out_indices.size() && k < out_formats.size(); ++k) {
-      const int32_t idx = static_cast<int32_t>(out_indices[k]);
-      if (idx < 0 || static_cast<size_t>(idx) >= gnode.GetOutputsSize()) {
-        TDLOGW("ApplyLayoutInfo: output index %d out of range %zu, node=%s", idx, gnode.GetOutputsSize(),
-               op.name.c_str());
-        continue;
-      }
-      ge::TensorDesc desc;
-      if (gnode.GetOutputDesc(idx, desc) == ge::GRAPH_SUCCESS) {
-        desc.SetFormat(ge::TypeUtils::AscendStringToFormat(out_formats[k]));
-        gnode.UpdateOutputDesc(idx, desc);
-      }
-    }
-  }
-}
-
 bool PrepareFallbackOps(const std::string &graph_json) {
   const char *enabled = std::getenv("TORCH_DELEGATE_ENABLE_FALLBACK_CODEGEN");
   if (enabled != nullptr && std::string(enabled) != "1") {
@@ -377,7 +239,6 @@ bool PrepareFallbackOps(const std::string &graph_json) {
   }
   return true;
 }
-
 }  // namespace
 
 GeGraphBuilder::GeGraphBuilder(const EpairArchive &archive, Status &init_status, FallbackMode fallback)
@@ -628,17 +489,7 @@ Status GeGraphBuilder::NormalizeGraph() {
   TD_ASSERT_NOTNULL(ctx_.graph, "NormalizeGraph failed: graph is null");
   TDLOGI("NormalizeGraph enter");
 
-  OpNameMap op_map;
-  for (const auto &node : model_.Nodes()) {
-    if (!node.ascend_ir.has_value()) {
-      continue;
-    }
-    for (const auto &op : node.ascend_ir->ops) {
-      if (!op.name.empty()) {
-        op_map.emplace(op.name, &op);
-      }
-    }
-  }
+  const OpNameMap op_map = BuildAscendIrOpMap(model_);
 
   for (auto &gnode : ctx_.graph->GetAllNodes()) {
     ge::AscendString type;

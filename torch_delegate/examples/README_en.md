@@ -19,6 +19,7 @@ This directory contains end-to-end validation examples for TorchDelegate, coveri
 | [`explicit_model_instances`](./explicit_model_instances/) | Create multiple instances from one Loader in one process. Run `bash run.sh` in this directory with the current wheel to check dynamic outputs, separate streams, numerical results, and lifetimes. |
 | [`run_model_multi_instance`](./run_model_multi_instance/) | Multi-process concurrency example: one process per instance (avoiding the process-level lock of GE synchronous `RunGraph`), with producer-consumer threads inside each worker calling `RunModel` in parallel to measure host concurrent submission and device multi-stream parallelism |
 | [`host_cpu_mixed_case`](./host_cpu_mixed_case/) | End-to-end example of CPU/NPU mixed scheduling (HostCpu backend) |
+| [`deployable_e2e`](./deployable_e2e/) | End-to-end AOT deployment example: annotated `.epair` → deployable `.epair` (`EpairCompiler`) → load and run through `td::aot::LoadEpair`, compared against the eager result; build with `-DBUILD_TESTS=OFF -DBUILD_EXAMPLES=ON` and run `./run.sh <build_dir>` |
 | [`common`](./common/) | Shared utility scripts (`build_libtorch_npu.sh`, reused by the examples) |
 
 ## Environment Setup

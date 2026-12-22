@@ -14,6 +14,7 @@
 - **自动算子委派**：自动识别模型中可委派给NPU执行的算子子图，其余算子回退到libtorch
 - **三阶段API**：`export_to_epair → epair_save → epair_load`，导出/序列化/加载路径清晰，支持回退eager模式执行
 - **C++运行时**：独立的 `libtorch_delegate_backend.so`，加载 `.epair` 后在C++侧完成切图、编译、执行
+- **离线部署（AOT）**：`epair_save(output_format="aot")` / `aot_compile` 离线编译出可分发的 deployable.epair，部署侧用 `load_epair` / `td::aot::LoadEpair` 直接执行，无需编译器
 
 ---
 
@@ -32,6 +33,7 @@ ExportedProgram ──▶ [Python Converter] ──▶ .epair 产物 ──▶ [
 | **Backend** | C++ | 加载 `.epair`，解析EP JSON，构建GE Graph，加载权重 |
 | **Fallback Codegen** | C++ | 为不支持的节点生成CPU fallback代码 |
 | **Common** | C++ | 公共基础设施（日志、归档读取、Base64、ABI兼容） |
+| **AOT 编译与运行时** | C++ | `EpairCompiler` 切图、离线编译 OM、生成 runner.so 并打包 deployable.epair；`td::aot` 加载执行（见[可部署 epair 设计](docs/zh/features/deployable_epair_20261024.md)） |
 
 ---
 

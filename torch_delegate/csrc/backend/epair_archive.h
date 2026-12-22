@@ -36,10 +36,14 @@ class EpairArchive {
   bool HasRecord(const char *record_name) const noexcept;
   RecordData ReadRecord(const char *record_name) const noexcept;
 
+  // 归档种类判定（manifest 是唯一判据）：epair_kind=="deployable" → kDeployable；
+  // epair_kind 缺失（含 manifest 缺失）→ kAnnotated，行为与存量一致；
+  // epair_kind 值未知、存在 runner.so 条目却无 epair_kind 字段、或 manifest 损坏 → kInvalidKind（严格报错）。
+  EpairKind Kind() const noexcept;
+
  private:
   std::filesystem::path archive_path_;
   EpairArchiveReader reader_;
-  EpairKind kind_ = EpairKind::kAnnotated;
 };
 
 }  // namespace td

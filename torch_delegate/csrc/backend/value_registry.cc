@@ -78,11 +78,16 @@ Status ValueRegistry::RegisterInternal(const std::string &key, const RegisteredV
 }
 
 Status ValueRegistry::BindAlias(const std::string &alias, const std::string &target_ref) {
-  if (values_.find(alias) != values_.end() && alias != target_ref) {
+  const std::string canonical_target = ResolveAliasTarget(values_, aliases_, target_ref);
+  // 别名解析后就是目标自身（如边界 Data 已注册 "x:0"，再把上游 GE 名 "x:0" 或 "x" 绑到 "x"）：同一个值的自别名，
+  // 不是冲突，也无需再写入别名表。
+  if (alias == canonical_target) {
+    return SUCCESS;
+  }
+  if (values_.find(alias) != values_.end()) {
     TDLOGE("Alias conflicts with existing producer ref, alias=%s, target_ref=%s", alias.c_str(), target_ref.c_str());
     return INVALID_PARAM;
   }
-  const std::string canonical_target = ResolveAliasTarget(values_, aliases_, target_ref);
   const auto [it, inserted] = aliases_.emplace(alias, canonical_target);
   if (!inserted && it->second != canonical_target) {
     TDLOGE("Alias already bound to another producer, alias=%s, target_ref=%s", alias.c_str(), target_ref.c_str());

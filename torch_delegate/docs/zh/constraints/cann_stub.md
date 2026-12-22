@@ -113,6 +113,14 @@ set_tests_properties(torch_delegate_tests PROPERTIES
 | `aclrtSynchronizeStream` | `acl_rt.h:2356` | `ACL_SUCCESS` | 无操作 |
 | `aclrtMalloc` | `acl_rt.h:1626` | `ACL_SUCCESS` | `malloc(size)` 写入 `*devPtr`，记入 `live_allocs_` |
 | `aclrtFree` | `acl_rt.h:1869` | `ACL_SUCCESS` | `free(devPtr)`，从 `live_allocs_` 移除 |
+| `aclrtGetCurrentContext` / `aclrtSetCurrentContext` | `acl_rt.h` | `ACL_SUCCESS` / `ACL_ERROR_FAILURE` | 线程本地的 context：`aclrtSetDevice` 后为默认 context 哨兵，`aclrtResetDevice` 后为空；供 AOT runner 的 context 捕获 / 绑定测试使用 |
+| `aclrtMemcpy` | `acl_rt.h` | `ACL_SUCCESS` | `memcpy`（设备内存即 host 内存），字节数为 0 时不解引用指针 |
+| `aclmdlCreateDesc` / `aclmdlDestroyDesc` / `aclmdlGetDesc` | `acl_mdl.h` | `ACL_SUCCESS` | desc 哨兵对象，记入 `live_descs_` |
+| `aclmdlGetInputSizeByIndex` / `aclmdlGetOutputSizeByIndex` | `acl_mdl.h` | `model_io_size_` | 由 `SetModelIoSize()` 设置（默认 1024 字节） |
+| `aclmdlCreateDataset` / `aclmdlDestroyDataset` / `aclmdlAddDatasetBuffer` | `acl_mdl.h` | `ACL_SUCCESS` | dataset 哨兵及其 buffer 列表，记入 `live_datasets_` |
+| `aclCreateDataBuffer` / `aclDestroyDataBuffer` | `acl_mdl.h` | `ACL_SUCCESS` | data buffer 哨兵（记录地址与字节数），记入 `live_buffers_` |
+| `aclmdlLoadFromFile` / `aclmdlUnload` | `acl_mdl.h` | `ACL_SUCCESS` | 模型 id 台账 `live_models_` |
+| `aclmdlExecuteAsync` | `acl_mdl.h` | `execute_status_` | 记录输入 / 输出 buffer 数与调用线程的 context；开启 `SetExecutePassthrough(true)` 时把输入 buffer 0 原样拷到输出 buffer 0 |
 
 **`aclrtMalloc` 使用真实 `malloc`**：有模块可能会实际读写张量数据，真实分配+ ASAN可检测越界和泄漏。
 
@@ -148,6 +156,17 @@ namespace cann_stub {
     size_t LiveAllocCount();
     void SetNextError(aclError err);       // 一次性错误注入（下一次 API 调用返回该错误）
     std::vector<size_t> LiveAllocSizes();  // 当前所有存活分配的 size 快照
+    void SetModelIoSize(size_t bytes);     // aclmdlGetInput/OutputSizeByIndex 的返回值
+    void SetExecuteStatus(aclError err);   // aclmdlExecuteAsync 的返回值
+    size_t ExecuteCount();                 // aclmdlExecuteAsync 调用次数
+    std::pair<size_t, size_t> LastExecuteBufferCounts();  // 最近一次执行的输入 / 输出 buffer 数
+    void SetExecutePassthrough(bool enabled);  // 直通执行：输入 buffer 0 -> 输出 buffer 0
+    void SetCurrentThreadContext(aclrtContext context);  // 设置当前线程的 context（nullptr 表示没有）
+    aclrtContext LastExecuteContext();     // 最近一次 aclmdlExecuteAsync 时执行线程的 context
+    size_t LiveModelCount();               // 已 Load 未 Unload 的模型数
+    size_t LiveDescCount();                // 存活的 aclmdlDesc 数
+    size_t LiveDatasetCount();             // 存活的 dataset 数
+    size_t LiveDataBufferCount();          // 存活的 data buffer 数
 }
 ```
 
@@ -165,6 +184,19 @@ protected:
 ```
 
 ---
+
+## GE 离线编译桩（`libge_compiler`）
+
+deployable.epair 的离线编译走 `ge::aclgrphBuildInitialize / aclgrphBuildModel / aclgrphBuildFinalize`，UT 不链接真实 `libge_compiler.so`，改用 `tests/cpp/ge_stub/ge_compiler_stub.cc`（`torch_delegate_add_ge_compiler_stub()`，输出 `libge_compiler.so`，位于 `GE_STUB_LIB_DIR`）。生产代码经 `ge_compiler_api` 以 `dlopen("libge_compiler.so")` 按需加载，因此同一份桩在 UT 与 Python ctypes 路径下都生效。
+
+桩行为（控制接口 `ge_compiler_stub_control.h`，仅测试代码可 include）：
+
+| 行为 | 说明 |
+|---|---|
+| 调用台账 | 记录每次 `aclgrphBuildInitialize` / `aclgrphBuildModel` 传入的完整 options，以及 Initialize / Finalize / BuildModel 的调用次数 |
+| 初始化约束 | 未 Initialize 不能 BuildModel（返回 `GRAPH_FAILED`），与真实 GE 一致；`SimulateExternalSession()` 可模拟进程内已有外部会话（`reuse_existing_session` 场景） |
+| 产物 | `SetModelBytes()` 指定 OM 字节内容；BuildModel 时按 `ge.externalWeight=1` 在 `ge.externalWeightDir` 目录落盘 `SetExternalWeightFiles()` 指定的权重文件与 `meta.json` |
+| 注错 | `SetInitializeStatus()` / `SetBuildStatus()` 注入失败 |
 
 ## 验证方式
 

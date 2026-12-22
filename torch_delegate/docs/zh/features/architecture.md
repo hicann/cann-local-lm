@@ -1,7 +1,7 @@
 # TorchDelegate整体架构
 
 > [!NOTE]文档状态
-> 本文为TorchDelegate整体架构设计文档。模块2/3/4中 HeteroCodegen、部署侧 `runner.so` 与 `load_runner` 属演进设计，尚未实现；当前部署形态与用户接口请参考[《EpairModelLoader API》](../api/epair_model_loader.md)。
+> 本文为TorchDelegate整体架构设计文档。模块2/3/4中的部署链路已落地 `ge_aot` / `om`（OM1）路径：`EpairCompiler`（切图 → `HeteroCodegen` → `runner.so`）与部署侧 `td::aot::LoadEpair` / Python `EpairRunner`，详见[《可部署 epair 设计》](deployable_epair_20261024.md)；`ge_jit` / OM2 仍为演进设计。整图 JIT 的部署形态与用户接口请参考[《EpairModelLoader API》](../api/epair_model_loader.md)。
 
 ## 项目背景与定位
 
@@ -133,7 +133,7 @@ model.epair（ZIP 结构）
 
 ```text
 model_compiled.epair（ZIP 结构）
-├── ...（继承输入 epair 全部内容）
+├── ...（继承输入 epair 的 EP / manifest；ge_aot 下不继承 data/weights 与 data/constants）
 ├── runner.so                              ← HeteroCodegen 编译产物
 └── npu/
     ├── subgraph_0.om                      ← ge_aot 模式下的 NPU 编译产物

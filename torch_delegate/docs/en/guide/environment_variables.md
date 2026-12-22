@@ -11,6 +11,12 @@
 | `TORCH_DELEGATE_KEEP_ARTIFACTS` | `csrc/fallback_codegen/fallback_codegen.cc` (`FallbackCodegen::GenerateFromTargets()`) | `0` (not kept) | Whether to keep `.cpp` / `CMakeLists.txt` / `.so` after compilation |
 | `TORCH_DELEGATE_CODEGEN_CXX_STD` | `csrc/fallback_codegen/fallback_codegen.cc` (`FallbackCodegen::ResolveCxxStandard()`) | Auto-detected | C++ standard used by online compilation (g++) |
 | `TORCH_DELEGATE_DEBUG` | `torch_delegate/core/utils.py` (`_get_logger()`) | `0` (WARN) | Python-side log level switch |
+| `TD_RUNNER_CXX` | `csrc/codegen/runner_compiler.cc` (`ResolveCompiler()`) | `g++` (falls back to `c++`) | Compiler command used to build the deployment-side `runner.so`; may contain several words (e.g. `"ccache g++"`) |
+| `TORCH_DELEGATE_INC_DIR` | `csrc/backend/epair_compiler.cc` (`ToCompileOptions()`) | build-time `csrc/inc/external` | Directory of public headers such as `td_runner_api.h`, used when compiling `runner.so` |
+| `TORCH_DELEGATE_TORCH_INCLUDE_DIR` | `csrc/backend/epair_compiler.cc` (`ToCompileOptions()`) | empty | libtorch include directory required to compile a `runner.so` with CPU segments (exported by `aot.py` beforehand) |
+| `TORCH_DELEGATE_TORCH_LIB_DIR` | `csrc/backend/epair_compiler.cc` (`ToCompileOptions()`) | empty | libtorch library directory required to link a `runner.so` with CPU segments (exported by `aot.py` beforehand) |
+| `CANN_VERSION` | `csrc/common/cann_version.cc` (`CannVersion()`) | auto-detected | Explicit CANN version overriding auto-detection (written to `cann_build_version` of the deployable manifest) |
+| `TMPDIR` | `csrc/runtime/temp_dir.cc` (`TempDir::Create()`) | `/tmp` | Parent directory of the AOT compile work dir and the deployment-side extraction dir (point it to an executable location when `/tmp` is `noexec` or too small in containers) |
 
 ---
 
@@ -109,6 +115,26 @@ export TORCH_NPU_DIR=/path/to/libtorch_npu
 - Using C++20 requires `g++` 10 or later
 
 ---
+
+## `TD_RUNNER_CXX`
+
+The deployment-side `runner.so` is produced at run time by the C++ side invoking a compiler. This variable selects the compiler command; it is split on whitespace, so multi-word commands such as `"ccache g++"` work. When unset, `g++` is preferred and `c++` is the fallback. The compiler child process clears sanitizer variables such as `LD_PRELOAD` / `ASAN_OPTIONS`, so preloaded libraries in test environments do not interfere.
+
+## `TORCH_DELEGATE_INC_DIR`
+
+`runner.so` must include the public header `torch_delegate/td_runner_api.h`. The default is the source directory injected when the backend was built; when deploying from an installed wheel layout (no source tree), point it at the wheel's `torch_delegate/inc` directory.
+
+## `TORCH_DELEGATE_TORCH_INCLUDE_DIR` / `TORCH_DELEGATE_TORCH_LIB_DIR`
+
+A deployable with CPU segments depends on libtorch (`-ltorch -ltorch_cpu -lc10`): these two variables provide the include and library directories. The Python entries `aot_compile` / `epair_save(output_format="aot")` export them automatically from the current torch installation; set them yourself when using the C++ interface directly.
+
+## `CANN_VERSION`
+
+Written to `cann_build_version` of the deployable manifest and used by the deployment side to warn about version mismatches. By default it is auto-detected; set it explicitly to override detection.
+
+## `TMPDIR`
+
+Both the AOT compile work directory (`td_compile_XXXXXX`) and the deployment-side temporary directory that holds the extracted `runner.so` / OM files (`td_aot_XXXXXX`) are created under this directory with mode `0700` and removed when done. Container images often mount `/tmp` as `noexec` with little space; point `TMPDIR` at an executable user directory in that case.
 
 ## `TORCH_DELEGATE_DEBUG`
 

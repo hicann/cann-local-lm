@@ -126,6 +126,21 @@ TEST_F(GeGraphBuilderHelpersTest, ReportsAliasConflict) {
   EXPECT_NE(registry.RegisterAlias("out", "Mul:0"), SUCCESS);
 }
 
+// 边界 Data 节点注册 "x:0" 并把 "x" 绑到它之后，上游 GE 输出名恰好也是 "x:0"（或不带端口的 "x"）：
+// 这是同一个值的自别名，不能被当成与 producer 的冲突。
+TEST_F(GeGraphBuilderHelpersTest, AcceptsSelfAliasToPlaceholderSource) {
+  td::ValueRegistry registry;
+
+  ASSERT_EQ(registry.RegisterPlaceholderSource("x", DummyValue()), SUCCESS);
+  EXPECT_EQ(registry.RegisterAlias("x:0", "x"), SUCCESS);
+  EXPECT_EQ(registry.RegisterAlias("x", "x"), SUCCESS);
+  EXPECT_NE(registry.Resolve("x:0"), nullptr);
+  EXPECT_NE(registry.Resolve("x"), nullptr);
+  // 真正指向另一个 producer 的同名别名仍然必须报冲突。
+  ASSERT_EQ(registry.RegisterProducerOutput("Mul:0", DummyValue()), SUCCESS);
+  EXPECT_NE(registry.RegisterAlias("x:0", "Mul:0"), SUCCESS);
+}
+
 TEST_F(GeGraphBuilderHelpersTest, MakeFallbackOpTypeWithEmptyOverload) {
   td::AtenSchemaResolver resolver;
 

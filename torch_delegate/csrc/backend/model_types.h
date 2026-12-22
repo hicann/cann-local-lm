@@ -74,6 +74,9 @@ struct ParsedNodeOutput {
   bool is_tensor_list = false;
   std::string tensor_name;
   std::vector<std::string> tensor_names;
+  // 在节点 outputs JSON 数组中的下标。解析器会丢弃 as_none 等非张量输出，outputs 本身的下标与算子
+  // schema 的返回位置不再一致；需要按返回位置取值（如 CPU 段的 std::get<N>）时必须用它。
+  size_t json_index = 0;
 };
 
 struct ParsedBoundaryOutput {

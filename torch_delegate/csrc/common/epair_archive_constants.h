@@ -33,5 +33,14 @@ inline constexpr char kConstantsConfigJson[] = "data/constants/model_constants_c
 inline constexpr char kAnnotatedModelJson[] = "extra/ep_json_with_ascend_ir.json";
 inline constexpr char kAnnotatedManifestJson[] = "extra/epair_manifest.json";
 
+// deployable.epair 顶层扩展条目。
+inline constexpr char kRunnerEntryName[] = "runner.so";
+inline constexpr char kNpuDirPrefix[] = "npu/";
+inline constexpr char kManifestKindField[] = "epair_kind";
+inline constexpr char kAnnotatedKindValue[] = "annotated";
+inline constexpr char kDeployableKindValue[] = "deployable";
+// deployable manifest compile 段的布局版本：运行侧只拒绝比已知版本更新的归档。
+constexpr int kKnownLayoutVersion = 1;
+
 }  // namespace epair_spec
 }  // namespace td

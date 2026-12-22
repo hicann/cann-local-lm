@@ -17,22 +17,32 @@ from __future__ import annotations
 import ctypes
 import functools
 import os
+import threading
 
 from .core.utils import logger
 
-__all__ = ["EpairModelLoaderError", "create_loader", "destroy_loader", "get_graph"]
+__all__ = [
+    "EpairModelLoaderError",
+    "create_loader",
+    "destroy_loader",
+    "get_graph",
+    "load_backend_library",
+    "status_name",
+]
 
 # 状态码定义与 td_types.h / epair_model_loader_c.h 保持一致。
 SUCCESS = 0
 FAILED = 1
 INVALID_PARAM = 2
 INTERNAL_ERROR = 3
+UNIMPLEMENTED = 4
 
 _STATUS_NAMES = {
     SUCCESS: "SUCCESS",
     FAILED: "FAILED",
     INVALID_PARAM: "INVALID_PARAM",
     INTERNAL_ERROR: "INTERNAL_ERROR",
+    UNIMPLEMENTED: "UNIMPLEMENTED",
 }
 
 _BACKEND_LIBRARY_NAME = "libtorch_delegate_backend.so"
@@ -97,6 +107,39 @@ def _declare_abi(library: ctypes.CDLL) -> None:
 
     library.TdEpairModelLoaderLastError.argtypes = []
     library.TdEpairModelLoaderLastError.restype = ctypes.c_char_p
+
+
+_EXTRA_ABI_CACHE: dict[str, ctypes.CDLL] = {}
+# 多线程首次加载 / 不同模块并发声明各自的桥时，声明与写缓存必须串行化。
+_EXTRA_ABI_LOCK = threading.Lock()
+
+
+def load_backend_library(declare) -> ctypes.CDLL:
+    """返回进程级 backend so，并用 ``declare`` 追加声明一组内部桥签名（按声明函数缓存一次）。
+
+    供 aot.py 等模块声明各自的桥；老版本 backend 缺少对应符号时抛 ``EpairModelLoaderError``，
+    不影响既有 EpairModelLoader 桥。
+    """
+    library = _load_backend_library()
+    # 只按 __name__ 索引时，不同模块里同名的声明函数会互相命中对方的缓存项，导致后者从未被声明；
+    # 以 "模块.限定名" 作为键，并在锁内完成"声明 + 写缓存"。
+    key = f"{getattr(declare, '__module__', '')}.{getattr(declare, '__qualname__', getattr(declare, '__name__', repr(declare)))}"
+    with _EXTRA_ABI_LOCK:
+        if key not in _EXTRA_ABI_CACHE:
+            try:
+                declare(library)
+            except AttributeError as exc:
+                raise EpairModelLoaderError(
+                    f"torch_delegate backend library does not export the {key} bridges ({exc}); "
+                    "the installed wheel is outdated. Please reinstall a matching torch_delegate version."
+                ) from exc
+            _EXTRA_ABI_CACHE[key] = library
+        return _EXTRA_ABI_CACHE[key]
+
+
+def status_name(status: int) -> str:
+    """返回状态码名称（供其他模块复用）。"""
+    return _status_name(status)
 
 
 def _status_name(status: int) -> str:

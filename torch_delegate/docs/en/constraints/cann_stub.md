@@ -115,6 +115,14 @@ set_tests_properties(torch_delegate_tests PROPERTIES
 | `aclrtSynchronizeStream` | `acl_rt.h:2356` | `ACL_SUCCESS` | No-op |
 | `aclrtMalloc` | `acl_rt.h:1626` | `ACL_SUCCESS` | `malloc(size)` writes to `*devPtr` and is recorded in `live_allocs_` |
 | `aclrtFree` | `acl_rt.h:1869` | `ACL_SUCCESS` | `free(devPtr)` and removes it from `live_allocs_` |
+| `aclrtGetCurrentContext` / `aclrtSetCurrentContext` | `acl_rt.h` | `ACL_SUCCESS` / `ACL_ERROR_FAILURE` | Thread-local context: the default-context sentinel after `aclrtSetDevice`, empty after `aclrtResetDevice`; used by the context capture / binding tests of the AOT runner |
+| `aclrtMemcpy` | `acl_rt.h` | `ACL_SUCCESS` | `memcpy` (device memory is host memory); pointers are not dereferenced when the size is 0 |
+| `aclmdlCreateDesc` / `aclmdlDestroyDesc` / `aclmdlGetDesc` | `acl_mdl.h` | `ACL_SUCCESS` | desc sentinel objects tracked in `live_descs_` |
+| `aclmdlGetInputSizeByIndex` / `aclmdlGetOutputSizeByIndex` | `acl_mdl.h` | `model_io_size_` | Set through `SetModelIoSize()` (1024 bytes by default) |
+| `aclmdlCreateDataset` / `aclmdlDestroyDataset` / `aclmdlAddDatasetBuffer` | `acl_mdl.h` | `ACL_SUCCESS` | dataset sentinel and its buffer list tracked in `live_datasets_` |
+| `aclCreateDataBuffer` / `aclDestroyDataBuffer` | `acl_mdl.h` | `ACL_SUCCESS` | data buffer sentinel (records address and size) tracked in `live_buffers_` |
+| `aclmdlLoadFromFile` / `aclmdlUnload` | `acl_mdl.h` | `ACL_SUCCESS` | model id ledger `live_models_` |
+| `aclmdlExecuteAsync` | `acl_mdl.h` | `execute_status_` | Records the input / output buffer counts and the calling thread's context; with `SetExecutePassthrough(true)` it copies input buffer 0 verbatim to output buffer 0 |
 
 **`aclrtMalloc` uses real `malloc`**: some modules may actually read and write tensor data, so real allocation plus ASAN can detect out-of-bounds accesses and leaks.
 
@@ -150,6 +158,17 @@ namespace cann_stub {
     size_t LiveAllocCount();
     void SetNextError(aclError err);       // One-shot error injection (the next API call returns this error)
     std::vector<size_t> LiveAllocSizes();  // Snapshot of the sizes of all currently live allocations
+    void SetModelIoSize(size_t bytes);     // Value returned by aclmdlGetInput/OutputSizeByIndex
+    void SetExecuteStatus(aclError err);   // Return value of aclmdlExecuteAsync
+    size_t ExecuteCount();                 // Number of aclmdlExecuteAsync calls
+    std::pair<size_t, size_t> LastExecuteBufferCounts();  // Input / output buffer counts of the last execute
+    void SetExecutePassthrough(bool enabled);  // Passthrough execution: input buffer 0 -> output buffer 0
+    void SetCurrentThreadContext(aclrtContext context);  // Context of the current thread (nullptr = none)
+    aclrtContext LastExecuteContext();     // Context of the executing thread at the last aclmdlExecuteAsync
+    size_t LiveModelCount();               // Models loaded but not unloaded
+    size_t LiveDescCount();                // Live aclmdlDesc objects
+    size_t LiveDatasetCount();             // Live datasets
+    size_t LiveDataBufferCount();          // Live data buffers
 }
 ```
 

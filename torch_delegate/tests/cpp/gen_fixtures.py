@@ -30,10 +30,12 @@ Run from the repository root:
 
 import argparse
 import base64
+import copy
 import json
 import os
 import struct
 import sys
+import zipfile
 
 from torch.export.pt2_archive import PT2ArchiveWriter
 
@@ -122,10 +124,42 @@ def _corrupt_record_flags(path: str, record_name: str) -> None:
 def _node(
     target: str, inputs: list, outputs: list, ascend_ir: dict | None = None
 ) -> dict:
-    """Build a single EP JSON node dict."""
+    """Build a single EP JSON node dict.
+
+    Shorthand ``{"op_type": ..., "attrs": ...}`` is expanded into the real
+    ascend_ir schema (source/ops/mapping) consumed by ParsedModel. An omitted
+    op_type expands to a converter node with an empty ``ops`` array, which is a
+    legal TorchAir NoOp node (alias passthrough), not MISSING_OP_TYPE.
+    """
     n: dict = {"target": target, "inputs": inputs, "outputs": outputs}
     if ascend_ir is not None:
-        n["ascend_ir"] = ascend_ir
+        if "source" in ascend_ir or "ops" in ascend_ir:
+            n["ascend_ir"] = ascend_ir
+        else:
+            op_type = ascend_ir.get("op_type")
+            out_names = [o["as_tensor"]["name"] for o in outputs if "as_tensor" in o]
+            ops = []
+            mapping = {"inputs": {}, "outputs": {}}
+            if op_type:
+                ops = [
+                    {
+                        "name": op_type,
+                        "type": op_type,
+                        "input": [
+                            i["arg"]["as_tensor"]["name"]
+                            for i in inputs
+                            if "arg" in i and "as_tensor" in i["arg"]
+                        ],
+                        "attr": ascend_ir.get("attrs", {}),
+                    }
+                ]
+                for idx, name in enumerate(out_names):
+                    mapping["outputs"][name] = f"{op_type}:{idx}"
+            n["ascend_ir"] = {
+                "source": "converter",
+                "ops": ops,
+                "mapping": mapping,
+            }
     return n
 
 
@@ -137,13 +171,31 @@ def _ep_json(
     graph_inputs: list[str], graph_outputs: list[str], nodes: list[dict]
 ) -> dict:
     """Wrap nodes into the EP JSON envelope."""
+    names = set(graph_inputs) | set(graph_outputs)
+    for node in nodes:
+        for item in node.get("inputs", []):
+            arg = item.get("arg", {})
+            if "as_tensor" in arg:
+                names.add(arg["as_tensor"]["name"])
+        for item in node.get("outputs", []):
+            if "as_tensor" in item:
+                names.add(item["as_tensor"]["name"])
+    tensor_values = {name: _tensor_meta([4, 4], False) for name in sorted(names)}
+    signature = {
+        "input_specs": [{"user_input": {"arg": _as_tensor(n)}} for n in graph_inputs],
+        "output_specs": [
+            {"user_output": {"arg": _as_tensor(n)}} for n in graph_outputs
+        ],
+    }
     return {
         "graph_module": {
             "graph": {
                 "inputs": [_as_tensor(n) for n in graph_inputs],
                 "outputs": [_as_tensor(n) for n in graph_outputs],
                 "nodes": nodes,
-            }
+                "tensor_values": tensor_values,
+            },
+            "signature": signature,
         }
     }
 
@@ -218,6 +270,366 @@ def gen_torch_export_fixtures() -> None:
 # ---------------------------------------------------------------------------
 # Fixtures built from hand-crafted EP JSON (new)
 # ---------------------------------------------------------------------------
+
+
+def gen_cpu_scalar_args() -> None:
+    """All-CPU graph exercising CpuSegmentEmitter argument handling.
+
+    softmax.int carries an int argument and omits its ``half_to_float`` default, add.Tensor carries a float
+    Scalar argument (``alpha``). The emitted ``at::_ops`` calls must fill the omitted default and turn the
+    EP JSON scalars into literals of the schema parameter types.
+    """
+    nodes = [
+        _node(
+            "torch.ops.aten.softmax.int",
+            inputs=[
+                _arg("self", "x"),
+                {"name": "dim", "arg": {"as_int": 1}, "kind": 1},
+            ],
+            outputs=[_as_tensor("softmax")],
+        ),
+        _node(
+            "torch.ops.aten.add.Tensor",
+            inputs=[
+                _arg("self", "softmax"),
+                _arg("other", "y"),
+                {"name": "alpha", "arg": {"as_float": 2.5}, "kind": 1},
+            ],
+            outputs=[_as_tensor("add")],
+        ),
+    ]
+    ep_json_dict = _ep_json(["x", "y"], ["add"], nodes)
+    out = os.path.join(FIXTURES_DIR, "cpu_scalar_args.epair")
+    with ArchiveWriter(out) as writer:
+        writer.write_string("models/model.json", json.dumps(ep_json_dict))
+        _write_manifest(writer, total_nodes=2, converted=0)
+    print("Generated: cpu_scalar_args.epair")
+
+
+def gen_cpu_dtype_eps_args() -> None:
+    """All-CPU graph exercising dtype / tiny-float scalar handling in CpuSegmentEmitter.
+
+    ``_to_copy`` carries ``dtype`` as ``as_scalar_type`` (export enum: LONG=5, not at::kLong=4) and
+    ``leaky_relu`` carries ``negative_slope=1e-8`` as ``as_float`` (must not be truncated to 0 by a
+    6-digit literal). Outputs are compared with ATen eager in the e2e stub test.
+    """
+    nodes = [
+        _node(
+            "torch.ops.aten._to_copy.default",
+            inputs=[
+                _arg("self", "x"),
+                {"name": "dtype", "arg": {"as_scalar_type": 5}, "kind": 1},
+            ],
+            outputs=[_as_tensor("copy_1")],
+        ),
+        _node(
+            "torch.ops.aten.leaky_relu.default",
+            inputs=[
+                _arg("self", "x"),
+                {"name": "negative_slope", "arg": {"as_float": 1e-08}, "kind": 1},
+            ],
+            outputs=[_as_tensor("lrelu_1")],
+        ),
+    ]
+    ep_json_dict = _ep_json(["x"], ["copy_1", "lrelu_1"], nodes)
+    out = os.path.join(FIXTURES_DIR, "cpu_dtype_eps_args.epair")
+    with ArchiveWriter(out) as writer:
+        writer.write_string("models/model.json", json.dumps(ep_json_dict))
+        _write_manifest(writer, total_nodes=2, converted=0)
+    print("Generated: cpu_dtype_eps_args.epair")
+
+
+def gen_cpu_sym_int_meta_args() -> None:
+    """All-CPU graph with static sym-int and explicit device / layout / memory_format arguments.
+
+    torch.export serializes constructor arguments as they appear in real exports: ``size`` is
+    ``as_sym_ints`` whose items are objects (``{"as_name": "n0"}`` resolved through ``sym_int_values``, or
+    ``{"as_int": 2}``), and ``dtype`` / ``layout`` / ``device`` are explicit. The layout / memory_format
+    integers follow torch.export's own enums (Strided=7, ContiguousFormat=1). ``arange.start_step`` additionally
+    carries three *single* static sym ints (``{"as_sym_int": {"as_int": 4}}``, no ``as_name``). The graph has
+    no tensor inputs; its output is ``ones([4])`` broadcast onto ``zeros([2, 4])`` plus the arange range.
+    """
+    scalar_meta = [
+        {"name": "dtype", "arg": {"as_scalar_type": 7}, "kind": 1},
+        {"name": "layout", "arg": {"as_layout": 7}, "kind": 1},
+        {
+            "name": "device",
+            "arg": {"as_device": {"type": "cpu", "index": None}},
+            "kind": 1,
+        },
+        {"name": "pin_memory", "arg": {"as_bool": False}, "kind": 1},
+    ]
+    nodes = [
+        _node(
+            "torch.ops.aten.ones.default",
+            inputs=[
+                {
+                    "name": "size",
+                    "arg": {"as_sym_ints": [{"as_name": "n0"}]},
+                    "kind": 1,
+                },
+                *scalar_meta,
+            ],
+            outputs=[_as_tensor("ones")],
+        ),
+        _node(
+            "torch.ops.aten.zeros.default",
+            inputs=[
+                {
+                    "name": "size",
+                    "arg": {"as_sym_ints": [{"as_int": 2}, {"as_name": "n0"}]},
+                    "kind": 1,
+                },
+                *scalar_meta,
+            ],
+            outputs=[_as_tensor("zeros")],
+        ),
+        _node(
+            "torch.ops.aten.arange.start_step",
+            inputs=[
+                {"name": "start", "arg": {"as_sym_int": {"as_int": 0}}, "kind": 1},
+                {"name": "end", "arg": {"as_sym_int": {"as_int": 4}}, "kind": 1},
+                {"name": "step", "arg": {"as_sym_int": {"as_int": 1}}, "kind": 1},
+                *scalar_meta,
+            ],
+            outputs=[_as_tensor("range")],
+        ),
+        _node(
+            "torch.ops.aten.add.Tensor",
+            inputs=[_arg("self", "zeros"), _arg("other", "ones")],
+            outputs=[_as_tensor("sum")],
+        ),
+        _node(
+            "torch.ops.aten.add.Tensor",
+            inputs=[_arg("self", "sum"), _arg("other", "range")],
+            outputs=[_as_tensor("sum2")],
+        ),
+        _node(
+            "torch.ops.aten.contiguous.default",
+            inputs=[
+                _arg("self", "sum2"),
+                {"name": "memory_format", "arg": {"as_memory_format": 1}, "kind": 1},
+            ],
+            outputs=[_as_tensor("out")],
+        ),
+    ]
+    ep_json_dict = _ep_json([], ["out"], nodes)
+    ep_json_dict["graph_module"]["graph"]["sym_int_values"] = {"n0": 4}
+    out = os.path.join(FIXTURES_DIR, "cpu_sym_int_meta_args.epair")
+    with ArchiveWriter(out) as writer:
+        writer.write_string("models/model.json", json.dumps(ep_json_dict))
+        _write_manifest(writer, total_nodes=len(nodes), converted=0)
+    print("Generated: cpu_sym_int_meta_args.epair")
+
+
+def gen_cpu_multi_output_none() -> None:
+    """All-CPU ``max.dim`` whose first return value is unused (``as_none``).
+
+    The parser drops ``as_none`` outputs, so the single parsed output (``idx``) sits at index 0 of
+    ``node.outputs`` while its real schema position is 1. The runner must bind it to ``std::get<1>``, not
+    ``std::get<0>``.
+    """
+    nodes = [
+        _node(
+            "torch.ops.aten.max.dim",
+            inputs=[
+                _arg("self", "x"),
+                {"name": "dim", "arg": {"as_int": 0}, "kind": 1},
+                {"name": "keepdim", "arg": {"as_bool": False}, "kind": 1},
+            ],
+            outputs=[{"as_none": True}, _as_tensor("idx")],
+        ),
+        _node(
+            "torch.ops.aten.contiguous.default",
+            inputs=[
+                _arg("self", "idx"),
+                {"name": "memory_format", "arg": {"as_memory_format": 1}, "kind": 1},
+            ],
+            outputs=[_as_tensor("out")],
+        ),
+    ]
+    ep_json_dict = _ep_json(["x"], ["out"], nodes)
+    out = os.path.join(FIXTURES_DIR, "cpu_multi_output_none.epair")
+    with ArchiveWriter(out) as writer:
+        writer.write_string("models/model.json", json.dumps(ep_json_dict))
+        _write_manifest(writer, total_nodes=len(nodes), converted=0)
+    print("Generated: cpu_multi_output_none.epair")
+
+
+def gen_cpu_noncontiguous_output() -> None:
+    """All-CPU graph whose output is a non-contiguous view (transpose).
+
+    The runner must make the host tensor contiguous before H2D; otherwise the device output contains
+    garbage even though every single step "succeeds".
+    """
+    nodes = [
+        _node(
+            "torch.ops.aten.t.default",
+            inputs=[_arg("self", "x")],
+            outputs=[_as_tensor("t_1")],
+        ),
+    ]
+    ep_json_dict = _ep_json(["x"], ["t_1"], nodes)
+    out = os.path.join(FIXTURES_DIR, "cpu_noncontig_output.epair")
+    with ArchiveWriter(out) as writer:
+        writer.write_string("models/model.json", json.dumps(ep_json_dict))
+        _write_manifest(writer, total_nodes=1, converted=0)
+    print("Generated: cpu_noncontig_output.epair")
+
+
+def gen_annotated_mm_relu_add() -> None:
+    """Non-adjacent dependency across segments: ``mm``[NPU] -> ``relu``[CPU] -> ``add(mm, b_bias)``[NPU].
+
+    Derived from ``annotated_mm_add.epair`` by inserting a CPU ``relu`` between the two converter nodes, so the
+    graph partitions into three units and the last NPU unit consumes the output of the *first* one. Its Add op
+    resolves ``mm`` to the GE name ``MatMul:0`` (``mapping.inputs``), so building that subgraph requires
+    registering the upstream GE output name as an alias of the boundary Data node.
+    """
+    src = os.path.join(FIXTURES_DIR, "annotated_mm_add.epair")
+    dst = os.path.join(FIXTURES_DIR, "annotated_mm_relu_add.epair")
+    relu_node = {
+        "target": "torch.ops.aten.relu.default",
+        "inputs": [_arg("self", "mm")],
+        "outputs": [_as_tensor("relu")],
+        "metadata": {"torch_fn": "relu_1;builtin_function_or_method.relu"},
+        "is_hop_single_tensor_return": None,
+    }
+    with zipfile.ZipFile(src) as zin:
+        records = {item.filename: zin.read(item.filename) for item in zin.infolist()}
+    for name in list(records):
+        if name.endswith("/models/model.json") or name.endswith(
+            "/extra/ep_json_with_ascend_ir.json"
+        ):
+            model = json.loads(records[name])
+            graph = model["graph_module"]["graph"]
+            graph["nodes"].insert(1, copy.deepcopy(relu_node))  # 夹在 mm 与 add 之间
+            graph["outputs"] = [_as_tensor("relu"), _as_tensor("add")]
+            graph["tensor_values"]["relu"] = copy.deepcopy(graph["tensor_values"]["mm"])
+            model["graph_module"]["signature"]["output_specs"] = [
+                {"user_output": {"arg": _as_tensor("relu")}},
+                {"user_output": {"arg": _as_tensor("add")}},
+            ]
+            records[name] = json.dumps(model).encode()
+        elif name.endswith("/extra/epair_manifest.json"):
+            manifest = json.loads(records[name])
+            manifest["total_nodes"] = 3
+            manifest["cpu_nodes"] = 1
+            records[name] = json.dumps(manifest).encode()
+    with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zout:
+        for name, data in records.items():
+            zout.writestr(name, data)
+    print("Generated: annotated_mm_relu_add.epair")
+
+
+def gen_cpu_auto_functionalized() -> None:
+    """All-CPU graph whose only node is ``auto_functionalized_v2`` wrapping an aten in-place op.
+
+    ``aten.sigmoid_`` writes its ``self`` argument, so the functionalized node carries the write alias on
+    ``self`` and returns ``(op_return..., updated_base...)``. CpuSegmentEmitter must clone the base into a
+    named lvalue (the in-place call needs ``Tensor&``), call the wrapped op and bind the updated base.
+    """
+    nodes = [
+        {
+            "target": "torch.ops.higher_order.auto_functionalized_v2",
+            "inputs": [
+                {
+                    "name": "op",
+                    "arg": {"as_operator": "torch.ops.aten.sigmoid_.default"},
+                    "kind": 1,
+                },
+                {"name": "self", "arg": _as_tensor("x"), "kind": 2},
+                {"name": "_self_base_index", "arg": {"as_int": 0}, "kind": 2},
+                {
+                    "name": "_all_bases",
+                    "arg": {"as_tensors": [{"name": "x"}]},
+                    "kind": 2,
+                },
+            ],
+            "outputs": [{"as_none": True}, _as_tensor("out")],
+            "metadata": {"torch_fn": "auto_functionalized_v2;higher_order"},
+            "is_hop_single_tensor_return": None,
+        },
+    ]
+    ep_json_dict = _ep_json(["x"], ["out"], nodes)
+    out = os.path.join(FIXTURES_DIR, "cpu_auto_functionalized.epair")
+    with ArchiveWriter(out) as writer:
+        writer.write_string("models/model.json", json.dumps(ep_json_dict))
+        _write_manifest(writer, total_nodes=1, converted=0)
+    print("Generated: cpu_auto_functionalized.epair")
+
+
+def gen_cpu_weight_input() -> None:
+    """A CPU node (no ascend_ir) consuming a parameter placeholder.
+
+    ge_aot deployable archives do not carry data/weights, so a CPU segment can never read the weight at
+    runtime; the partitioner must reject this at partition time (CPU_SEGMENT_WEIGHT_INPUT).
+    """
+    graph = {
+        "inputs": [_as_tensor("p_weight"), _as_tensor("x")],
+        "outputs": [_as_tensor("add")],
+        "nodes": [
+            {
+                "target": "torch.ops.aten.add.Tensor",
+                "inputs": [_arg("self", "p_weight"), _arg("other", "x")],
+                "outputs": [_as_tensor("add")],
+                "metadata": {"torch_fn": "add;builtin_function_or_method.add"},
+                "is_hop_single_tensor_return": None,
+            }
+        ],
+        "tensor_values": {
+            "p_weight": _tensor_meta([4, 4], True),
+            "x": _tensor_meta([4, 4], False),
+            "add": _tensor_meta([4, 4], False),
+        },
+        "sym_int_values": {},
+        "sym_bool_values": {},
+        "sym_float_values": {},
+        "custom_obj_values": {},
+        "is_single_tensor_return": True,
+    }
+    signature = {
+        "input_specs": [
+            {"parameter": {"arg": {"name": "p_weight"}, "parameter_name": "weight"}},
+            {"user_input": {"arg": _as_tensor("x")}},
+        ],
+        "output_specs": [{"user_output": {"arg": _as_tensor("add")}}],
+    }
+    model_json = {
+        "graph_module": {
+            "graph": graph,
+            "signature": signature,
+            "module_call_graph": [],
+            "metadata": {},
+            "treespec_namedtuple_fields": {},
+        },
+        "opset_version": {"aten": 10},
+        "range_constraints": {},
+        "schema_version": {"major": 8, "minor": 7},
+        "verifiers": ["ATEN"],
+        "torch_version": "2.7.1+cpu",
+    }
+    weights_config = {
+        "config": {
+            "weight": {
+                "path_name": "weight_0",
+                "is_param": True,
+                "use_pickle": False,
+                "tensor_meta": _tensor_meta([4, 4], True),
+            }
+        }
+    }
+    out = os.path.join(FIXTURES_DIR, "cpu_weight_input.epair")
+    with ArchiveWriter(out) as writer:
+        writer.write_string("models/model.json", json.dumps(model_json))
+        writer.write_string(
+            "data/weights/model_weights_config.json", json.dumps(weights_config)
+        )
+        writer.write_bytes("data/weights/weight_0", _float_bytes([0.5] * 16))
+        writer.write_string(
+            "data/constants/model_constants_config.json", json.dumps({"config": {}})
+        )
+        _write_manifest(writer, total_nodes=1, converted=0)
+    print("Generated: cpu_weight_input.epair")
 
 
 def gen_empty_compute() -> None:
@@ -343,16 +755,95 @@ def gen_no_model_json() -> None:
     print("Generated: no_model_json.epair")
 
 
-def gen_missing_op_type() -> None:
-    """A valid epair whose model.json contains a node with ascend_ir but no op_type.
-    EpairPartitioner::Partition must throw PartitionError containing MISSING_OP_TYPE.
+def gen_converter_noop() -> None:
+    """TorchAir symsize optimization yields converter nodes with an empty ops array (NoOp).
+
+    Such nodes are legal and must be classified as NPU (handled by PlanNoOp alias passthrough),
+    not reported as MISSING_OP_TYPE.
+    """
+    nodes = [
+        _node(
+            "torch.ops.aten.expand.default",
+            inputs=[_arg("self", "x"), _arg("size", "x")],
+            outputs=[_as_tensor("expand_1")],
+            ascend_ir={
+                "source": "converter",
+                "ops": [],
+                "mapping": {"inputs": {}, "outputs": {}},
+            },
+        ),
+        _node(
+            "torch.ops.aten.abs.default",
+            inputs=[_arg("self", "expand_1")],
+            outputs=[_as_tensor("abs_1")],
+            ascend_ir={"op_type": "Abs", "attrs": {}},
+        ),
+    ]
+    ep_json_dict = _ep_json(["x"], ["abs_1"], nodes)
+    out = os.path.join(FIXTURES_DIR, "converter_noop.epair")
+    with ArchiveWriter(out) as writer:
+        writer.write_string("models/model.json", json.dumps(ep_json_dict))
+        _write_manifest(writer, total_nodes=2, converted=2)
+    print("Generated: converter_noop.epair")
+
+
+def gen_assert_metadata() -> None:
+    """_assert_tensor_metadata is an export-time check node.
+
+    It must be skipped by the partitioner (as in the whole-graph JIT path) instead of splitting a pure
+    NPU graph into a CPU segment.
     """
     nodes = [
         _node(
             "torch.ops.aten.mm.default",
             inputs=[_arg("self", "x"), _arg("mat2", "y")],
             outputs=[_as_tensor("mm_1")],
-            ascend_ir={"attrs": {}},  # op_type deliberately omitted
+            ascend_ir={"op_type": "MatMul", "attrs": {}},
+        ),
+        _node(
+            "torch.ops.aten._assert_tensor_metadata.default",
+            inputs=[_arg("a", "mm_1"), _arg("size", "x")],
+            outputs=[],
+            # source=="" 即 fallback 节点；切图仍必须跳过它
+            ascend_ir={
+                "source": "",
+                "ops": [],
+                "mapping": {"inputs": {}, "outputs": {}},
+            },
+        ),
+        _node(
+            "torch.ops.aten.add.Tensor",
+            inputs=[_arg("self", "mm_1"), _arg("other", "y")],
+            outputs=[_as_tensor("add")],
+            ascend_ir={"op_type": "Add", "attrs": {}},
+        ),
+    ]
+    ep_json_dict = _ep_json(["x", "y"], ["add"], nodes)
+    out = os.path.join(FIXTURES_DIR, "assert_metadata.epair")
+    with ArchiveWriter(out) as writer:
+        writer.write_string("models/model.json", json.dumps(ep_json_dict))
+        _write_manifest(writer, total_nodes=3, converted=2)
+    print("Generated: assert_metadata.epair")
+
+
+def gen_missing_op_type() -> None:
+    """A valid epair whose model.json contains a malformed converter node.
+
+    ``ops`` is non-empty but its only entry is an empty object (no name/type). This is not
+    the legal TorchAir NoOp shape (empty ``ops``), so EpairPartitioner::Partition must
+    throw PartitionError containing MISSING_OP_TYPE. (An op that carries IR fields but
+    lacks ``type`` is rejected earlier by ParsedModel as INVALID_MODEL_JSON.)
+    """
+    nodes = [
+        _node(
+            "torch.ops.aten.mm.default",
+            inputs=[_arg("self", "x"), _arg("mat2", "y")],
+            outputs=[_as_tensor("mm_1")],
+            ascend_ir={
+                "source": "converter",
+                "ops": [{}],  # name/type deliberately omitted
+                "mapping": {"inputs": {}, "outputs": {}},
+            },
         ),
     ]
     ep_json_dict = _ep_json(["x", "y"], ["mm_1"], nodes)
@@ -3327,13 +3818,20 @@ def generate(output_dir: str = FIXTURES_DIR) -> None:
     FIXTURES_DIR = output_dir
     os.makedirs(FIXTURES_DIR, exist_ok=True)
     gen_torch_export_fixtures()
+    gen_cpu_scalar_args()
+    gen_cpu_dtype_eps_args()
+    gen_cpu_noncontiguous_output()
+    gen_cpu_weight_input()
     gen_empty_compute()
     gen_npu_cpu_npu()
     gen_shared_input()
     gen_non_adjacent()
     gen_no_model_json()
     gen_missing_op_type()
+    gen_converter_noop()
+    gen_assert_metadata()
     gen_annotated_mm_add()
+    gen_annotated_mm_relu_add()
     gen_annotated_mixed()
     gen_annotated_host_cpu()
     gen_annotated_host_cpu_non4byte_inputs()
@@ -3347,6 +3845,9 @@ def generate(output_dir: str = FIXTURES_DIR) -> None:
     gen_annotated_dynamic_concat()
     gen_annotated_dynamic_concat_bad_prefix()
     gen_annotated_auto_functionalized()
+    gen_cpu_auto_functionalized()
+    gen_cpu_sym_int_meta_args()
+    gen_cpu_multi_output_none()
     gen_annotated_bad_fallback_input()
     gen_annotated_bad_converter_noop_meta()
     gen_annotated_missing_weight_record()

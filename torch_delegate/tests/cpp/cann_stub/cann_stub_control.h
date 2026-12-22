@@ -52,4 +52,28 @@ SyncCalls GetSyncCalls();
 /// Returns a snapshot of the sizes of all currently live device allocations.
 std::vector<size_t> LiveAllocSizes();
 
+/// ---- aclmdl* / 数据缓冲区桩（deployable runner 的 OM1 执行路径）----
+/// aclmdlGetOutputSizeByIndex / aclmdlGetInputSizeByIndex 的返回值（默认 1024 字节）。
+void SetModelIoSize(size_t bytes);
+/// 注入 aclmdlExecuteAsync 的返回值（持续生效，传 ACL_SUCCESS 恢复）。
+void SetExecuteStatus(aclError err);
+/// aclmdlExecuteAsync 被调用的次数。
+size_t ExecuteCount();
+
+// 直通执行：aclmdlExecuteAsync 把第 0 个输入 buffer 原样拷到第 0 个输出 buffer（默认关闭），
+// 使 "NPU 段 -> CPU 段" 混合图的端到端测试可以断言确定的数值结果。
+void SetExecutePassthrough(bool enabled);
+
+// 线程本地 context 控制：模拟宿主在当前线程 / 其他线程持有的 context（nullptr 表示该线程没有 context）。
+void SetCurrentThreadContext(aclrtContext context);
+// 最近一次 aclmdlExecuteAsync 调用时执行线程的 context（用于断言 runner 在 Create 捕获的 context 下执行）。
+aclrtContext LastExecuteContext();
+/// 最近一次 aclmdlExecuteAsync 的输入 / 输出 dataset 中 data buffer 的个数。
+std::pair<size_t, size_t> LastExecuteBufferCounts();
+/// 当前存活的模型（Load 未 Unload）、aclmdlDesc、dataset、data buffer 数量，供 TearDown 断言零泄漏。
+size_t LiveModelCount();
+size_t LiveDescCount();
+size_t LiveDatasetCount();
+size_t LiveDataBufferCount();
+
 }  // namespace cann_stub

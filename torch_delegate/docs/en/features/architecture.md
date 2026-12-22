@@ -1,7 +1,7 @@
 # TorchDelegate Overall Architecture
 
 > [!NOTE] Document Status
-> This is the overall architecture design document for TorchDelegate. HeteroCodegen in modules 2/3/4, together with the deployment-side `runner.so` and `load_runner`, are evolution designs that are not yet implemented. For the current deployment form and user interface, see [EpairModelLoader API](../api/epair_model_loader.md).
+> This is the overall architecture design document for TorchDelegate. The deployment path of modules 2/3/4 is implemented for the `ge_aot` / `om` (OM1) route: `EpairCompiler` (partition → `HeteroCodegen` → `runner.so`) and the deployment-side `td::aot::LoadEpair` / Python `EpairRunner`; see [Deployable epair design](deployable_epair_20261024.md). `ge_jit` / OM2 remain evolution designs. For the whole-graph JIT deployment form and user interface, see [EpairModelLoader API](../api/epair_model_loader.md).
 
 ## Project Background and Positioning
 
@@ -135,7 +135,7 @@ A deployable epair contains the following in addition to the input epair:
 
 ```text
 model_compiled.epair (ZIP structure)
-├── ... (inherits all contents of the input epair)
+├── ... (inherits the EP / manifest of the input epair; under ge_aot, data/weights and data/constants are not inherited)
 ├── runner.so                              ← HeteroCodegen compilation artifact
 └── npu/
     ├── subgraph_0.om                      ← NPU compilation artifact in ge_aot mode

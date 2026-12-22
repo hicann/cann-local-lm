@@ -208,6 +208,20 @@ class EpairModelLoader::Impl {
       TDLOGE("Archive creation failed: %s", archive_path);
       return FAILED;
     }
+    // 整图 JIT 路径只接受 annotated.epair：ge_aot 的 deployable 不含权重（已固化进 OM），
+    // 继续加载只会在构图时报晦涩的"缺权重"错误（无权重的纯算子图甚至会静默成功）；损坏 / 手工拼装的归档同样拒绝。
+    const EpairKind kind = archive_->Kind();
+    if (kind == EpairKind::kInvalidKind) {
+      TDLOGE("Initialize failed: archive is malformed (epair_kind / runner.so inconsistent), path=%s", archive_path);
+      return INVALID_PARAM;
+    }
+    if (kind == EpairKind::kDeployable) {
+      TDLOGE(
+          "Initialize failed: deployable.epair cannot be executed by EpairModelLoader whole-graph JIT; use "
+          "td::aot::LoadEpair instead (path=%s)",
+          archive_path);
+      return INVALID_PARAM;
+    }
     return EnsureGraph(GeGraphBuilder::FallbackMode::kPrepare);
   }
 

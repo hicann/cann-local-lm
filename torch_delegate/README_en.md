@@ -14,6 +14,7 @@ English | [简体中文](README.md)
 - **Automatic operator delegation**: identifies subgraphs that can be delegated to the NPU and falls back to libtorch for the rest
 - **Three-stage API**: `export_to_epair → epair_save → epair_load`, with a clear export/serialize/load path and support for eager fallback execution
 - **C++ runtime**: standalone `libtorch_delegate_backend.so` that loads `.epair` and performs partitioning, compilation, and execution on the C++ side
+- **Offline deployment (AOT)**: `epair_save(output_format="aot")` / `aot_compile` compile a distributable deployable.epair offline; the deployment side runs it with `load_epair` / `td::aot::LoadEpair` without a compiler
 
 ---
 
@@ -32,6 +33,7 @@ ExportedProgram ──▶ [Python Converter] ──▶ .epair artifact ──▶
 | **Backend** | C++ | Loads `.epair`, parses EP JSON, builds the GE Graph, and loads weights |
 | **Fallback Codegen** | C++ | Generates CPU fallback code for unsupported nodes |
 | **Common** | C++ | Shared infrastructure (logging, archive reading, Base64, ABI compatibility) |
+| **AOT compile and runtime** | C++ | `EpairCompiler` partitions the graph, compiles OMs offline, generates runner.so and packages deployable.epair; `td::aot` loads and runs it (see the [deployable epair design](docs/en/features/deployable_epair_20261024.md)) |
 
 ---
 

@@ -51,6 +51,7 @@ set(Torch_DIR "" CACHE PATH "libtorch CMake config directory (TorchConfig.cmake)
 # ---------------------------------------------------------------------------
 option(BUILD_DELEGATE "Build delegate library (torch_delegate_backend)" ON)
 option(BUILD_TESTS "Build tests and test fixtures" OFF)
+option(BUILD_EXAMPLES "Build examples against the real torch_delegate_backend (configure with BUILD_TESTS=OFF)" OFF)
 
 # ---------------------------------------------------------------------------
 # Common compile/link flags (required for ALL targets)
@@ -117,8 +118,10 @@ set(TORCH_DELEGATE_GE_RUNNER_V2_LINK_TARGET ge_runner_v2)
 if(BUILD_TESTS)
     include(TorchDelegateTestStubs)
     torch_delegate_add_ge_runner_v2_stub()
+    torch_delegate_add_ge_compiler_stub()
     torch_delegate_add_epair_loader_c_stub()
     set(TORCH_DELEGATE_GE_RUNNER_V2_LINK_TARGET ge_runner_v2_stub)
+    # ge_compiler_stub 只由测试目标直接链接（backend 通过 dlopen("libge_compiler.so") 使用同一 SONAME 命中它）。
 else()
     find_package(ge_runner_v2 REQUIRED)
 endif()
@@ -132,6 +135,11 @@ endif()
 
 if(BUILD_TESTS)
     add_subdirectory(tests)
+endif()
+
+# 示例链接真实发布产物（不注入测试 stub 的 RPATH）；与 BUILD_TESTS 同时开启时由示例目录统一定义目标。
+if(BUILD_EXAMPLES)
+    add_subdirectory(examples/deployable_e2e)
 endif()
 
 if(NOT BUILD_TESTS)

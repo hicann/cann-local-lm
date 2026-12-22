@@ -99,15 +99,31 @@ epair_save(contents, "model.epair")
 
 ---
 
-### `epair_save(contents, f)`
+### `epair_save(contents, f, *, output_format="origin", configs=None)`
 
 Serializes `EpairContents` into a `.epair` file.
 
 **Signature:**
 
 ```python
-def epair_save(contents: EpairContents, f: str | os.PathLike) -> None
+def epair_save(
+    contents: EpairContents,
+    f: str | os.PathLike,
+    *,
+    output_format: str = "origin",  # "origin" | "aot" | "om"
+    configs: dict[str, Any] | None = None,
+) -> None
 ```
+
+`output_format` selects the artifact:
+
+| Value | Artifact | Description |
+|------|------|------|
+| `"origin"` (default) | annotated `.epair` | Byte-identical to the previous behaviour; `configs` must be empty |
+| `"aot"` | deployable `.epair` | Partitioned and compiled offline by the C++ `EpairCompiler`, packaged with `runner.so`; load and run it with `load_epair()` |
+| `"om"` | OM / external-weight directory + `artifacts_manifest.json` | OM artifacts only (consumed by caller-owned runtimes such as executorch); fully-NPU graphs only |
+
+Keys of `configs` are the `AotCompileOptions` field names (`backend`, `model_format`, `soc_version`, `precision_mode`, `global_options`, `build_options`, `external_weight_dir`, `reuse_existing_session`, `keep_intermediates`) plus the Python-only `overwrite` (bool, default `False`); unknown keys raise `TypeError`.
 
 **Parameters:**
 
@@ -120,8 +136,29 @@ def epair_save(contents: EpairContents, f: str | os.PathLike) -> None
 
 | Exception | Condition |
 |-----------|-----------|
-| `OSError` | File write failed |
-| `TypeError` | contents is not of type EpairContents |
+| `OSError` / `FileExistsError` | File write failed; the `aot` / `om` target already exists and `overwrite=True` was not set |
+| `TypeError` | contents is not of type EpairContents; `configs` contains unknown keys |
+| `ValueError` | Invalid `output_format`; `reuse_existing_session=True` conflicts with `global_options` |
+| `NotImplementedError` | The model contains fallback nodes (`om` supports fully-NPU graphs only), or the backend / artifact format is not implemented yet (`ge_jit`, `om2`) |
+
+---
+
+## AOT Compilation and Deployment
+
+The `torch_delegate` package exposes the following symbols (all defined in `torch_delegate/aot.py`); see [Deployable epair design](../features/deployable_epair_20261024.md) for details:
+
+| Symbol | Description |
+|------|------|
+| `AotCompileOptions` | Dataclass of AOT compile options; its fields are the `configs` keys listed above |
+| `aot_compile(model, output_path, *, overwrite=False, options=None, **overrides)` | `ExportedProgram` / `EpairContents` / annotated `.epair` path → deployable `.epair`, returns the artifact path (Python entry of the C++ `EpairCompiler`) |
+| `export_om(contents, f, configs=None, *, overwrite=None)` | OM / external-weight artifacts only (the implementation behind `output_format="om"`) |
+| `load_epair(path)` | Loads a deployable `.epair` and returns an `EpairRunner` |
+| `EpairRunner` | Deployment-side executor: `runner(*inputs)` runs inference, `close()` / context manager release it; attributes `input_count` / `output_count` / `backend` / `model_format` |
+| `read_epair_manifest(path)` | Reads the manifest and returns an `EpairManifest` (annotated and deployable archives; does not load the ExportedProgram; defined in `torch_delegate/epair/reader.py`) |
+| `is_om2_supported()` | OM2 artifact capability query (currently always `False`) |
+| `AotCompileError` / `AotLoadError` | Controlled exceptions for compile / load-and-run failures (carry the C++ `LastError` text) |
+
+`EpairRunner.__call__` requires `torch.Tensor` inputs: CPU tensors are moved to NPU and made `contiguous()`; multiple inputs must live on the same NPU device.
 
 **File format:**
 

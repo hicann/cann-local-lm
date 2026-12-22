@@ -65,17 +65,19 @@ bool ParseSymOrScalarInputArg(const OrderedJson &arg, ParsedNodeInput &parsed_in
   static const std::vector<const char *> kSingleSymFields = {"as_sym_int", "as_sym_float", "as_sym_bool"};
   for (const auto &field : kSingleSymFields) {
     if (arg.contains(field) && arg[field].is_object()) {
+      // as_sym_* 不论带不带 as_name 都是 sym 标量：静态值（如 {"as_int": 5}）没有名字、不构成边，
+      // 但 input_kind 必须按 sym 分类，否则会沿用默认的 Tensor 并带着空张量名参与代码生成。
+      if (std::string(field) == "as_sym_int") {
+        parsed_input.input_kind = NodeInputKind::SymInt;
+      } else if (std::string(field) == "as_sym_float") {
+        parsed_input.input_kind = NodeInputKind::SymFloat;
+      } else {
+        parsed_input.input_kind = NodeInputKind::SymBool;
+      }
       std::string name;
       if (try_sym_name(arg[field], name)) {
         parsed.fx_input_tensor_names.push_back(name);
         parsed_input.tensor_name = name;
-        if (std::string(field) == "as_sym_int") {
-          parsed_input.input_kind = NodeInputKind::SymInt;
-        } else if (std::string(field) == "as_sym_float") {
-          parsed_input.input_kind = NodeInputKind::SymFloat;
-        } else if (std::string(field) == "as_sym_bool") {
-          parsed_input.input_kind = NodeInputKind::SymBool;
-        }
       }
       return true;
     }

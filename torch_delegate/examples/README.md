@@ -19,6 +19,7 @@
 | [`explicit_model_instances`](./explicit_model_instances/) | 单进程内从一个 Loader 创建多个执行实例，验证动态输出、独立流、逐元素精度和释放顺序。安装当前版本后在该目录执行 `bash run.sh` |
 | [`run_model_multi_instance`](./run_model_multi_instance/) | 多进程并发示例：一进程一实例（绕开GE同步 `RunGraph` 进程级锁），worker内生产者-消费者线程并行调用 `RunModel`，度量host并发下发与device多流并行 |
 | [`host_cpu_mixed_case`](./host_cpu_mixed_case/) | CPU/NPU 混合调度（HostCpu 后端）端到端示例 |
+| [`deployable_e2e`](./deployable_e2e/) | AOT 部署端到端示例：annotated `.epair` → deployable `.epair`（`EpairCompiler`）→ `td::aot::LoadEpair` 加载执行并与 eager 结果比对；需以 `-DBUILD_TESTS=OFF -DBUILD_EXAMPLES=ON` 构建后运行 `./run.sh <build_dir>` |
 | [`common`](./common/) | 公共工具脚本（`build_libtorch_npu.sh`，供各示例复用） |
 
 ## 环境准备

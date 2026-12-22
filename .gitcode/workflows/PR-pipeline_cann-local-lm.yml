@@ -27,6 +27,7 @@ env:
   obs_path: "${{ env.org_name }}/${{ env.repo_name }}/ci/package/${{ env.MERGE_ID }}"
   obs_smoke_path: "${{ env.obs_path }}/presmoke/2"
   online: ${{ vars.APPLY_LABEL }}
+  kirin_task: "${{ vars.KIRIN_TASK }}"
 
 stages:
   stage1:
@@ -223,24 +224,24 @@ stages:
           whl_url: ${{ jobs.JOB_torch_delegate_arm_compile.outputs.whl_url }}
           # A3 冒烟镜像: 公共镜像配置 (cann/.gitcode image-conf) 中本仓的阶段别名 PreSmoke_A3_Quant
           image_version: ${{ jobs.JOB_image.outputs.PreSmoke_A3_Quant }}
-      # PreSmoke_llm_engine:
-      #   permissions:
-      #     repository: read
-      #     id-token: write
-      #   name: PreSmoke_llm_engine-kirinx90
-      #   if: env.TARGET_BRANCH == 'master'
-      #   uses: .gitcode/workflows/kirin_pre_smoke_action.yml
-      #   with:
-      #     watch_args: '--all --parallel 2 --retries 1 --timeout 14400 --cases TC01,TC02,TC03'
-      # PreSmoke_llm_engine-1:
-      #   permissions:
-      #     repository: read
-      #     id-token: write
-      #   name: PreSmoke_llm_engine-kirinx90-1
-      #   if: env.TARGET_BRANCH == 'master'
-      #   uses: .gitcode/workflows/kirin_pre_smoke_action.yml
-      #   with:
-      #     watch_args: '--all --parallel 2 --retries 1 --timeout 14400 --cases TC04,TC05'
+      PreSmoke_llm_engine:
+        permissions:
+          repository: read
+          id-token: write
+        name: PreSmoke_llm_engine-kirinx90
+        if: env.kirin_task == 'true' && env.TARGET_BRANCH == 'master'
+        uses: .gitcode/workflows/kirin_pre_smoke_action.yml
+        with:
+          watch_args: '--all --parallel 2 --retries 1 --timeout 14400 --cases TC01,TC02,TC03'
+      PreSmoke_llm_engine-1:
+        permissions:
+          repository: read
+          id-token: write
+        name: PreSmoke_llm_engine-kirinx90-1
+        if: env.kirin_task == 'true' && env.TARGET_BRANCH == 'master'
+        uses: .gitcode/workflows/kirin_pre_smoke_action.yml
+        with:
+          watch_args: '--all --parallel 2 --retries 1 --timeout 14400 --cases TC04,TC05'
     pre:
     - type: auto
     fail-fast: false

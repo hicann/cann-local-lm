@@ -13,9 +13,10 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "cann-local-lm"
 version = "0.1.0"
-description = "CANN-LM converter: HF model -> epair (gemma4/qwen3/qwen3.5) + models"
-requires-python = ">=3.10"
-# 注: torchair + torch-delegate 不在 PyPI, 需源码/whl 预装 (见 AGENTS.md converter env)
+description = "cann-local-lm converter (HF → epair) + vendored torch_delegate (PURE_PY) + models"
+requires-python = ">=3.10,<3.14"
+# 注: torchair 由 torch_npu vendored 提供 (PURE_PY 模式, 不直接依赖 torchair 源码);
+#     torch_delegate Python 源码随本 wheel vendor (见 scripts/cann_lm_converter/build_converter_wheel.sh), 无需单独安装.
 dependencies = [
     "torch>=2.9",
     "transformers",
@@ -23,6 +24,8 @@ dependencies = [
     "pyyaml",
     "packaging",
     "datasets",
+    "cloudpickle",
+    "protobuf==3.20.3",
 ]
 
 [project.scripts]
@@ -56,11 +59,17 @@ packages = [
     "dopt_lm.opt_funcs.weight_quant_ptq.ptq_algo_hessian",
     "dopt_lm.opt_funcs.weight_quant_ptq.ptq_algo_awq",
     "dopt_lm.quantizer",
+    # vendored torch_delegate (PURE_PY, 仅 Python 源码; 源码在 ../../torch_delegate/torch_delegate)
+    "torch_delegate",
+    "torch_delegate.converter",
+    "torch_delegate.core",
+    "torch_delegate.epair",
 ]
 
 [tool.setuptools.package-dir]
 "cann_local_lm" = "../../cann_local_lm"
 "dopt_lm" = "../../cann_local_lm/quant/dopt_lm"
+"torch_delegate" = "../../torch_delegate/torch_delegate"
 
 [tool.setuptools.package-data]
 "cann_local_lm.quant" = ["*.yaml", "*.json", "calibrate_sets/*.jsonl"]

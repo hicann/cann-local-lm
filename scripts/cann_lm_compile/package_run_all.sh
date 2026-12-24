@@ -17,7 +17,7 @@ set -euo pipefail
 #   - converter: wheels/cann_local_lm-*.whl (HF→epair 导出, 运行时需 torch 生态)
 # 衔接: converter 导出 epair → cann_lm_compile 编译 OM (shell 手工, Python 不内嵌调用)
 #
-# 流程: build_cpp.sh(--no-tests --target cann_lm_compile) + build_wheel.sh
+# 流程: build_cpp.sh(--no-tests 全 target, 三件套) + build_converter_wheel.sh
 #       → stage (binary+lib+cfg+whl+op_cpu+op_pass+set_env) → patchelf rpath → makeself
 # 产物: build_out/cann_local_lm_converter-<ver>-<arch>.run
 # 安装: bash <pkg>.run --target /opt/cann-local-lm
@@ -38,13 +38,14 @@ STAGE="$REPO/build/package_stage/$PKG_NAME"
 DIST="${DIST:-$REPO/build_out}"
 THIRD_PARTY="${THIRD_PARTY:-$REPO/output/third_party}"
 MAKESELF="${THIRD_PARTY}/makeself/makeself.sh"
-# whl 打包 pip: 默认用 build_wheel.sh 的 venv (deps/torch-delegate/.venv), 缺失回退系统 pip
-PIP_CMD="${PIP:-${REPO}/deps/torch-delegate/.venv/bin/pip}"
-[[ -x "$PIP_CMD" ]] || PIP_CMD="pip"
+# converter whl 由 build_converter_wheel.sh 打 (单一配置: 仓里 pyproject.toml 直接包含 vendored td)。
+# python/pip 来源由 build_converter_wheel.sh 内部解析: CONVERTER_PYTHON(可执行才用) > 系统 python3。
 
-# ── 1. build compile (cann_lm_compile + .so, 跳 tests) ──
-echo "### [1/5] build compile (build_cpp.sh --no-tests --target cann_lm_compile)"
-bash "$REPO/scripts/cann_lm_compile/build_cpp.sh" --no-tests --target cann_lm_compile
+# ── 1. build compile (三件套: cann_lm_compile + backend .so + custom_pass_plugin, 跳 tests) ──
+# 必须全 target: custom_pass_plugin 是独立 target 且被 cann_lm_compile 运行时 dlopen,
+# cmake --build --target cann_lm_compile 不会带出它 (单 target 构建会缺插件, 见 build.sh build_compile)。
+echo "### [1/5] build compile (build_cpp.sh --no-tests, 全 target)"
+bash "$REPO/scripts/cann_lm_compile/build_cpp.sh" --no-tests
 
 BIN="$REPO/build/cann_lm_compile"
 SO="$REPO/build/libtorch_delegate_backend.so"
@@ -54,12 +55,12 @@ for f in "$BIN" "$SO" "$PLUGIN_SO" "$CFG"; do
     [[ -f "$f" ]] || { echo "ERROR: 缺产物 $f" >&2; exit 1; }
 done
 
-# ── 2. build converter whl (复用 build_wheel.sh 的产物; 跳过其内部 venv pip 调用) ──
-echo "### [2/5] build converter whl"
+# ── 2. build converter whl (vendor td; 单一配置 build_converter_wheel.sh) ──
+# 不用 grep 过滤管道: pipefail 下 grep 无匹配会把"已成功"的构建误杀 (pip 输出措辞随版本变)。
+echo "### [2/5] build converter whl (vendor td)"
 mkdir -p "$DIST"
-"$PIP_CMD" wheel "$REPO/scripts/cann_lm_converter" --no-deps -w "$DIST" 2>&1 \
-    | grep -E "Built|Created|error|Error" | tail -3
-WHL="$(ls -1 "$DIST"/cann_local_lm-*.whl 2>/dev/null | head -1 || true)"
+bash "$REPO/scripts/cann_lm_converter/build_converter_wheel.sh"
+WHL="$(ls -1 "$DIST"/cann_local_lm-*.whl 2>/dev/null | grep -v engine | head -1 || true)"
 [[ -n "$WHL" ]] || { echo "ERROR: whl 构建失败 (build_out/ 无 cann_local_lm-*.whl)" >&2; exit 1; }
 echo "  whl: $WHL ($(du -h "$WHL" | cut -f1))"
 
@@ -72,6 +73,10 @@ cp "$PLUGIN_SO" "$STAGE/lib/libcustom_pass_plugin.so"
 cp "$CFG" "$STAGE/fusion_autoub_off.cfg"
 cp "$WHL" "$STAGE/wheels/"
 
+# install.sh (P1 converter venv 一键安装; 从 wheels/ 找 cann_local_lm wheel, 不依赖源码仓)
+cp "$REPO/scripts/cann_lm_converter/install.sh" "$STAGE/install.sh"
+chmod +x "$STAGE/install.sh"
+
 # 量化 mobile 链所需的 GE python 插件 (Bitcast/TransData HostCpu + QBMV4 x2 TransData pass)。
 # 源码目录随 converter wheel 一起分发, 但 pip 装进 venv 后路径不稳定, 故此处平铺到安装根,
 # 由 set_env.sh --mobile 通过 ASCEND_CUSTOM_OPP_PATH / ASCEND_GE_PY_PASS_PATH 指向。
@@ -82,8 +87,8 @@ for d in op_cpu op_pass; do
     find "$STAGE/$d" -name __pycache__ -type d -prune -exec rm -rf {} +
 done
 
-# 生成 set_env.sh (安装后 source; 设 LD_LIBRARY_PATH + GE_FUSION_SWITCH_FILE;
-#   --npu 额外设 DEVICE + 探测 DOPT_PYTHON; --mobile 额外设量化 mobile 链的 GE 开关与插件路径)
+# 生成 set_env.sh (共享 mobile/SOC fragment 见 package_set_env_mobile.sh; 与 package_run.sh 一致)
+#   --npu 额外设 DEVICE + 探测 DOPT_PYTHON; Kirin 系 SOC 自动进入 mobile 分支 (见 fragment)
 cat > "$STAGE/set_env.sh" <<'SCRIPT'
 #!/bin/bash
 # set_env.sh — cann-local-lm 整合包 env (安装后 source)
@@ -93,10 +98,6 @@ cat > "$STAGE/set_env.sh" <<'SCRIPT'
 #   source /opt/cann-local-lm/set_env.sh           # 编译/导出模式
 #   source /opt/cann-local-lm/set_env.sh --npu     # NPU 量化模式 (额外设 DEVICE + 探测 DOPT_PYTHON)
 #
-# SOC 为 Kirin 系 (KirinX90/KirinXE90/...) 时自动进入 mobile 分支
-# (外置权重 + 权重共享算子 + GE python 插件 op_cpu/op_pass), 无需额外参数。
-# 切换目标: export SOC_VERSION=Ascend910_9362 (或任意非 Kirin 值) 即关闭 mobile 分支。
-#
 # ── 环境变量说明 ────────────────────────────────────────────────────────────
 # SOC_VERSION                目标 SoC (ge.socVersion)。Kirin 系 → mobile 编译链
 #                            (.omc 产物 + MobileModelHelper 路径); 其余 → 通用 .om 路径。
@@ -104,16 +105,6 @@ cat > "$STAGE/set_env.sh" <<'SCRIPT'
 #                            (关掉 auto-UB 融合, 避免 mobile 路径出无 kernel 的融合子图)。
 # TORCH_DEVICE_BACKEND_AUTOLOAD
 #                            置 0 阻止 torch 自动加载 npu backend (converter venv 无 torch_npu)。
-# ── 以下仅 Kirin 系 (mobile 分支) 生效 ──
-# GE_EXTERNAL_WEIGHT         2 = 权值外置: 产物为 <out>.omc + weight/*.bin, 运行时加载;
-#                            0 = 权值内嵌进 omc (体积大)。mobile 路径默认 2。
-# GE_MOBILE_WEIGHT_SHARE_OPS mobile 路径的共享权重算子白名单 (GE [Mobile] 路径读取):
-#                            列出的算子若输入来自同一 FileConstant, 只存一份权重。
-#                            默认 MatMulV3,QuantBatchMatmulV4,RmsNorm。
-# ASCEND_CUSTOM_OPP_PATH     GE python 自定义算子插件目录。这里指向包内 op_cpu/,
-#                            注册 Bitcast / TransData 的 HostCpu kernel (int4 布局常量折叠)。
-# ASCEND_GE_PY_PASS_PATH     GE python pass 插件目录。这里指向包内 op_pass/,
-#                            注册 QbmX2TransDataPass (QBMV4 的 x2 int4 ND→FRACTAL_Z)。
 # ───────────────────────────────────────────────────────────────────────────
 
 INSTALL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -130,26 +121,9 @@ for _arg in "$@"; do
     esac
 done
 unset _arg
-
-# Kirin 系 SOC → mobile 编译链 (与 compile_main.cc / ge_converter.py 的判别口径一致)
-case "$SOC_VERSION" in
-    Kirin*|kirin*)
-        export GE_EXTERNAL_WEIGHT="${GE_EXTERNAL_WEIGHT:-2}"
-        export GE_MOBILE_WEIGHT_SHARE_OPS="${GE_MOBILE_WEIGHT_SHARE_OPS:-MatMulV3,QuantBatchMatmulV4,RmsNorm}"
-        # 幂等: 重复 source 不重复追加
-        [[ ":${ASCEND_CUSTOM_OPP_PATH:-}:" == *":${INSTALL_DIR}/op_cpu:"* ]] \
-            || export ASCEND_CUSTOM_OPP_PATH="${INSTALL_DIR}/op_cpu${ASCEND_CUSTOM_OPP_PATH:+:${ASCEND_CUSTOM_OPP_PATH}}"
-        [[ ":${ASCEND_GE_PY_PASS_PATH:-}:" == *":${INSTALL_DIR}/op_pass:"* ]] \
-            || export ASCEND_GE_PY_PASS_PATH="${INSTALL_DIR}/op_pass${ASCEND_GE_PY_PASS_PATH:+:${ASCEND_GE_PY_PASS_PATH}}"
-        [[ ":${LD_LIBRARY_PATH:-}:" == *":${INSTALL_DIR}/op_cpu:"* ]] \
-            || export LD_LIBRARY_PATH="${INSTALL_DIR}/op_cpu:${LD_LIBRARY_PATH:-}"
-        _MODE_MOBILE=1
-        ;;
-    *)
-        _MODE_MOBILE=0
-        ;;
-esac
-
+SCRIPT
+cat "$REPO/scripts/cann_lm_compile/package_set_env_mobile.sh" >> "$STAGE/set_env.sh"
+cat >> "$STAGE/set_env.sh" <<'SCRIPT'
 if [[ "$_MODE_NPU" -eq 1 ]]; then
     export DEVICE=npu
     # 探测装了 torch_npu 的 python
@@ -171,7 +145,7 @@ if [[ "$_MODE_NPU" -eq 1 ]]; then
             seen[$p]=1
             [[ -x "$p" ]] || continue
             plib="$(dirname "$(dirname "$p")")/lib"; [[ -d "$plib" ]] || plib=""
-            if LD_LIBRARY_PATH="${plib:+${plib}:}${ASCEND_HOME_PATH:-}/lib64:${LD_LIBRARY_PATH:-}" \
+            if LD_LIBRARY_PATH="${plib:+${plib}:}${ASCEND_HOME_PATH:+${ASCEND_HOME_PATH}/lib64:}${LD_LIBRARY_PATH:-}" \
                "$p" -c "import torch_npu" 2>/dev/null; then
                 export DOPT_PYTHON="$p"
                 [[ -n "$plib" ]] && export LD_LIBRARY_PATH="${plib}:${LD_LIBRARY_PATH:-}"
@@ -191,11 +165,12 @@ echo "[cann-local-lm] env ready (INSTALL_DIR=$INSTALL_DIR, SOC=${SOC_VERSION})"
 echo "  OM 编译: $INSTALL_DIR/cann_lm_compile <model_json> <weights_index> [output_name]"
 echo "  converter 安装: pip install $INSTALL_DIR/wheels/cann_local_lm-*.whl"
 echo "  converter 运行: cllm-converter --help (需 torch 环境)"
-if [[ "$_MODE_MOBILE" -eq 1 ]]; then
+if [[ "$_PKG_MOBILE" -eq 1 ]]; then
     echo "  mobile: GE_EXTERNAL_WEIGHT=${GE_EXTERNAL_WEIGHT} SHARE_OPS=${GE_MOBILE_WEIGHT_SHARE_OPS}"
     echo "  mobile: ASCEND_CUSTOM_OPP_PATH=${ASCEND_CUSTOM_OPP_PATH}"
     echo "  mobile: ASCEND_GE_PY_PASS_PATH=${ASCEND_GE_PY_PASS_PATH}"
 fi
+unset _PKG_MOBILE _MODE_NPU
 SCRIPT
 chmod +x "$STAGE/set_env.sh"
 

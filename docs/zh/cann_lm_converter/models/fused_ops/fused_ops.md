@@ -8,14 +8,14 @@
 > - 参考实现（CANN 优化版）：Gemma-4 `cann-recipes-infer/models/gemma_4/models/modeling_gemma4.py`；Qwen3.5 `cann-recipes-infer/models/qwen3_5/models/modeling_qwen3_5_moe.py`
 > - 本仓实现：`cann_local_lm/models/gemma4/modeling_gemma4.py` / `cann_local_lm/models/qwen3_5/modeling_qwen3_5.py`
 > - 自定义算子：`cann_local_lm/models/fused_ops/`（`_library.py` 用 `Library("cann_local_lm","FRAGMENT")` 注册 `cann_local_lm::` schema+fake+CPU impl）+ GE 映射 `cann_local_lm/converter/export/ge_converters/ge_converter.py`（注册 `cann_local_lm::` converter，覆盖 torchair `custom/` 的 npu:: converter）
-> - 验证环境：torch_npu 2.9.0.post8（系统 Python，NPU 实机）；converter venv（torchair 源码编译，torch_npu absent，走 `_library.py` stub 路径）。
+> - 验证环境：torch_npu 2.9.0.post9（系统 Python，NPU 实机）；converter venv（torchair 源码编译，torch_npu absent，走 `_library.py` stub 路径）。
 
 参考实现基于 CANN 推理框架（TND/BNSD Paged Attention + MC2 EP + GE Graph），大量使用 `torch_npu` / `torch.ops.npu` 融合算子。**本仓已迁移到 `cann_local_lm::` 命名空间**（避免与 torch_npu 重复注册冲突，见 `_rotary_mul_converter.py:18` 注释「avoid torch_npu duplicate-registration」）：`modeling_*.py` 调用 `torch.ops.cann_local_lm.*` 融合算子（含 l2norm），`cann_local_lm/models/fused_ops/_library.py` 用 `Library("cann_local_lm","FRAGMENT")` 始终注册 `cann_local_lm::` schema+fake+CPU impl（`_HAS_TORCH_NPU=False` 硬编码，不依赖 torch_npu），FX→GE 转换由 `cann_local_lm/converter/export/ge_converters/` 自带 converter 完成（注册 `cann_local_lm::`，覆盖 torchair `custom/` 的 npu:: converter，见 §3）。NPU 加速走 export→OM（GE 转换），eager 走 CPU impl。
 
 ## 目录
 
 1. [算子总表（fuse_op / quant_op / single_op）](#1-算子总表fuse_op-quant_op-single_op)
-2. [定义溯源：torch_npu 2.9.0.post8 vs converter venv torchair](#2-定义溯源torch_npu-290post8-vs-converter-venv-torchair)
+2. [定义溯源：torch_npu 2.9.0.post9 vs converter venv torchair](#2-定义溯源torch_npu-290post9-vs-converter-venv-torchair)
 3. [torchair GE converter 映射](#3-torchair-ge-converter-映射)
 4. [Gemma-4 融合算子](#4-gemma-4-融合算子) — 4.1 参考实现汇总（15 个）/ 4.2 modeling 替换分析 / 4.3 收益排序 / 4.4 OM 算子表对比
 5. [Qwen3.5 融合算子](#5-qwen35-融合算子) — 5.1 参考实现汇总（22 个）/ 5.2 modeling 替换分析 / 5.3 收益排序 / 5.4 OM 算子表对比 / 5.5 平台差异速查
@@ -64,18 +64,19 @@ Gelu
 
 ---
 
-<a id="2-定义溯源torch_npu-290post8-vs-converter-venv-torchair"></a>
-## 2. 定义溯源：torch_npu 2.9.0.post8 vs converter venv torchair
+<a id="2-定义溯源torch_npu-290post9-vs-converter-venv-torchair"></a>
+
+## 2. 定义溯源：torch_npu 2.9.0.post9 vs converter venv torchair
 
 ### 融合算子定义定位分析
 
 > 本节分析范围：原 6 个融合算子（ChunkGatedDeltaRule / Rmsnorm / FusedInferAttention / l2norm / RotaryPositionEmbedding / ScatterNdUpdate）。
 > DynamicQuant / QuantBatchMatmulV4 用户新归入 fuse_op，对应 `npu_dynamic_quant` / `quant_matmul`，未在本次验证范围内。
 > `quant_matmul` 的非空 `group_sizes` 以末尾值作为 K 维分组数；CPU fallback 与 GE converter 一致，兼容 `[g]` 和 `[1, 1, g]`。
-> 验证版本：torch_npu 2.9.0.post8（系统 Python `$DOPT_PYTHON`）；converter venv（`$TORCH_DELEGATE_HOME/.venv`，torch_npu absent，torchair 源码编译）。
+> 验证版本：torch_npu 2.9.0.post9（系统 Python `$DOPT_PYTHON`）；converter venv（`$TORCH_DELEGATE_HOME/.venv`，torch_npu absent，torchair 源码编译）。
 > 行号为验证时版本快照，升级后可能漂移，以文件路径为准。
 
-### 2.1 torch_npu 2.9.0.post8（系统 Python）下的定义
+### 2.1 torch_npu 2.9.0.post9（系统 Python）下的定义
 
 共注册 354 个 `npu::` 算子。6 个融合算子命中情况：
 

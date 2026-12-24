@@ -56,66 +56,35 @@ for d in op_cpu op_pass; do
     find "$STAGE/$d" -name __pycache__ -type d -prune -exec rm -rf {} +
 done
 
-# 生成 set_env.sh (安装后 source; 设 LD_LIBRARY_PATH + GE_FUSION_SWITCH_FILE;
-#   --mobile 额外设量化 mobile 链的 GE 开关与插件路径)
+# 生成 set_env.sh (共享 mobile/SOC fragment 见 package_set_env_mobile.sh; 与 package_run_all.sh 一致)
 cat > "$STAGE/set_env.sh" <<'EOF'
 #!/bin/bash
 # set_env.sh — cann_lm_compile 运行 env (安装后 source)
 # 前置: 安装机需先 source CANN set_env.sh (提供 CANN lib64 / simulator / driver / opp)
 #
 # 用法: source /opt/cann-local-lm/set_env.sh
-# SOC 为 Kirin 系 (KirinX90/KirinXE90/...) 时自动进入 mobile 分支
-# (外置权重 + 权重共享算子 + GE python 插件 op_cpu/op_pass), 无需额外参数。
-# 切换目标: export SOC_VERSION=Ascend910_9362 (或任意非 Kirin 值) 即关闭 mobile 分支。
 #
 # ── 环境变量说明 ────────────────────────────────────────────────────────────
 # SOC_VERSION                目标 SoC (ge.socVersion)。Kirin 系 → mobile 编译链
 #                            (.omc 产物 + MobileModelHelper 路径); 其余 → 通用 .om 路径。
 # GE_FUSION_SWITCH_FILE      GE 图融合开关配置。默认包内 fusion_autoub_off.cfg
 #                            (关掉 auto-UB 融合, 避免 mobile 路径出无 kernel 的融合子图)。
-# ── 以下仅 Kirin 系 (mobile 分支) 生效 ──
-# GE_EXTERNAL_WEIGHT         2 = 权值外置: 产物为 <out>.omc + weight/*.bin, 运行时加载;
-#                            0 = 权值内嵌进 omc (体积大)。mobile 路径默认 2。
-# GE_MOBILE_WEIGHT_SHARE_OPS mobile 路径的共享权重算子白名单 (GE [Mobile] 路径读取):
-#                            列出的算子若输入来自同一 FileConstant, 只存一份权重。
-#                            默认 MatMulV3,QuantBatchMatmulV4,RmsNorm。
-# ASCEND_CUSTOM_OPP_PATH     GE python 自定义算子插件目录。这里指向包内 op_cpu/,
-#                            注册 Bitcast / TransData 的 HostCpu kernel (int4 布局常量折叠)。
-# ASCEND_GE_PY_PASS_PATH     GE python pass 插件目录。这里指向包内 op_pass/,
-#                            注册 QbmX2TransDataPass (QBMV4 的 x2 int4 ND→FRACTAL_Z)。
 # ───────────────────────────────────────────────────────────────────────────
 INSTALL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export LD_LIBRARY_PATH="${INSTALL_DIR}/lib:${LD_LIBRARY_PATH:-}"
 export GE_FUSION_SWITCH_FILE="${INSTALL_DIR}/fusion_autoub_off.cfg"
-export SOC_VERSION="${SOC_VERSION:-Ascend910_9362}"
-
-# Kirin 系 SOC → mobile 编译链 (与 compile_main.cc / ge_converter.py 的判别口径一致)
-case "$SOC_VERSION" in
-    Kirin*|kirin*)
-        export GE_EXTERNAL_WEIGHT="${GE_EXTERNAL_WEIGHT:-2}"
-        export GE_MOBILE_WEIGHT_SHARE_OPS="${GE_MOBILE_WEIGHT_SHARE_OPS:-MatMulV3,QuantBatchMatmulV4,RmsNorm}"
-        # 幂等: 重复 source 不重复追加
-        [[ ":${ASCEND_CUSTOM_OPP_PATH:-}:" == *":${INSTALL_DIR}/op_cpu:"* ]] \
-            || export ASCEND_CUSTOM_OPP_PATH="${INSTALL_DIR}/op_cpu${ASCEND_CUSTOM_OPP_PATH:+:${ASCEND_CUSTOM_OPP_PATH}}"
-        [[ ":${ASCEND_GE_PY_PASS_PATH:-}:" == *":${INSTALL_DIR}/op_pass:"* ]] \
-            || export ASCEND_GE_PY_PASS_PATH="${INSTALL_DIR}/op_pass${ASCEND_GE_PY_PASS_PATH:+:${ASCEND_GE_PY_PASS_PATH}}"
-        [[ ":${LD_LIBRARY_PATH:-}:" == *":${INSTALL_DIR}/op_cpu:"* ]] \
-            || export LD_LIBRARY_PATH="${INSTALL_DIR}/op_cpu:${LD_LIBRARY_PATH:-}"
-        _MOBILE=1
-        ;;
-    *)
-        _MOBILE=0
-        ;;
-esac
-
+export SOC_VERSION="${SOC_VERSION:-KirinX90}"
+EOF
+cat "$REPO/scripts/cann_lm_compile/package_set_env_mobile.sh" >> "$STAGE/set_env.sh"
+cat >> "$STAGE/set_env.sh" <<'EOF'
 echo "[cann_lm_compile] env ready (INSTALL_DIR=$INSTALL_DIR, SOC=${SOC_VERSION})"
 echo "  运行: $INSTALL_DIR/cann_lm_compile <model_json> <weights_index> [output_name]"
-if [[ "$_MOBILE" -eq 1 ]]; then
+if [[ "$_PKG_MOBILE" -eq 1 ]]; then
     echo "  mobile: GE_EXTERNAL_WEIGHT=${GE_EXTERNAL_WEIGHT} SHARE_OPS=${GE_MOBILE_WEIGHT_SHARE_OPS}"
     echo "  mobile: ASCEND_CUSTOM_OPP_PATH=${ASCEND_CUSTOM_OPP_PATH}"
     echo "  mobile: ASCEND_GE_PY_PASS_PATH=${ASCEND_GE_PY_PASS_PATH}"
 fi
-unset _MOBILE
+unset _PKG_MOBILE
 EOF
 chmod +x "$STAGE/set_env.sh"
 

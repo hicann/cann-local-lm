@@ -113,3 +113,6 @@ examples/test_converter/export_llm_model/cann_lm_cli_export/extract_node_weight.
 build_smoke/
 deploy_ohos/
 tmp_docs
+.venv/
+build/
+deps/

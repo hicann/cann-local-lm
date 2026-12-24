@@ -85,7 +85,7 @@ cann-local-lm/
 │   ├── tests/                # Unit tests (C++ GTest + Python pytest)
 │   ├── third_party/          # nlohmann/json (vendored, MIT)
 │   └── build.sh              # One-stop build (C++ backend → ctest → wheel)
-├── docs/                     # Design docs (converter + engine + build + version evolution)
+├── docs/                     # Design docs (converter + engine + build + version evolution + Developer Guide)
 ├── examples/                 # End-to-end use cases (omc compilation + NPU inference verification)
 ├── scripts/                  # Build scripts (build.sh + build.conf + set_env*.sh + cann_lm_compile/)
 ├── tests/                    # Unit tests (cpp/ + python/)
@@ -105,7 +105,7 @@ cann-local-lm/
 | **[executorch_npu/](executorch_npu/README_en.md)** | Ascend ExecuTorch AOT Backend | `python/executorch_npu/`(AscendPartitioner + AscendBackend.preprocess: EP→EPAIR→GE→OM→PTE/PTD) / `runtime/`(C++ backend: PTE/PTD loading + Manifest validation + Stateful API + ACL execution) / `tools/`(Runner / DFlash / mm_session) / `examples/`(TinyMLP/mobilenet_v2/qwen3_5/gemma4 text·DFlash·multimodal + MMLU/mm_eval) / `docs/`(bilingual docs) / `build.sh`(one-click build) |
 | **docs/en/cann_lm_converter/** | converter design docs                  | `cli/cli_design.md` / `export/export_design.md` / `quant/quant_design.md` / `README.md`(overview) / `../version_evolution.md`(version evolution)                        |
 | **examples/test_converter/**  | End-to-end test cases                  | `export_llm_model/`(C++ omc compilation + om_npu_verify inference verification) / `cann_lm_cli_export/run_pd6_cases.sh`(6 cases)                                      |
-| **scripts/**                  | Build scripts                          | `build.sh`(forwards to root `build.sh`) / `cann_lm_compile/build.conf`(versions+git source+self-locating derived paths) / `cann_lm_compile/set_env.sh`(converter+compile unified env, real CANN no stubs) / `cann_lm_compile/set_env_cann.sh`(③ NPU) / `cann_lm_compile/_env_common.sh`(common) / `cann_lm_compile/build_cpp.sh`(C++ .so+cann_lm_compile) / `build_test.sh`(ASAN tests) / `cann_lm_compile/build_third_party.sh`(self-build json/gtest/makeself) / `cann_lm_{converter,engine}/build_wheel.sh`(whl packaging) |
+| **scripts/**                  | Build scripts                          | `build.sh`(root entry: `--pkg` full build + `-u` UT) / `cann_lm_compile/`(C++ compilation + set_env + `.run` packaging) / `cann_lm_converter/`(wheel packaging + `install.sh` P1 venv one-click install) / `cann_lm_engine/`(engine wheel packaging) / `build_third_party.sh`(self-build json/gtest/makeself) |
 | **tests/**                    | Unit tests                             | `cpp/`(C++ GTest; run: `bash build.sh -u` → ASAN+ctest) / `python/`(pytest)                                                                                |
 | **ci/**                       | CI/CD                                  | Pipeline definitions, build scripts, image configurations                                                                                                             |
 | **cmake/**                    | CMake shared                           | `modules/`(DelegateCommonFlags + Find*.cmake + TorchDelegateCannCommon) / `third_party/`(ExternalProject download json/gtest/makeself)                                |
@@ -125,8 +125,7 @@ Choose the entry point matching your target platform:
 | Document | Content |
 |----------|---------|
 | [Quick Start](docs/en/QUICKSTART.md) | Installation / epair export / quantization export / omc compilation / deployment to HarmonyOS |
-| [Build Guide](docs/en/build_guide.md) | Build prerequisites / one-click build+install+usage / quick reference / FAQ |
-| [Environment Dependencies](docs/en/env_dependencies.md) | Build/runtime dependency classification / P1 venv / P2 torch_npu / multi-env quick reference table |
+| [Build Guide](docs/en/build_guide.md) | Build prerequisites / quick build / quick reference / FAQ (incl. environment dependencies) |
 | [Version Evolution](docs/en/version_evolution.md) | Release cadence / compatibility table (HarmonyOS / CANN / chip / PyTorch / TorchNPU) |
 | [CLI Design](docs/en/cann_lm_converter/cli/cli_design.md) | CLI entry / convert() / command-line arguments / call chain |
 | [Export Design](docs/en/cann_lm_converter/export/export_design.md) | loader / saver / ExportWrapper / C++ loading |

@@ -35,20 +35,10 @@ done
 source "${REPO_ROOT}/scripts/cann_lm_compile/build.conf"
 THIRD_PARTY="${THIRD_PARTY:-${PROJECT_ROOT}/output/third_party}"
 
-# ── 1) SDK 路径(环境变量优先;否则自动探测:完整 SDK > 精简 SDK) ──
-if [ -z "${OHOS_SDK_NATIVE:-}" ]; then
-    for _cand in /mnt/workspace/ohos_sdk/cli_native \
-                 /mnt/workspace/ohos_sdk/ohos_native/native; do
-        if [ -d "${_cand}/sysroot" ]; then
-            OHOS_SDK_NATIVE="${_cand}"; break
-        fi
-    done
-fi
-if [ -z "${OHOS_SDK_NATIVE}" ] || [ ! -d "${OHOS_SDK_NATIVE}/sysroot" ]; then
-    echo "ERROR: OHOS_SDK_NATIVE 无效(无 sysroot 子目录): ${OHOS_SDK_NATIVE:-<空>}" >&2
-    echo "       export OHOS_SDK_NATIVE=<...>/native,或把 SDK 放到:" >&2
-    echo "       /mnt/workspace/ohos_sdk/cli_native (完整 command-line-tools native)" >&2
-    echo "       /mnt/workspace/ohos_sdk/ohos_native/native (精简 OpenHarmony 镜像)" >&2
+# ── 1) SDK 路径(必须由 OHOS_SDK_NATIVE 指定; 不硬编码机器路径) ──
+if [ -z "${OHOS_SDK_NATIVE:-}" ] || [ ! -d "${OHOS_SDK_NATIVE}/sysroot" ]; then
+    echo "ERROR: OHOS_SDK_NATIVE 未设或无效(无 sysroot 子目录): ${OHOS_SDK_NATIVE:-<空>}" >&2
+    echo "       export OHOS_SDK_NATIVE=<command-line-tools>/sdk/default/openharmony/native" >&2
     exit 1
 fi
 export OHOS_SDK_NATIVE

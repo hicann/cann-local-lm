@@ -1,6 +1,6 @@
 # P2 量化/推理 — requirements-p2.txt
 # 用途: ③ NPU 出字 (acl.mdl.execute) + 量化 Step A (dopt GPTQ, NPU/GPU 加速)
-# torch 版本: 2.9.0 (CPU; GPU 环境可换 torch==2.9.0+cuXXX) — 与 P1 venv 同为 2.9.0, 见 docs/zh/env_dependencies.md §2.2
+# torch 版本: 2.9.0 (CPU; GPU 环境可换 torch==2.9.0+cuXXX) — 与 P1 venv 同为 2.9.0, 见 docs/zh/build_guide.md
 # python: >= 3.10 (本机 3.12.9, 系统 python /opt/buildtools/python-3.12.9)
 #
 # 安装方式:

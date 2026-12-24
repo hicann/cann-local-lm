@@ -85,7 +85,7 @@ cann-local-lm/
 │   ├── tests/                # 单元测试 (C++ GTest + Python pytest)
 │   ├── third_party/          # nlohmann/json (vendored, MIT)
 │   └── build.sh              # 一站式构建 (C++ Backend → ctest → wheel)
-├── docs/                     # 设计文档 (converter + engine + 构建 + 版本演进)
+├── docs/                     # 设计文档 (converter + engine + 构建 + 版本演进 + 开发者指南)
 ├── examples/                 # 端到端用例 (omc 编译 + NPU 出字验证)
 ├── scripts/                  # 构建脚本 (build.sh + build.conf + set_env*.sh + cann_lm_compile/)
 ├── tests/                    # 单元测试 (cpp/ + python/)
@@ -105,7 +105,7 @@ cann-local-lm/
 | **[executorch_npu/](executorch_npu/README.md)** | 昇腾 ExecuTorch AOT Backend | `python/executorch_npu/`(AscendPartitioner + AscendBackend.preprocess: EP→EPAIR→GE→OM→PTE/PTD) / `runtime/`(C++ Backend: PTE/PTD加载 + Manifest校验 + Stateful API + ACL执行) / `tools/`(Runner / DFlash / mm_session) / `examples/`(TinyMLP/mobilenet_v2/qwen3_5/gemma4 文本·投机·多模态 + MMLU/mm_eval) / `docs/`(双语文档) / `build.sh`(一键构建) |
 | **docs/zh/cann_lm_converter/** | converter设计文档　　　　 | `cli/cli_design.md` / `export/export_design.md` / `quant/quant_design.md` / `README.md`(总览) / `../version_evolution.md`(版本演进)　　　　　　　　　　　　　　　　　　　　　　　　　　　|
 | **examples/test_converter/** | 端到端测试用例　　　　　　 | `export_llm_model/`(C++ omc编译 + om_npu_verify出字验证) / `cann_lm_cli_export/run_pd6_cases.sh`(6用例)　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　|
-| **scripts/**　　　　　　　　 | 构建脚本　　　　　　　　　 | `build.sh`(透传根 `build.sh`) / `cann_lm_compile/build.conf`(版本+git源+自定位派生路径) / `cann_lm_compile/set_env.sh`(converter+compile统一env, 真CANN无stubs) / `cann_lm_compile/set_env_cann.sh`(③ NPU) / `cann_lm_compile/_env_common.sh`(公共) / `cann_lm_compile/build_cpp.sh`(C++ .so+cann_lm_compile) / `build_test.sh`(ASAN测试) / `cann_lm_compile/build_third_party.sh`(自建json/gtest/makeself) / `cann_lm_{converter,engine}/build_wheel.sh`(whl打包)　 |
+| **scripts/**　　　　　　　　 | 构建脚本　　　　　　　　　 | `build.sh`(根入口: --pkg 全量构建 + -u UT) / `cann_lm_compile/`(C++ 编译 + set_env + 打 .run 包) / `cann_lm_converter/`(wheel 打包 + install.sh P1 venv 一键安装) / `cann_lm_engine/`(engine wheel 打包) / `build_third_party.sh`(自建 json/gtest/makeself) |
 | **tests/**　　　　　　　　　 | 单元测试　　　　　　　　　 | `cpp/`(C++ GTest; 跑: `bash build.sh -u` → ASAN+ctest) / `python/`(pytest)　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　 |
 | **ci/**　　　　　　　　　　　| CI/CD　　　　　　　　　　　| 流水线定义、构建脚本、镜像配置　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　 |
 | **cmake/**　　　　　　　　　 | CMake共享　　　　　　　　 | `modules/`(DelegateCommonFlags + Find*.cmake + TorchDelegateCannCommon) / `third_party/`(ExternalProject下载json/gtest/makeself)　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　 |
@@ -125,8 +125,7 @@ cann-local-lm/
 | 文档 | 内容 |
 |------|------|
 | [快速入门](docs/zh/QUICKSTART.md) | 安装 / 导出epair / 量化导出 / omc编译 / 部署到鸿蒙 |
-| [构建指南](docs/zh/build_guide.md) | 构建前置 / 一键构建+安装+使用 / 速查 / FAQ |
-| [环境依赖](docs/zh/env_dependencies.md) | 构建/运行依赖分类 / P1 venv / P2 torch_npu / 多env速查表 |
+| [构建指南](docs/zh/build_guide.md) | 构建前置 / 快速构建 / 速查 / FAQ（含环境依赖说明） |
 | [版本演进](docs/zh/version_evolution.md) | 发布节奏 / 配套表（HarmonyOS / CANN / 芯片 / PyTorch / TorchNPU） |
 | [CLI设计](docs/zh/cann_lm_converter/cli/cli_design.md) | CLI入口 / convert() / 命令行参数 / 调用链 |
 | [导出设计](docs/zh/cann_lm_converter/export/export_design.md) | loader / saver / ExportWrapper / C++ 加载 |

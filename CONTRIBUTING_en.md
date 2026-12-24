@@ -37,7 +37,7 @@ Thank you for your interest in the CANN-LM project! You are welcome to contribut
 
 - **Bug fixes must provide reasoning and modification logic**: provide a root cause evidence chain (code line numbers / spec docs / test output / NPU actual measurement), guessing from impression is prohibited
 - **Do not modify cann_local_lm/ during testing**: do not modify any code under `cann_local_lm/` when running test cases; prioritize modifying test code, and only confirm modifying the main repository if tests cannot pass
-- **Environment prerequisites**: source the CANN Toolkit `set_env.sh` first. Run `source scripts/cann_lm_compile/set_env.sh` before running torchair-dependent scripts or compiling C++. Run `source scripts/cann_lm_compile/set_env_cann.sh --npu` before runtime verification on the NPU. See [Environment Dependencies](docs/en/env_dependencies.md).
+- **Environment prerequisites**: source the CANN Toolkit `set_env.sh` first. Run `source scripts/cann_lm_compile/set_env.sh` before running torchair-dependent scripts or compiling C++. Run `source scripts/cann_lm_compile/set_env_cann.sh --npu` before runtime verification on the NPU. See [Build Guide](docs/en/build_guide.md).
 
 ### Test Code Generality
 

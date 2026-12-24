@@ -37,7 +37,7 @@
 
 - **bug 修复必须给推导与修改逻辑**：提供根因证据链（代码行号 / spec 文档 / 测试输出 / NPU 实测），禁止凭印象猜测
 - **测试时禁改 cann_local_lm/**：跑测试用例时不要修改 `cann_local_lm/` 下任何代码，优先改测试代码，无法通过再确认改主仓
-- **环境前置**：先加载 CANN Toolkit 的 `set_env.sh`。运行依赖 torchair 的脚本或编译 C++ 前，执行 `source scripts/cann_lm_compile/set_env.sh`。在 NPU 上进行运行时验证前，执行 `source scripts/cann_lm_compile/set_env_cann.sh --npu`。详见[环境依赖](docs/zh/env_dependencies.md)。
+- **环境前置**：先加载 CANN Toolkit 的 `set_env.sh`。运行依赖 torchair 的脚本或编译 C++ 前，执行 `source scripts/cann_lm_compile/set_env.sh`。在 NPU 上进行运行时验证前，执行 `source scripts/cann_lm_compile/set_env_cann.sh --npu`。详见[构建指南](docs/zh/build_guide.md)。
 
 ### 测试代码通用性
 

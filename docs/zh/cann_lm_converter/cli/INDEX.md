@@ -55,7 +55,7 @@ parse_args → convert → loader.load_model (export_index) → [可选 quant sw
 | 脚本直调 | `python cann_local_lm/converter/cann_lm_converter.py --hf-path ... --output-dir ...` |
 | 模块入口 | `python -m cann_local_lm.converter.cann_lm_converter --hf-path ... --output-dir ...` |
 
-> console_scripts 注册:`scripts/cann_lm_converter/pyproject.toml:20-21` `cllm-converter = "cann_local_lm.converter.cann_lm_converter:main"`
+> console_scripts 注册:`scripts/cann_lm_converter/pyproject.toml` `[project.scripts]` `cllm-converter = "cann_local_lm.converter.cann_lm_converter:main"`
 
 ### 用法示例
 

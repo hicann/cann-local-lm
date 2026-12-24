@@ -81,18 +81,24 @@ PIP_CMD="pip"
 
 mkdir -p "$PY_SRC/cann_local_lm/lib"
 
-# ── 2a. 未签名 wheel (含未签名 .so, 版本 0.1.0) ──
-echo "  [unsigned] embedding unsigned .so → cann_local_lm_engine-0.1.0-*.whl"
+# 版本由 CANN_LM_ENGINE_VERSION 提供 (engine python/__init__.py 读取, pyproject attr 取版本)
+UVER="0.1.0"
+SVER="0.1.0+signed"
+
+# ── 2a. 未签名 wheel (含未签名 .so, 版本 ${UVER}) ──
+echo "  [unsigned] embedding unsigned .so → cann_local_lm_engine-${UVER}-*.whl"
 cp "$ENGINE_SO_UNSIGNED" "$PY_SRC/cann_local_lm/lib/libcann_lm_engine.so"
 cp "$CPP_SO_UNSIGNED" "$PY_SRC/cann_local_lm/lib/libc++_shared.so"
-(cd "$SCRIPTS_DIR" && CANN_LM_ENGINE_VERSION="0.1.0" "$PIP_CMD" wheel . --no-deps -w "$DIST") 2>&1 | grep -E "Created|Built|error" | tail -3
+# 离线构建 (--no-build-isolation, 与 build_wheel.sh 一致); 不用 grep 过滤管道
+# (pipefail 下 grep 无匹配会把"已成功"的构建误杀, pip 失败由 set -e 兜底)
+(cd "$SCRIPTS_DIR" && CANN_LM_ENGINE_VERSION="$UVER" "$PIP_CMD" wheel . --no-deps --no-build-isolation -w "$DIST")
 
-# ── 2b. 签名 wheel (含签名 .so, 版本 0.1.0+signed) ──
+# ── 2b. 签名 wheel (含签名 .so, 版本 ${SVER}) ──
 if [[ $NO_SIGNED -eq 0 ]] && [ -f "$ENGINE_SO_SIGNED" ]; then
-    echo "  [signed]   embedding signed .so → cann_local_lm_engine-0.1.0+signed-*.whl"
+    echo "  [signed]   embedding signed .so → cann_local_lm_engine-${SVER}-*.whl"
     cp "$ENGINE_SO_SIGNED" "$PY_SRC/cann_local_lm/lib/libcann_lm_engine.so"
     cp "$CPP_SO_SIGNED" "$PY_SRC/cann_local_lm/lib/libc++_shared.so"
-    (cd "$SCRIPTS_DIR" && CANN_LM_ENGINE_VERSION="0.1.0+signed" "$PIP_CMD" wheel . --no-deps -w "$DIST") 2>&1 | grep -E "Created|Built|error" | tail -3
+    (cd "$SCRIPTS_DIR" && CANN_LM_ENGINE_VERSION="$SVER" "$PIP_CMD" wheel . --no-deps --no-build-isolation -w "$DIST")
 fi
 
 # 清理临时文件

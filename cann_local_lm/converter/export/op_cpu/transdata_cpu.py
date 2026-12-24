@@ -38,7 +38,13 @@ import ctypes
 
 import numpy as np
 
-from .transdata_utils import reshape_packed_int4_rows
+# 兼容 GE plugin_loader 的 load_module_from_file: 它把 .py 当顶层模块加载
+# (无包上下文), 相对 import `from .transdata_utils` 会报 "attempted relative
+# import with no known parent package". 用 try/except 兼容两种加载方式.
+try:
+    from .transdata_utils import reshape_packed_int4_rows
+except ImportError:
+    from transdata_utils import reshape_packed_int4_rows
 
 from ge.custom_op import (
     OpBackend,

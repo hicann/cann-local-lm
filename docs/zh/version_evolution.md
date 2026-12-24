@@ -28,4 +28,4 @@
 | 0.1.0-beta.1 | Beta | 2026-10-30 | 7.0（2026-09大版本） | 9.3.0 | kirinx90 | 2.9.0 | 26.1.1 |
 | 1.0.0 | GA | 2027-10-29 | 7.1 + 8.0（全量支持） | 待定 | kirinx90、kirinxe90... | 待定 | 待定 |
 
-> 详细版本配套（torch_npu安装包版本、torch/torch_npu/CANN三重绑定规则、P1/P2环境隔离说明）见 [环境依赖](env_dependencies.md) §2.2。
+> 详细版本配套（torch_npu安装包版本、torch/torch_npu/CANN三重绑定规则、P1/P2环境隔离说明）见 [构建指南](build_guide.md) Part 1「P2 系统python + torch_npu」节。

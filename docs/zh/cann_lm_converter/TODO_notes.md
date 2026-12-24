@@ -678,7 +678,7 @@ token_identity = m.embed_tokens_per_layer(input_ids).reshape(...).detach()   # H
 ### 行动项
 
 - [x] 评估 cann-lm-converter 是否需子命令化 → **保持单命令**(converter 单一职责导出 epair,无 serve/verify 动作;子命令化待职责扩展再议)
-- [x] 评估 console_scripts 注册 `cann-lm-converter` 命令 → **已完成**:`scripts/cann_lm_converter/pyproject.toml:20-21` `cann-lm-converter = "cann_local_lm.converter.cann_lm_converter:main"`,pip install 后直调
+- [x] 评估 console_scripts 注册 `cllm-converter` 命令 → **已完成**:`scripts/cann_lm_converter/pyproject.toml` `[project.scripts]` `cllm-converter = "cann_local_lm.converter.cann_lm_converter:main"`,pip install 后直调
 - [x] 补「命令参考」独立文档页 → **已完成**:cli/INDEX.md 加「命令参考」节(console_scripts 入口 `cann-lm-converter` + 用法示例 5 类)
 - [ ] examples/ 用例补 README(参考 llama.cpp `tools/`&lt;t&gt;`/README.md`)
 

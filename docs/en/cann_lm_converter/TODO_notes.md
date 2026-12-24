@@ -678,7 +678,7 @@ Side (local/device-side) LLM inference or conversion tools, comparable positioni
 ### Action Items
 
 - [x] Evaluate whether cann-lm-converter needs subcommand-ization → **Keep single command** (converter single responsibility export epair, no serve/verify actions; subcommand-ization pending responsibility expansion)
-- [x] Evaluate console_scripts registering `cann-lm-converter` command → **Done**: `scripts/cann_lm_converter/pyproject.toml:20-21` `cann-lm-converter = "cann_local_lm.converter.cann_lm_converter:main"`, direct call after pip install
+- [x] Evaluate console_scripts registering `cllm-converter` command → **Done**: `scripts/cann_lm_converter/pyproject.toml` `[project.scripts]` `cllm-converter = "cann_local_lm.converter.cann_lm_converter:main"`, direct call after pip install
 - [x] Add "command reference" independent doc page → **Done**: cli/INDEX.md adds "Command Reference" section (console_scripts entry `cann-lm-converter` + usage examples 5 types)
 - [ ] examples/ cases add README (reference llama.cpp `tools/`&lt;t&gt;`/README.md`)
 

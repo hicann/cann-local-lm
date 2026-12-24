@@ -251,7 +251,7 @@ bash build.sh -u
 ```bash
 source <cann>/set_env.sh
 bash scripts/cann_lm_compile/build_cpp.sh --no-tests --target cann_lm_compile   # compile C++
-bash scripts/cann_lm_converter/build_wheel.sh                                    # converter whl
+bash scripts/cann_lm_converter/build_converter_wheel.sh                        # converter whl (含 vendored td)
 ```
 （engine前置检查在 `build_engine()`，不调 `--pkg` 就不会触发。）
 

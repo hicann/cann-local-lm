@@ -55,7 +55,7 @@ parse_args → convert → loader.load_model (export_index) → [optional quant 
 | Script direct call | `python cann_local_lm/converter/cann_lm_converter.py --hf-path ... --output-dir ...` |
 | Module entry | `python -m cann_local_lm.converter.cann_lm_converter --hf-path ... --output-dir ...` |
 
-> console_scripts registration: `scripts/cann_lm_converter/pyproject.toml:20-21` `cann-lm-converter = "cann_local_lm.converter.cann_lm_converter:main"`
+> console_scripts registration: `scripts/cann_lm_converter/pyproject.toml` `[project.scripts]` `cllm-converter = "cann_local_lm.converter.cann_lm_converter:main"`
 
 ### Usage Examples
 

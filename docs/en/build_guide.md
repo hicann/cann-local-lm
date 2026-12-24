@@ -1,31 +1,30 @@
-# Build Guide
+# cann-local-lm Build Guide
 
 English | [简体中文](../zh/build_guide.md)
 
-> **Scope**: This document covers **cann_local_lm (Kirin / HarmonyOS omc path)**. To build **ExecuTorch-NPU (Ascend ExecuTorch Backend)**, see [ExecuTorch-NPU Source Build](../../executorch_npu/docs/build_en.md) (which uses an independent `executorch_npu/build.sh` and dependency baseline).
+> **Scope**: This document covers **cann_local_lm (Kirin / HarmonyOS omc path)**. To build **ExecuTorch-NPU (Ascend ExecuTorch Backend)**, see [ExecuTorch-NPU Source Build](../../executorch_npu/docs/build_en.md) (which uses an independent `executorch_npu/build.sh` and environment baseline).
 
-> This document focuses on **cann-local-lm build**: build prerequisites (Part 1) → one-click build + install + usage (Part 2) → quick reference/FAQ (Part 3). For environment dependencies, see [env_dependencies.md](env_dependencies.md); for end-to-end examples, see [Quick Start](QUICKSTART.md).
+> This document focuses on **cann-local-lm build**: build prerequisites (Part 1) → quick build (Part 2) → quick reference/FAQ (Part 3). For installation and usage, see [Quick Start](QUICKSTART.md).
 >
-> Unless otherwise specified, all commands below are run from the **cann-local-lm repo root** (`cd /path/to/cann-local-lm`). The CANN install path uses `$HOME/Ascend` as an example (adjust as needed; all subsequent `source` command paths must be replaced accordingly).
+> Unless otherwise specified, all commands below are run from the **repo root** (replace with your actual path). The CANN install path uses `$HOME/Ascend` as an example (adjust as needed; all subsequent `source` command paths must be replaced accordingly).
 
 ---
 
 # Part 1: Build Prerequisites
 
-> Aligns with [env_dependencies.md](env_dependencies.md) Part 1 "Build Dependencies". Runtime dependencies (P1 venv / P2 torch_npu) are in env_dependencies Part 2.
+## System-level Base Tools (required for all builds)
 
-## System-level Base Tools
-
-| Tool | Version Requirement | Notes |
-|------|---------------------|-------|
-| CMake | >= 3.18 | C++ build |
-| Python | >= 3.10 | whl packaging (pip) |
-| gcc / g++ | >= 8.0 and < 14.0 | `-Wall -Wextra -Werror` zero warnings |
-| make | GNU Make | comes with `build-essential` |
-| patchelf | | `.run` package sets .so rpath (skip if missing) |
-| git-lfs | | pull HF model weights |
-| pip | | whl packaging |
-| **java (JRE)** | any | only `--pkg` [3/4] OHOS signing needs it |
+| Tool | Version Requirement | Verified On | How to Install | Purpose |
+|------|---------------------|-------------|----------------|---------|
+| **gcc / g++** | >= 8.0 and < 14.0 | 13.3.0 (Ubuntu 13.3.0-6ubuntu2~24.04.1) | `apt install build-essential` | C++ compile (`-Wall -Wextra -Werror` zero warnings) |
+| **cmake** | >= 3.18 | 3.20.5 | `apt install cmake` | C++ unified build (top-level CMakeLists) |
+| **make** | GNU Make | 4.3 | `apt install build-essential` (bundled) | cmake build execution |
+| **Python** | >= 3.10 | 3.12.9 | `apt install python3 python3-venv python3-pip` | whl packaging (pip) |
+| **patchelf** | any (rpath skipped if missing) | 0.18.0 | `apt install patchelf` | set .so rpath when packaging `.run` (non-blocking if missing, falls back to `set_env.sh` LD_LIBRARY_PATH) |
+| **makeself** | >= 2.5.0 | `/usr/bin/makeself` (installed) | produced by third-party build, or `apt install makeself` | self-extracting `.run` packaging |
+| **git-lfs** | any | 3.4.1 | `apt install git-lfs` | `pull_models.sh` pulls HF model weights |
+| **pip** | any | via python3-pip | `apt install python3-pip` | converter whl packaging (`--no-deps`, pure source) |
+| **java (JRE)** | any | openjdk 21.0.10 ✓ | `apt install default-jre` | only needed by the OHOS signing step of `--pkg` Kirin backend cross-compilation; not needed for everyday `cpp`/`wheel` |
 
 One-click install (Ubuntu/Debian):
 
@@ -33,27 +32,57 @@ One-click install (Ubuntu/Debian):
 apt install -y cmake build-essential python3 python3-venv python3-pip patchelf git-lfs default-jre
 ```
 
-## CANN
+> **C++ third-party libs (nlohmann_json / GTest / makeself)**: not preinstalled deps; `bash scripts/build.sh third_party` auto-downloads and builds them into `output/third_party` — this is a build action, not an environment dependency.
 
-CANN is **externally preinstalled** (the user sources its `set_env.sh` first); this repo does not build it. Currently only x86 is supported.
+## CANN Packages
+
+CANN is **externally preinstalled**; this repo does not build it. Pick the toolkit + ops package by target SOC:
+
+- **Kirin models**: use the mobile-station toolkit (mobile compile chain only) + KirinX90 ops
+- **Ascend models**: use the standard toolkit + pick ops by SOC
+
+**Version baseline**:
+
+```bash
+CANN_VERSION=9.3.0
+SOC_VERSION=KirinX90      # KirinX90; 910 → Ascend910_9362; 950DT → Ascend950DT_9575; 350 → Ascend350_354f
+```
+
+### Compiling Kirin models
 
 | Component | Version | Source |
 |-----------|---------|--------|
-| CANN toolkit mobile station | >= 9.3.0 | [cann-mobile-station](https://kiri-obs.obs.cn-north-4.myhuaweicloud.com/Cann%20Large%20Model%20Foundation%208.5.0.rc003/Ascend-cann-toolkit_9.3.0_linux-x86_64-mobile-station.run) |
-| CANN ops | KirinX90 | [KirinX90](https://kiri-obs.obs.cn-north-4.myhuaweicloud.com/Cann%20Large%20Model%20Foundation%208.5.0.rc003/Ascend-cann-kirinx90-ops_9.3.0_linux-x86_64.run) |
+| CANN toolkit mobile station | >= 9.3.0 | [Download](https://kiri-obs.obs.cn-north-4.myhuaweicloud.com/Cann%20Large%20Model%20Foundation%208.5.0.rc003/Ascend-cann-toolkit_9.3.0_linux-x86_64-mobile-station.run) |
+| CANN ops (KirinX90) | >= 9.3.0 | [Download](https://kiri-obs.obs.cn-north-4.myhuaweicloud.com/Cann%20Large%20Model%20Foundation%208.5.0.rc003/Ascend-cann-kirinx90-ops_9.3.0_linux-x86_64.run) |
 
-Install (values below are examples; adjust by actual version/SOC/architecture):
+### Compiling Ascend models
+
+| Component | Version | Source |
+|-----------|---------|--------|
+| CANN toolkit | >= 9.3.0 | [master download](https://ascend.devcloud.huaweicloud.com/artifactory/cann-run-mirror/software/master) or official releases |
+| CANN ops | by SOC | Ascend910 → `Ascend910-ops`; 950DT → `950-ops`; Ascend350 → `Ascend-cann-350-ops` |
+
+> KirinX90 uses the mobile-station toolkit and does **not** use the standard toolkit's `Ascend910-ops` / `ops-nn` packages.
+>
+> Ascend350 note: the toolkit's bundled `config/ascend350` ships only ops-info without kernels — you must layer the 350-ops package on top; `check_env.sh` enforces this prerequisite.
+
+### Install Steps
+
+Both toolkits install the same way; only the package name differs (the mobile-station package name carries a `-mobile-station` suffix):
+
+> **Architecture note**: `arch` (CANN toolkit) refers to the **build host** architecture — x86_64 workstations cross-compiling for Kirin use `x86_64`, arm64 hosts use `arm64`. The OHOS SDK (next section) arch refers to the **target device** architecture, which is always aarch64 for Kirin. The two are independent and need not match.
 
 ```bash
 # Example: CANN 9.3.0 / x86_64 / KirinX90 / install to ~/Ascend
 install_path=$HOME/Ascend
 cann_version=9.3.0
 arch=x86_64
-soc_name=kirinx90
+soc_name=kirinx90          # for Ascend models change by SOC: ascend910 / ascend350 / ...
+toolkit_suffix=mobile-station  # leave empty for Ascend models (standard toolkit package name has no suffix)
 
-# 1. toolkit (package name carries the -mobile-station suffix)
-chmod +x Ascend-cann-toolkit_${cann_version}_linux-${arch}-mobile-station.run
-./Ascend-cann-toolkit_${cann_version}_linux-${arch}-mobile-station.run --install --install-path=${install_path}
+# 1. toolkit (mobile-station package name carries the suffix; standard toolkit has none)
+chmod +x Ascend-cann-toolkit_${cann_version}_linux-${arch}${toolkit_suffix:+-$toolkit_suffix}.run
+./Ascend-cann-toolkit_${cann_version}_linux-${arch}${toolkit_suffix:+-$toolkit_suffix}.run --install --install-path=${install_path}
 
 # 2. ops operator package
 chmod +x Ascend-cann-${soc_name}-ops_${cann_version}_linux-${arch}.run
@@ -71,10 +100,12 @@ echo $ASCEND_HOME_PATH   # Expected: .../cann-9.3.0 (single level, the toolkit i
 ```
 
 > All subsequent `source $HOME/Ascend/cann/set_env.sh` commands point to this path. If installed elsewhere, replace `$HOME/Ascend` with the actual path.
+>
+> CANN is also a runtime dependency: running `cann_lm_compile` to compile omc and NPU text generation both need CANN lib64. Managing multiple coexisting CANN installs (unset to avoid pollution, etc.) is an ops detail.
 
-## OHOS Cross-Compilation Suite (only needed by `build.sh --pkg` [3/4])
+## OHOS Cross-Compilation Suite (only needed by `build.sh --pkg` Kirin backend cross-compilation)
 
-> Only required by the engine cross-compilation stage of `build.sh --pkg`. Not needed for everyday `scripts/build.sh cpp/wheel`.
+> Only required by the Kirin backend cross-compilation stage of `build.sh --pkg` — used to compile `libcann_lm_engine.so` + smoke/bbit binaries that deploy to Kirin/HarmonyOS devices (HarmonyOS uses musl libc, incompatible with the host's glibc, so you must cross-compile with the OHOS SDK's clang + sysroot). Not needed for everyday `scripts/build.sh cpp/wheel`.
 
 ### Download
 
@@ -98,8 +129,6 @@ After unzipping, the archive contains:
 ### Install and Configure
 
 ```bash
-cd /path/to/cann-local-lm
-
 # 1. Unzip
 unzip -oq commandline-tools-linux-arm64-*.zip -d /your/ohos-sdk-path
 
@@ -117,207 +146,72 @@ apt install -y default-jre
 ### Verify
 
 ```bash
-$OHOS_SDK_NATIVE/llvm/bin/clang --version   # Expected: clang 15.0.4
+$OHOS_SDK_NATIVE/llvm/bin/clang --version   # Expected: file exists
 ls $OHOS_SDK_NATIVE/sysroot                 # Expected: directory exists
 ls tools/binary-sign-tool.jar                # Expected: file exists
 ```
 
-> GTest is auto-downloaded by `--pkg` from gitcode into `output/third_party/gtest/`; no manual setup needed.
+## Runtime Environment Notes
 
----
+cann-local-lm's runtime splits into two mutually isolated environments:
 
-## Runtime Prerequisite: P1 converter venv
+| Env | Purpose | torch | torch_npu | Location |
+|-----|---------|-------|-----------|----------|
+| **P1 converter venv** | export epair + quantization Step B consumption | 2.9.0+cpu | installed (vendored torchair source, stub-overridden and unused) | `.venv` (user-created) |
+| **P2 system python** | NPU text generation + quantization Step A (dopt GPTQ) | 2.9.0 | 2.9.0.post9 | system python |
 
-> ⚠️ **Only needed at converter runtime (exporting epair); `--pkg` build does not need it.** Skip to Part 2 if you only need `.run` artifacts.
+> **P1/P2 isolation root cause**: the converter decouples from torch_npu via the td stub mechanism (`FakeModuleBuilder` fakes `torchair.core._torchair` in `sys.modules`) — P1 installs torch_npu only to obtain the vendored torchair (the body is stub-overridden and unused); P2 installs the real torch_npu to run on NPU. The two are isolated and cannot be shared.
 
-| Component | Source |
-|-----------|--------|
-| torch-delegate | In-repo `torch_delegate/` (includes `build.sh`, auto-creates `.venv` + torch 2.9.0+cpu) |
-| torchair | Choose one of the two methods below |
+### P1 converter venv
 
-```bash
-source $HOME/Ascend/cann/set_env.sh
-cd /path/to/cann-local-lm
+A CPU-only venv; the converter is device-agnostic (no NPU needed). Install instructions are in [Quick Start](QUICKSTART.md), "Prerequisites" section (a single `pip install` brings in torch + torch_npu + the cann_local_lm wheel with vendored td + runtime deps).
 
-# 1. torch-delegate: build from in-repo source (build.sh auto-creates .venv [torch 2.9.0+cpu] + compiles whl)
-mkdir -p deps && cp -a torch_delegate deps/torch-delegate
-(cd deps/torch-delegate && ./build.sh && .venv/bin/pip install --no-deps output/package/torch_delegate-*.whl)
+> torchair comes from one of two sources: torch_npu's vendored copy (recommended; `install.sh` installs torch + torch_npu in one go) or a standalone torchair package (`build.sh check/deps` accepts either).
 
-# 2. torchair (choose one):
-```
+### P2 system python + torch_npu/NPU
 
-**Option A: Build from source** (no torch_npu needed for converter)
+Quantization + NPU text generation share the P2 system python + torch_npu + NPU, independent of the P1 venv.
 
-```bash
-# .venv/bin/pip is the P1 venv created by torch-delegate build.sh above
-cd /path/to/cann-local-lm
-git clone https://gitcode.com/Ascend/torchair.git deps/torchair
-(
-cd deps/torchair
-
-# ⚠️ Both variables must be set, and do NOT use realpath:
-#   1. realpath resolves the .venv/bin/python symlink to the system python path, losing venv activation
-#      → finds system torch instead of venv torch. Use $(cd ../torch-delegate && pwd)/.venv/bin/python
-#      to get an absolute path while preserving the symlink.
-#   2. torchair build.sh main() overwrites PYTHON_BIN_PATH=$(which python3) when TARGET_PYTHON_PATH is empty
-#      (build.sh:136-139), so TARGET_PYTHON_PATH must also be set to prevent the overwrite.
-# Also: clear stale tools/TORCH_VERSION cache (its presence makes configure skip re-detection, configure:13).
-rm -f tools/TORCH_VERSION tools/TORCH_INSTALLED_PATH tools/PYTHON_BIN_PATH tools/COMPILE_FLAGS
-rm -rf build/CMakeCache.txt build/CMakeFiles
-VENV_PY="$(cd ../torch-delegate && pwd)/.venv/bin/python"
-PYTHON_BIN_PATH="$VENV_PY" TARGET_PYTHON_PATH="$VENV_PY" bash build.sh -c
-
-# Install whl (--no-deps avoids pulling in torch_npu; torchair runtime deps need manual install)
-../torch-delegate/.venv/bin/pip install --no-deps output/torchair-*.whl
-../torch-delegate/.venv/bin/pip install packaging cloudpickle
-)
-```
-
-> **Verify configure picked the right torch**: after build, `cat deps/torchair/tools/TORCH_VERSION` should show `20900` (torch 2.9.0). If it shows `20701` (torch 2.7.1), the build used the system python's torch — `_torchair.so` will have an ABI mismatch and `import` will fail with `undefined symbol: _ZN2at14RecordFunction6beforeEPKcl`. Clear the `deps/torchair/tools/TORCH_VERSION` cache and rebuild with the correct `PYTHON_BIN_PATH`.
-
-**Option B: Extract from torch_npu whl** (`.so` from official torch_npu build, must match torch version)
-
-```bash
-VENV=deps/torch-delegate/.venv
-PY_VER=$($VENV/bin/python -c 'import sys;print(f"python{sys.version_info.major}.{sys.version_info.minor}")')
-
-# Download torch_npu whl (no install), extract torchair only
-pip download torch_npu==2.9.0.post9 \
-  --index-url https://ascend.devcloud.huaweicloud.com/pypi/simple/ \
-  --no-deps -d /tmp/torch_npu_whl
-unzip -o /tmp/torch_npu_whl/torch_npu-*.whl 'torch_npu/dynamo/torchair/*' -d /tmp/torch_npu_extracted
-
-# Copy to P1 venv site-packages, rename dir to torchair
-cp -r /tmp/torch_npu_extracted/torch_npu/dynamo/torchair \
-  $VENV/lib/$PY_VER/site-packages/torchair
-
-# Install torchair runtime deps (copying from the whl brings no deps either; without them the verify step fails with ModuleNotFoundError: No module named 'packaging')
-$VENV/bin/pip install packaging cloudpickle -i https://repo.huaweicloud.com/repository/pypi/simple
-```
-
-> Both methods produce torchair with the same `.so` files (`_torchair.so`/`_npu_graph_executor.so` etc.), differing only in build environment: Option A builds from source (linked against local CANN), Option B uses official torch_npu build. The converter venv does not install torch_npu; Option A is the recommended path.
+> **Install order**: install the CANN toolkit before TorchNPU (TorchNPU .so depends on CANN lib64). Kirin processors only need PyTorch; TorchNPU is not required (they go through hiai ACL).
 >
-> **Both options need runtime deps installed**: `pip install packaging cloudpickle` (or `pip install -r scripts/requirements-p1.txt`).
+> **torch_npu triple version binding** (torch_npu ↔ torch 1:1 + torch_npu ↔ CANN + torch ↔ Python): a mismatch reports undefined symbol / ABI incompatibility. The authoritative pairing table is [COMPATIBILITY.md](https://gitcode.com/Ascend/pytorch/blob/master/COMPATIBILITY.md). This machine's P2 uses TorchNPU 26.1.1 (torch_npu 2.9.0.post9 + torch 2.9.0 + CANN 9.3.0).
 
-### Verify
+| Component | Version | Source |
+|-----------|---------|--------|
+| python | 3.12.9 | `/opt/buildtools/python-3.12.9/bin/python3` |
+| torch | 2.9.0 | preinstalled on system |
+| torch_npu | 2.9.0.post9 | TorchNPU 26.1.1 (paired with CANN 9.3.0) |
+| torchaudio | 2.9.0 | `pip install torchaudio==2.9.0 --force-reinstall --no-deps --user` (match torch 2.9.0) |
 
-```bash
-# Requires source $HOME/Ascend/cann/set_env.sh first
-TORCH_DEVICE_BACKEND_AUTOLOAD=0 deps/torch-delegate/.venv/bin/python -c "import torchair; print('OK', torchair.__file__)"
-# Expected: OK /mnt/workspace/.../deps/torch-delegate/.venv/lib/python3.12/site-packages/torchair/__init__.py
-```
+> `DOPT_PYTHON` is auto-detected by `_resolve_dopt_python` in `_env_common.sh` (finds a python that can `import torch_npu`); no need to change anything when switching machines.
+>
+> For the full package list, see [`scripts/requirements-p2.txt`](../../scripts/requirements-p2.txt) + [`scripts/requirements-p2-npu.txt`](../../scripts/requirements-p2-npu.txt).
 
-> This only verifies that `import torchair` succeeds (catches ABI mismatch / missing deps early). The full baseline check (including cann_local_lm / third_party) is at the end of Part 2: "[Environment Check](#environment-check)".
+### Kirin device side (device-bundled, host does not install)
+
+Kirin/HarmonyOS devices run `cllm generate` (via `libcann_lm_engine.so` + hiai ACL); the host needs nothing installed — the device ships with musl libc + `libneural_network_core.so` (Hiai/NNRT). The engine .so is cross-compiled on the host (OHOS suite) and deployed to the device.
 
 ---
 
-# Part 2: Build and Deploy
-
-## One-click Build
+# Part 2: Quick Build
 
 ```bash
-cd /path/to/cann-local-lm
 source $HOME/Ascend/cann/set_env.sh
 export OHOS_SDK_NATIVE=<extract-dir>/command-line-tools/sdk/default/openharmony/native
 
 bash build.sh --pkg
 ```
 
-> `--pkg` auto-downloads and builds third-party libs (nlohmann_json / GTest / makeself, from the gitcode mirror); downloads on first run, idempotently skipped afterward.
+> `--pkg` builds: third_party (third-party libs) → cpp (cann_lm_compile C++ compile) → wheel (cann_local_lm with vendored td + engine whl) → engine OHOS cross-compile + signing (produces the signed whl, needs OHOS SDK + java) → package (`.run` packaging). First run auto-downloads third-party libs; subsequent runs idempotently skip them.
 
-Artifacts go under `build_out/` (controlled by `build.sh`'s `DIST` variable, default `${REPO}/build_out`, overridable via environment):
-- `cann_local_lm_converter-*.run` (Ascend910 build host, **required**) — contains `cann_lm_compile` + `libtorch_delegate_backend.so` + `libcustom_pass_plugin.so` + `op_cpu/` + `op_pass/` + cann_lm whl + set_env.sh
+Artifacts land in `build_out/`:
+
+- `cann_local_lm_converter-*.run` (aarch64 build host, **required**) — contains `cann_lm_compile` + `libtorch_delegate_backend.so` + `libcustom_pass_plugin.so` + `op_cpu/` + `op_pass/` + `wheels/cann_local_lm-*.whl` (with vendored torch_delegate) + set_env.sh
 - `cann_local_lm_engine-*.whl` (engine python ctypes binding whl, pure python without .so)
-- `deploy_ohos/` (engine OHOS cross-compile artifacts: signed `libcann_lm_engine.so` + UT/bbit/smoke, **requires OHOS SDK**; skipped when SDK is absent, does not affect the 910 OM compilation flow)
+- `cann_local_lm_engine-*+signed*.whl` (signed engine wheel, contains the signed `libcann_lm_engine.so` under `cann_local_lm/lib/`, for HarmonyOS deployment; **requires OHOS SDK** — skipped when the SDK is absent)
 
-> The converter whl is packed inside the `.run` under `wheels/` and removed from `build_out/` after packaging.
-
-## Install
-
-```bash
-# Ascend910 build host
-bash build_out/cann_local_lm_converter-0.1.0-aarch64.run --extract=/opt/cann-local-lm
-
-# HarmonyOS device (engine signed wheel, from --pkg or build_package_ohos.sh)
-pip3 install build_out/cann_local_lm_engine-0.1.0+signed-py3-none-any.whl
-```
-
-## Usage
-
-```bash
-# Compile omc on Ascend910 (the build host must have CANN + driver installed first)
-source $HOME/Ascend/cann/set_env.sh    # CANN (provides lib64/driver/opp)
-source /opt/cann-local-lm/set_env.sh         # cann-local-lm
-/opt/cann-local-lm/cann_lm_compile <ep_json> <weight_info> [output_name]
-
-# HarmonyOS inference (see QUICKSTART.md for full deployment flow)
-# cllm generate --config testcase.json --prompt "Hello"
-# cllm chat --config testcase.json
-```
-
-> **Weight separation**: For non-Kirin SOCs, `/opt/cann-local-lm/set_env.sh` does not set `GE_EXTERNAL_WEIGHT`, so the compiled OM **embeds weights** (e.g. ~4.5G/segment for gemma4 5B). For a smaller OM plus external weight files, `export GE_EXTERNAL_WEIGHT=2` before compilation; the output is then `<out>.om` (tens of MB) + a sibling `weight/` directory (external weights, loaded at runtime). Kirin SOCs set `=2` automatically — see the next section.
-
-> ⚠️ **Kirin platform requirement**: When model weights exceed **2 GB**, external weights (`GE_EXTERNAL_WEIGHT=2`) are **mandatory** — the output is `<out>.omc` plus a sibling `weight/` directory, and both are loaded together at runtime. Embedded mode (`GE_EXTERNAL_WEIGHT=0`) is only valid on Kirin for models up to 2 GB; do not set `=0` beyond that size. On Kirin SOCs `set_env.sh` already sets `=2` automatically, so no action is normally needed — only verify model size if you manually `export GE_EXTERNAL_WEIGHT=0`.
-
-## Compile Environment Variables (GE / mobile)
-
-`set_env.sh` sets the variables below based on `SOC_VERSION`: **Kirin family (`KirinX90` / `KirinXE90` / …) automatically enters the mobile compile chain**; other SOCs leave the mobile-related items unset. Manual configuration is normally unnecessary — only `export` a variable to override its default.
-
-| Variable | Default | Purpose | When to change |
-|----------|---------|---------|----------------|
-| `SOC_VERSION` | `KirinX90` in the combined package; `Ascend910_9362` in the standalone `cann_lm_compile` package | Target SoC, passed to GE as `ge.socVersion`. **Kirin family → mobile compile chain** (`.omc` + `MobileModelHelper` path); others → generic `.om` path | When targeting a different chip. This is the only mode switch — any non-Kirin value disables the mobile branch |
-| `GE_FUSION_SWITCH_FILE` | `fusion_autoub_off.cfg` in the package | GE graph-fusion switch config. Auto-UB fusion is off by default | Point to a custom cfg for fusion tuning; temporarily `unset` to fall back to GE defaults when debugging fusion |
-| `TORCH_DEVICE_BACKEND_AUTOLOAD` | `0` | Prevents torch from auto-loading the npu backend | Do not change. The P1 converter venv has no torch_npu; setting `1` makes the import fail |
-| `GE_EXTERNAL_WEIGHT` | Package: `2` under mobile, unset otherwise. Dev-mode `set_env.sh`: always `2` | `2` = external weights (`<out>.omc` + sibling `weight/` directory, loaded at runtime); `0` = weights embedded in the omc | **On Kirin, must be `2` when model weights exceed 2 GB** (embedding is only valid up to 2 GB). On non-Kirin, use `0` for single-file distribution when size is acceptable |
-| `GE_MOBILE_WEIGHT_SHARE_OPS` | `MatMulV3,QuantBatchMatmulV4,RmsNorm` | Shared-weight op whitelist on the mobile path (read by GE's `[Mobile]` path). Listed ops whose inputs come from the same `FileConstant` store only one weight copy | Add op names here if duplicated weights bloat the artifact; clear it to fall back to GE's built-in default when debugging shared weights |
-| `ASCEND_CUSTOM_OPP_PATH` | `<install-dir>/op_cpu` under mobile | GE Python custom-op plugin dir; registers the `Bitcast` / `TransData` HostCpu kernels (int4 layout constant folding) | Do not change. Missing it breaks int4 quantized graph compilation (`TransData` has no kernel) |
-| `ASCEND_GE_PY_PASS_PATH` | `<install-dir>/op_pass` under mobile | GE Python pass plugin dir; registers `QbmX2TransDataPass` (`QuantBatchMatmulV4` x2 int4 `ND→FRACTAL_Z`) | Do not change. Missing it reports `FRACTAL_Z infershape requires x2 4D shape` |
-
-Typical usage:
-
-```bash
-# Quantized mobile compile (Kirin): set SOC only, the rest is automatic
-source $HOME/Ascend/cann/set_env.sh
-export SOC_VERSION=KirinX90
-source /opt/cann-local-lm/set_env.sh
-/opt/cann-local-lm/cann_lm_compile <ep_json> <weight_info> <out>   # → <out>.omc + weight/
-
-# Generic Ascend910 compile: a non-Kirin SOC disables the mobile branch
-export SOC_VERSION=Ascend910_9362
-source /opt/cann-local-lm/set_env.sh
-/opt/cann-local-lm/cann_lm_compile <ep_json> <weight_info> <out>   # → <out>.om
-
-# Embedded weights (single-file distribution; on Kirin only for models ≤ 2 GB)
-export GE_EXTERNAL_WEIGHT=0        # may be set before or after source set_env.sh (the default applies only when unset)
-```
-
-> Development mode (source tree, no `.run` package) works identically — just replace `source /opt/cann-local-lm/set_env.sh` with `source scripts/cann_lm_compile/set_env.sh`; the plugin dirs then point to the source tree's `cann_local_lm/converter/export/{op_cpu,op_pass}`.
-
-> For end-to-end examples, see [Quick Start](QUICKSTART.md).
-
-## Environment Check
-
-After completing the build above (`--pkg` or `deps` + `cpp`), run the baseline check to confirm all components are ready:
-
-```bash
-bash scripts/build.sh check
-```
-
-Expected output (all ✓):
-
-```
-  ✓ CANN ...
-  ✓ P1 venv ...
-  ✓ torch (2.9.0+cpu)
-  ✓ torchair
-  ✓ torch_delegate
-  ✓ cann_local_lm (converter)
-  ✓ third_party json
-```
-
-> If `cann_local_lm (converter)` shows ✗: run `bash scripts/build.sh deps` to install into P1 venv (converter only, not engine).
-> If `third_party` shows ✗: run `bash build.sh third_party` (or `--pkg` which builds it automatically).
-> If `torchair` shows ✗: see [Q2](#q2-torchair--torch_delegate-not-installed).
+> The converter whl (with vendored td) is packed into the `.run`'s `wheels/` directory and removed from `build_out/` after packaging.
+> For installation and usage, see [Quick Start](QUICKSTART.md).
 
 ---
 
@@ -329,15 +223,15 @@ Expected output (all ✓):
 |----------|---------|-------------|
 | `CANN_VERSION` | `9.3.0` | CANN version (>= 9.3.0) |
 | `TORCH_VERSION` | `2.9.0` | P1 venv torch version |
-| `SOC_VERSION` | `Ascend910_9362` | omc build target SOC |
-| `CONVERTER_PYTHON` | `${TORCH_DELEGATE_HOME}/.venv/bin/python` | P1 venv python |
+| `SOC_VERSION` | `KirinX90` | omc build target SOC (910 → `Ascend910_9362`; 950DT → `Ascend950DT_9575`; 350 → `Ascend350_354f`) |
+| `CONVERTER_PYTHON` | `${TORCH_DELEGATE_HOME}/.venv/bin/python` | P1 venv python (PURE_PY mode export overrides it with the self-built venv's python) |
 | `DOPT_PYTHON` | _(auto-detected)_ | P2 system python (used for NPU quantization) |
 
 > Any variable already set in the environment is not overridden. To switch versions/paths, edit `scripts/cann_lm_compile/build.conf` or export overrides.
 
 ## scripts/build.sh subcommand flags
 
-> The root `build.sh` only has `--pkg` (full build + package) and `-u` (UT compile + run). The following are `scripts/build.sh` subcommands (for daily development).
+> The root `build.sh` contains all subcommands (single entry, used directly by CI); `scripts/build.sh` is a thin passthrough (equivalent to `bash build.sh`). The following are the subcommands (for daily development).
 
 | subcommand | flags | Description |
 |-------------|-------|-------------|
@@ -357,66 +251,11 @@ Expected output (all ✓):
 source $HOME/Ascend/cann/set_env.sh
 ```
 
-### Q2: torchair / torch_delegate not installed
-
-See the "Runtime Prerequisite: P1 converter venv" section; install torch-delegate (produces `.venv`) → torchair in order, then `bash scripts/build.sh deps && bash scripts/build.sh check`.
-
-If torchair is installed but `check` still shows `✗ torchair`, the `import torchair` is likely failing (check silences errors with `2>/dev/null`). Reproduce to diagnose:
-
-```bash
-source $HOME/Ascend/cann/set_env.sh
-TORCH_DEVICE_BACKEND_AUTOLOAD=0 deps/torch-delegate/.venv/bin/python -c "import torchair"
-```
-
-Common causes:
-- **`ModuleNotFoundError: No module named 'packaging'`**: Option A installed torchair with `--no-deps`, skipping runtime deps. Run `pip install packaging cloudpickle` to fix.
-- **`ImportError: undefined symbol: _ZN2at14RecordFunction6beforeEPKcl`**: torchair was compiled against the wrong torch version (e.g. system python's torch 2.7.1 instead of the venv's 2.9.0). Check `cat deps/torchair/tools/TORCH_VERSION` — it should be `20900`; if `20701`, clear the `tools/TORCH_VERSION` cache and rebuild with `PYTHON_BIN_PATH` (not `TARGET_PYTHON_PATH`). See Option A notes for details.
-
-### Q3: omc compilation exit code
-
-`cann_lm_compile` uses `std::quick_exit(0)` to skip GE library static destruction; normal exit code is 0.
-
-### Q4: CANN version not found
-
-Check whether a CANN run package is available locally; if not, download from [master](https://ascend.devcloud.huaweicloud.com/artifactory/cann-run-mirror/software/master). After installing, run `ln -s cann-9.3.0 cann`.
-
-### Q5: Do I need to change DOPT_PYTHON on a different machine?
-
-No. `_env_common.sh`'s `_resolve_dopt_python` auto-detects a python that can `import torch_npu`.
-
-### Q6: `$DOPT_PYTHON` reports `No module named 'torch_npu'` / `_ctypes` undefined symbol
-
-`LD_LIBRARY_PATH` does not include the python `<prefix>/lib` → loads the system's old libpython. `_env_common.sh` handles this automatically; when running manually:
-
-```bash
-export LD_LIBRARY_PATH=$(dirname $(dirname $DOPT_PYTHON))/lib:${LD_LIBRARY_PATH:-}
-```
-
-### Q7: torchaudio version mismatch `undefined symbol: torch_library_impl`
-
-torchaudio must match the torch version. Fix:
-
-```bash
-pip install torchaudio==2.9.0 --force-reinstall --no-deps --user   # Match torch 2.9.0
-```
-
-> See [env_dependencies.md](env_dependencies.md) §2.2 for details.
-
-### Q8: OHOS cross-compilation shows many `clang++: warning: argument unused`
+### Q2: OHOS cross-compilation shows many `clang++: warning: argument unused`
 
 Redundant flags passed by the OHOS toolchain cmake; **harmless** and does not affect build results.
 
-### Q9: Kirin platform model debugging tool
-
-[model_run_tool](https://kiri-obs.obs.cn-north-4.myhuaweicloud.com/Cann%20Large%20Model%20Foundation%208.5.0.rc003/CANN-Kit-tools-7.0.1.0.run) — see `./model_run_tool -h` for detailed usage.
-
-### Q10: prefill/decode weight sharing
-
-`GE_EXTERNAL_WEIGHT` and `GE_MOBILE_WEIGHT_SHARE_OPS` must be used together. For the Kirin platform, `GE_EXTERNAL_WEIGHT` only supports values 0 and 2; `GE_MOBILE_WEIGHT_SHARE_OPS` is Kirin-only. This feature requires PC 7.0 B115SPX or later; other versions only do compatibility adaptation.
-
-### Q11: Custom fusion operators required for quantization
-
-`ASCEND_CUSTOM_OPP_PATH` and `ASCEND_GE_PY_PASS_PATH` — the current companion version's quantization operators only support `FRACTAL_Z` format; weight conversion and reordering must be implemented on the CPU side.
+> For usage-related questions (omc exit codes / DOPT_PYTHON / torchaudio / Kirin debugging / weight sharing / quantization ops), see the "FAQ" section of [Quick Start](QUICKSTART.md).
 
 ## Related Files
 
@@ -425,6 +264,34 @@ Redundant flags passed by the OHOS toolchain cmake; **harmless** and does not af
 - `scripts/cann_lm_compile/build.conf` — version numbers + path defaults
 - `scripts/cann_lm_compile/set_env.sh` — unified converter + compile env
 - `scripts/cann_lm_compile/build_cpp.sh` — C++ build
-- `scripts/cann_lm_compile/package_run.sh` — package the `.run`
-- [env_dependencies.md](env_dependencies.md) — environment dependency description
+- `scripts/cann_lm_converter/build_converter_wheel.sh` — converter wheel packaging (vendor td)
+- `scripts/cann_lm_converter/install.sh` — one-shot P1 venv install (wraps pip install)
+- `scripts/cann_lm_compile/package_run_all.sh` — package the `.run`
 - [Quick Start](QUICKSTART.md) — end-to-end examples
+
+## Appendix: Task Dependency Overview
+
+The build phase produces distributable artifacts (tools); the run phase uses those artifacts to do work. The two phases have different prerequisites.
+
+### Build phase (produces `.whl` / `.run` / `.so`)
+
+| Task | Command | Prerequisites |
+|------|---------|---------------|
+| Build `cann_lm_compile` + backend `.so` | `scripts/build.sh cpp` | system-level tools + CANN |
+| Package `cann_local_lm-*.whl` / `cann_local_lm_engine-*.whl` | `scripts/build.sh wheel` | system-level tools |
+| Package `cann_local_lm_converter-*.run` (compile + converter whl + op_cpu/op_pass + set_env; engine wheel lands separately in build_out/) | `bash build.sh --pkg` | system-level tools + CANN (+ OHOS SDK if producing the engine .so) |
+| Engine `.so` HarmonyOS cross-compile | built into `--pkg` | OHOS SDK + signing tool |
+| UT build | `bash build.sh -u` | system-level tools + CANN + GTest + ASAN (optional) |
+
+### Run phase (use the artifacts to do work)
+
+| Task | Command | Prerequisites | Output |
+|------|---------|---------------|--------|
+| Export epair | `cllm-converter` | P1 venv (no CANN) | epair artifact |
+| KirinX90 omc compile | `cann_lm_compile` | CANN + buildtools python | `.omc` |
+| Quantization Step A (dopt GPTQ) | `dopt_lm` | P2 + NPU or GPU | dopt output |
+| Quantization Step B (converter consumes) | `cllm-converter --quant-path` | P1 venv (same as epair export) | quantized epair |
+| NPU text generation (numerical validation) | `cllm generate` | CANN + P2 + NPU + omc | inference result |
+| Kirin device text generation | `cllm generate` on device | Kirin device (device ships musl + NNRT) | inference result |
+
+> Without an NPU/Kirin device you can still build + run epair export / omc compile (CPU, no NPU needed).

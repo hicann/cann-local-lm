@@ -251,7 +251,7 @@ bash build.sh -u
 ```bash
 source <cann>/set_env.sh
 bash scripts/cann_lm_compile/build_cpp.sh --no-tests --target cann_lm_compile   # compile C++
-bash scripts/cann_lm_converter/build_wheel.sh                                    # converter whl
+bash scripts/cann_lm_converter/build_converter_wheel.sh                        # converter whl (with vendored td)
 ```
 (The engine prerequisite check lives in `build_engine()`; not invoking `--pkg` means it never triggers.)
 

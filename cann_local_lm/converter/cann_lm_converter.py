@@ -26,6 +26,9 @@ import sys
 from pathlib import Path
 
 os.environ.setdefault("TORCH_DEVICE_BACKEND_AUTOLOAD", "0")
+# protobuf C++ 扩展与 PyTorch 编译的 protobuf ABI 不兼容，serialize() 时会 segfault；
+# 必须在 google.protobuf 首次 import 之前设纯 Python 实现（与 torch_delegate conftest.py 一致）。
+os.environ.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
 
 import torch
 

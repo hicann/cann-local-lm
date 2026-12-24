@@ -12,14 +12,14 @@
 #
 # subcommand:
 #   check         校验基底 (CANN / P1 venv / torchair / torch_delegate / cann_local_lm / third_party), 不构建
-#   deps          装 cann_local_lm (converter) wheel 进 P1 venv (torchair+torch-delegate 为前置条件, 见 docs/build_guide.md)
+#   deps          装 cann_local_lm (converter + vendored td) wheel 进 P1 venv (torchair 为前置条件, 见 docs/zh/build_guide.md)
 #   third_party   自带 C++ 三方库 (nlohmann_json + GTest + makeself) → output/third_party [不需 env]
 #   cpp [flags]   delegate build_cpp.sh (.so + cann_lm_compile, 不含测试)
-#   wheel         delegate converter + engine build_wheel.sh (P1 venv, 不需 CANN)
+#   wheel         delegate converter build_converter_wheel.sh + engine build_wheel.sh (P1 venv, 不需 CANN)
 #   package       delegate package_run.sh (打 .run 自解压包)
 #   all           deps → third_party → cpp → wheel
 #
-# 前置条件 (不本仓构建, 见 docs/build_guide.md):
+# 前置条件 (不本仓构建, 见 docs/zh/build_guide.md):
 #   - CANN toolkit (source 其 set_env.sh 设 ASCEND_HOME_PATH)
 #   - torchair (TORCHAIR_ROOT) + torch-delegate (TORCH_DELEGATE_HOME, 含 .venv [torch+torchair+torch_delegate])
 # converter (①) + compile (②) 复用一套 env: source scripts/cann_lm_compile/set_env.sh (真 CANN, 无 stubs/无 0715)
@@ -59,47 +59,66 @@ _skip() { printf '  ○ %s\n' "$*"; }
 src_env()   { source "${SCRIPT_DIR}/scripts/cann_lm_compile/set_env.sh"; }          # converter+compile 统一 env (①②)
 src_npu()   { source "${SCRIPT_DIR}/scripts/cann_lm_compile/set_env_cann.sh" --npu; }  # ③ NPU runtime
 _have()     { ( cd /tmp && "${CONVERTER_PYTHON}" -c "import $1" 2>/dev/null ); }  # 中性 CWD, 避免 CWD 源码树误报已装
+# torchair 可用性: 独立 torchair 包 或 torch_npu vendored (torch_npu/dynamo/torchair/) 任一即可。
+# 不 import torch_delegate (check 阶段 td 可能未装), 直接探测两个来源。
+_have_torchair() {
+  ( cd /tmp && "${CONVERTER_PYTHON}" -c "
+import importlib.util, os, sys
+if importlib.util.find_spec('torchair') is not None:
+    sys.exit(0)
+try:
+    import torch_npu
+    npu_path = next(iter(torch_npu.__path__))
+    if importlib.machinery.PathFinder.find_spec('torchair', [os.path.join(npu_path, 'dynamo')]) is not None:
+        sys.exit(0)
+except Exception:
+    pass
+sys.exit(1)
+" 2>/dev/null )
+}
 
 # ── check ─────────────────────────────────────────────────────────────────────
 cmd_check() {
   _log "基底校验 (不构建)"
-  # converter+compile 复用一套 (真 CANN, 无 stubs); 前置须 source CANN set_env.sh
   src_env >/dev/null 2>&1
   local fail=0
   set +e
-  # ── 必需 (converter+compile ①②) ──
-  if [[ -n "${ASCEND_HOME_PATH:-}" && -f "${ASCEND_HOME_PATH}/lib64/libascendcl.so" ]]; then _ok "CANN ${ASCEND_HOME_PATH}"; else _ng "CANN libascendcl.so (source CANN set_env)"; fail=1; fi
-  if [[ -x "${CONVERTER_PYTHON}" ]]; then _ok "P1 venv ${CONVERTER_PYTHON}"; else _ng "P1 venv python (${CONVERTER_PYTHON})"; fail=1; fi
-  if _have torch; then _ok "torch ($("${CONVERTER_PYTHON}" -c 'import torch;print(torch.__version__)' 2>/dev/null))"; else _ng "torch (前置: 见 docs/build_guide.md 安装 torch-delegate)"; fail=1; fi
-  if _have torchair;       then _ok "torchair";       else _ng "torchair (前置: 见 docs/build_guide.md)";        fail=1; fi
-  if _have torch_delegate; then _ok "torch_delegate"; else _ng "torch_delegate (前置: 见 docs/build_guide.md)";  fail=1; fi
-  if _have cann_local_lm.converter; then _ok "cann_local_lm (converter)"; else _ng "cann_local_lm (bash build.sh wheel)";        fail=1; fi
-  if [[ -d "${REPO}/output/third_party/json" ]]; then _ok "third_party json"; else _ng "third_party (bash build.sh third_party)"; fail=1; fi
+  # ── 必需 (converter ①) ──
+  if [[ -x "${CONVERTER_PYTHON:-}" ]]; then _ok "P1 venv ${CONVERTER_PYTHON}"; else _ng "P1 venv python (${CONVERTER_PYTHON:-<未设>})"; fail=1; fi
+  if _have torch; then _ok "torch ($("${CONVERTER_PYTHON}" -c 'import torch;print(torch.__version__)' 2>/dev/null))"; else _ng "torch (前置: 见 docs/zh/build_guide.md 安装 torch-delegate)"; fail=1; fi
+  # torchair 两条受支持来源, 任一即可 (converter 导出必需):
+  #   1) 独立 torchair 包 (torchair_converter._load_torchair_symbols 优先 import 它)
+  #   2) torch_npu vendored (torch_npu/dynamo/torchair/, lite context _find_vendored_torchair_path 找到)
+  # 推荐 install.sh 装 torch_npu; 无 torch_npu 时独立 torchair 同样可导出。
+  if _have_torchair; then _ok "torchair (独立包 或 torch_npu vendored)"; else _ng "torchair (前置: 装 torch_npu 或独立 torchair; td 随 wheel, bash build.sh deps)"; fail=1; fi
+  if _have torch_delegate; then _ok "torch_delegate (vendored in cann_local_lm wheel)"; else _ng "torch_delegate (bash build.sh deps 装 wheel 带入)";  fail=1; fi
+  if _have cann_local_lm.converter; then _ok "cann_local_lm (converter)"; else _ng "cann_local_lm (bash build.sh deps)";        fail=1; fi
+  # ── 仅 compile (②) 需要 (converter ① 不需要) ──
+  if [[ -n "${ASCEND_HOME_PATH:-}" && -f "${ASCEND_HOME_PATH}/lib64/libascendcl.so" ]]; then _ok "CANN ${ASCEND_HOME_PATH}"; else _ng "CANN libascendcl.so (仅 cann_lm_compile 编译需要; converter 导出零 CANN)"; fi
+  if [[ -d "${REPO}/output/third_party/json" ]]; then _ok "third_party json"; else _ng "third_party (仅 C++ 编译需要; bash build.sh third_party)"; fi
   # ── 可选 (仅量化需 NPU 加速时需要, converter/compile 不依赖) ──
   echo "  可选 (仅量化 NPU 加速):"
-  if [[ -x "${DOPT_PYTHON:-}" ]]; then _ok "P2 ${DOPT_PYTHON} (量化 NPU 加速用)"; else _ng "P2 python ${DOPT_PYTHON:-<未设>} (可选, 仅量化 NPU 加速时需; 见 docs/build_guide.md)"; fi
-   # P2 python 探测：PYTHONPATH 不含 P1 venv 的 site-packages
-   _P1_SITE=""; [[ -x "${CONVERTER_PYTHON:-}" ]] && _P1_SITE="$("${CONVERTER_PYTHON}" -c "import sysconfig; print(sysconfig.get_path('purelib'))" 2>/dev/null || true)"
-   _PP_NO_P1="$(echo "${PYTHONPATH:-}" | tr ':' '\n' | grep -v -x -F "${_P1_SITE}" | paste -sd: -)"
-   if [[ -x "${DOPT_PYTHON:-}" ]] && PYTHONPATH="${_PP_NO_P1}" "${DOPT_PYTHON}" -c "import torch_npu" 2>/dev/null; then _ok "torch_npu (P2, 量化 NPU 加速用)"; else _ng "torch_npu (可选, 仅量化需 NPU 加速时装; converter/compile 不需; 排查: PYTHONPATH= ${DOPT_PYTHON:-python3} -c 'import torch_npu')"; fi
-   unset _P1_SITE _PP_NO_P1
+  if [[ -x "${DOPT_PYTHON:-}" ]]; then _ok "P2 ${DOPT_PYTHON} (量化 NPU 加速用)"; else _ng "P2 python ${DOPT_PYTHON:-<未设>} (可选, 仅量化 NPU 加速时需; 见 docs/zh/build_guide.md)"; fi
+  # P2 python 探测：PYTHONPATH 不含 P1 venv 的 site-packages（避免误 import venv 里的 torch）
+  _P1_SITE=""; [[ -x "${CONVERTER_PYTHON:-}" ]] && _P1_SITE="$("${CONVERTER_PYTHON}" -c "import sysconfig; print(sysconfig.get_path('purelib'))" 2>/dev/null || true)"
+  _PP_NO_P1="$(echo "${PYTHONPATH:-}" | tr ':' '\n' | grep -v -x -F "${_P1_SITE}" | paste -sd: -)"
+  if [[ -x "${DOPT_PYTHON:-}" ]] && PYTHONPATH="${_PP_NO_P1}" "${DOPT_PYTHON}" -c "import torch_npu" 2>/dev/null; then _ok "torch_npu (P2, 量化 NPU 加速用)"; else _ng "torch_npu (可选, 仅量化需 NPU 加速时装; 与 P1 converter 的 torchair/torch_npu 相互独立; 排查: PYTHONPATH= ${DOPT_PYTHON:-python3} -c 'import torch_npu')"; fi
+  unset _P1_SITE _PP_NO_P1
   set -e
   echo ""
-  if [[ $fail -eq 0 ]]; then _ok "基底齐 (converter+compile ①② 必需项就绪; ③ NPU 量化加速为可选)"; else _ng "缺 ${fail} 项必需项 (按提示补)"; return 1; fi
+  if [[ $fail -eq 0 ]]; then _ok "基底齐 (converter ① 必需项就绪; CANN/third_party 仅 compile ② 需要; ③ NPU 量化加速为可选)"; else _ng "缺 ${fail} 项必需项 (按提示补)"; return 1; fi
 }
 
-# ── deps (装 cann_local_lm converter wheel 进 P1 venv; torchair/torch-delegate 为前置条件, 见 docs/build_guide.md) ──
+# ── deps (装 cann_local_lm converter wheel 进 P1 venv; torchair/torch-delegate 为前置条件, 见 docs/zh/build_guide.md) ──
 cmd_deps() {
-  _log "deps → 装 cann_local_lm (converter) wheel 进 P1 venv (torchair+torch-delegate 须前置就绪)"
-  src_env >/dev/null 2>&1   # 设 CONVERTER_PYTHON 等; 需先 source CANN set_env.sh
+  _log "deps → 装 cann_local_lm (converter + vendored td) wheel 进 P1 venv (torchair 须前置就绪: torch_npu vendored 或独立包)"
+  src_env >/dev/null 2>&1 || true   # 设 CONVERTER_PYTHON 等; PURE_PY 模式无 CANN 也不中止
 
-  # 前置条件校验: P1 venv + torchair + torch_delegate 须就绪
-  # 兼容两种来源 (见 docs/build_guide.md): 源码装 (TORCHAIR_ROOT/TORCH_DELEGATE_HOME 有源码根) 或 whl 装 (仅 venv + 预编 whl)
-  # 本仓不构建它们; 只查 CONVERTER_PYTHON 可执行 + torchair/torch_delegate 已装 venv
+  # 前置条件: P1 venv 可执行 + torchair 可用 (独立 torchair 包 或 torch_npu vendored, 任一即可)。
+  # td 随 cann_local_lm wheel vendor, 不再是前置; td/torchair 最终校验在装完 wheel 之后做。
   local fail=0
-  if [[ ! -x "${CONVERTER_PYTHON}" ]]; then _ng "P1 venv python 不可执行: ${CONVERTER_PYTHON} (前置: 见 docs/build_guide.md 装上游)"; fail=$((fail+1)); fi
-  if ! _have torchair;        then _ng "torchair 未装 venv (前置: 见 docs/build_guide.md)"; fail=$((fail+1)); fi
-  if ! _have torch_delegate;  then _ng "torch_delegate 未装 venv (前置: 见 docs/build_guide.md)"; fail=$((fail+1)); fi
+  if [[ ! -x "${CONVERTER_PYTHON}" ]]; then _ng "P1 venv python 不可执行: ${CONVERTER_PYTHON} (前置: 见 docs/zh/build_guide.md 装上游)"; fail=$((fail+1)); fi
+  if ! _have_torchair;          then _ng "torchair 不可用 (converter 必需: 装 torch_npu [含 vendored torchair] 或独立 torchair; 前置: 见 docs/zh/build_guide.md)"; fail=$((fail+1)); fi
   [[ $fail -eq 0 ]] || { _ng "前置条件缺 ${fail} 项, 中止 (补齐后重跑)"; return 1; }
 
   # cann_lm_engine 不装 P1 venv (engine 运行于 OHOS 设备, 非 converter 环境);
@@ -109,15 +128,17 @@ cmd_deps() {
     "${CONVERTER_PYTHON}" -m pip uninstall cann-local-lm-engine -y
   fi
 
-  # 装 cann_local_lm (converter) wheel 进 P1 venv (幂等: 已装则跳)
-  if _have cann_local_lm.converter; then _skip "cann_local_lm (converter, 已装 → 复用)"; else
-    _step "build + install cann_local_lm (converter) wheel"
-    bash "${REPO}/scripts/cann_lm_converter/build_wheel.sh"
+  # 装 cann_local_lm (converter + vendored td) wheel 进 P1 venv (幂等: 已装且 td 可用则跳)
+  if _have cann_local_lm.converter && _have torch_delegate; then _skip "cann_local_lm (converter, 已装 → 复用)"; else
+    _step "build + install cann_local_lm (converter + vendored td) wheel"
+    bash "${REPO}/scripts/cann_lm_converter/build_converter_wheel.sh"
     local cw; cw="$(ls "${DIST}"/cann_local_lm-*.whl 2>/dev/null | grep -v engine | head -1 || true)"
     [[ -f "$cw" ]] || { _ng "cann_local_lm whl 未产出 (${DIST})"; return 1; }
     "${CONVERTER_PYTHON}" -m pip install --force-reinstall --no-deps "$cw"
     # converter 运行时依赖 (首次安装; 幂等: 已装则 pip 跳过)
     "${CONVERTER_PYTHON}" -m pip install safetensors transformers 2>/dev/null || true
+    # 装后校验: td 随 wheel 就位 + torchair 可找到 (独立包 或 torch_npu vendored)
+    if ! _have_torchair; then _ng "torch_delegate / torchair 校验失败 (装 torch_npu [含 vendored torchair] 或独立 torchair)"; return 1; fi
     _ok "cann_local_lm (converter) installed"
   fi
   echo ""
@@ -150,7 +171,7 @@ cmd_cpp() {
 # ── wheel (不需 env) ──────────────────────────────────────────────────────────
 cmd_wheel() {
   _log "wheel build (P1 venv pip, 不需 CANN)"
-  bash "${REPO}/scripts/cann_lm_converter/build_wheel.sh"
+  build_converter
   bash "${REPO}/scripts/cann_lm_engine/build_wheel.sh"
   _ok "wheels → ${DIST}"
 }
@@ -295,22 +316,16 @@ build_compile() {
   _ok "compile 产物就绪: build/{cann_lm_compile, libtorch_delegate_backend.so, libcustom_pass_plugin.so}"
 }
 
-# ── ② converter (HF→epair 导出 whl) ───────────────────────────────────────
+# ── ② converter (HF→epair 导出 whl; prod 模式 vendor td) ───────────────────
 build_converter() {
-  _log "[2/4] converter: build cann_local_lm wheel (--no-deps 纯源码打包)"
+  _log "[2/4] converter: build cann_local_lm wheel (vendor td, 单配置 build_converter_wheel.sh)"
   mkdir -p "$DIST"
-  # PIP 覆盖: 默认系统 pip; 有 deps venv 则用它 (与 package_run_all.sh 的 PIP_CMD 同源)
-  local pip_cmd="${PIP:-}"
-  [[ -x "$pip_cmd" ]] || pip_cmd="pip"
-  if [[ -x "${REPO}/deps/torch-delegate/.venv/bin/pip" ]]; then
-    pip_cmd="${REPO}/deps/torch-delegate/.venv/bin/pip"
-  fi
-  "$pip_cmd" wheel "${REPO}/scripts/cann_lm_converter" --no-deps -w "$DIST" 2>&1 \
-    | grep -E "Built|Created|error|Error" | tail -3
+  CONVERTER_PYTHON="${CONVERTER_PYTHON:-}" bash "${REPO}/scripts/cann_lm_converter/build_converter_wheel.sh" \
+    || { _ng "converter whl 构建失败"; return 1; }
   local whl
-  whl="$(ls -1 "$DIST"/cann_local_lm-*.whl 2>/dev/null | head -1 || true)"
+  whl="$(ls -1 "$DIST"/cann_local_lm-*.whl 2>/dev/null | grep -v engine | head -1 || true)"
   [[ -n "$whl" ]] || { _ng "converter whl 构建失败 (build_out/ 无 cann_local_lm-*.whl)"; return 1; }
-  _ok "converter whl: $whl ($(du -h "$whl" | cut -f1))"
+  _ok "converter whl: $whl ($(du -h "$whl" | cut -f1), 含 vendored td)"
 }
 
 # ── engine whl (engine python ctypes 绑定; 纯 python, 不依赖 OHOS 交叉编译) ──
@@ -464,7 +479,7 @@ package_all() {
   fi
 
   # 4b. converter whl 已打进 .run, 不单独留在 build_out/
-  rm -f "$DIST"/cann_local_lm-0.1.0-*.whl 2>/dev/null || true
+  rm -f "$DIST"/cann_local_lm-${VERSION}-*.whl 2>/dev/null || true
 
   # 4c. engine whl（已由 build_engine 阶段产出到 build_out/）
   local engine_whl
@@ -481,12 +496,6 @@ package_all() {
 
 # ── --pkg: 编译三部分 + 打包 ───────────────────────────────────────────────
 cmd_pkg() {
-  local args="$*"
-  for a in "$@"; do
-    case "$a" in
-      --no-signed) export NO_SIGN=1; shift;;
-    esac
-  done
   _log "=== CANN-LM 全量构建 + 打包 (--pkg${NO_SIGN:+ --no-signed}) ==="
   cmd_third_party || return 1
   build_compile || return 1
@@ -582,10 +591,10 @@ build.sh — cann-local-lm 顶层 end-to-end 构建入口 (仓库根, 自包含�
 
 subcommand:
   check         校验基底 (CANN / P1 venv / torchair / torch_delegate / cann_local_lm / third_party), 不构建
-  deps          装 cann_local_lm (converter) wheel 进 P1 venv (torchair+torch-delegate 为前置条件, 见 docs/build_guide.md)
+  deps          装 cann_local_lm (converter + vendored td) wheel 进 P1 venv (torchair 前置: torch_npu vendored 或独立包, 见 docs/zh/build_guide.md)
   third_party   自带 C++ 三方库 (nlohmann_json + GTest + makeself) → output/third_party
   cpp [flags]   delegate build_cpp.sh (.so + cann_lm_compile, 不含测试)
-  wheel         delegate converter + engine build_wheel.sh (P1 venv, 不需 CANN)
+  wheel         delegate converter build_converter_wheel.sh + engine build_wheel.sh (P1 venv, 不需 CANN)
   package       delegate package_run.sh (打 .run 自解压包)
   all           deps → third_party → cpp → wheel
   pkg|--pkg     全量构建 + 打包: compile C++ / converter whl / engine OHOS → whl + .run (build_out/)
@@ -625,13 +634,10 @@ while [[ $# -gt 0 ]]; do
             MIRROR_THIRD_PARTY="ON"
             CANN_3RD_LIB_PATH="$2"
             shift 2;;
-    check|deps|third_party|cpp|wheel|package|all|smoke|--smoke)
+    --no-signed) NO_SIGN=1; shift;;
+    check|deps|third_party|cpp|wheel|package|all|pkg|ut|smoke|--smoke)
             CMD="${1#--}"; shift; break;;
     -h|--help|help) usage; exit 0;;
-    # 子命令 (位置参数): 收集进 CMD 后 shift; 重构时漏配会使所有子命令落到
-    # unknown arg (bash build.sh third_party / check / cpp 等文档化用法全挂)
-    check|deps|third_party|cpp|wheel|package|all|pkg|ut|smoke|--smoke)
-            CMD="$1"; shift;;
     *)      echo "unknown arg: $1" >&2; usage; exit 1;;
   esac
 done

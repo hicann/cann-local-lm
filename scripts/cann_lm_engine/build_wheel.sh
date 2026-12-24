@@ -39,11 +39,14 @@ else
   PIP="python3 -m pip"
 fi
 
+# 清理 setuptools 增量残留 (build/ 与 egg-info 会把旧文件打进 wheel, 与 build_converter_wheel.sh 一致)
+rm -rf "$REPO/scripts/cann_lm_engine/build" "$REPO/scripts/cann_lm_engine/cann_local_lm_engine.egg-info"
 echo "### build cann-local-lm-engine (engine python ctypes 绑定)"
 echo "  源: $PY_SRC"
 echo "  pip: $PIP"
-(cd "$REPO/scripts/cann_lm_engine" && $PIP wheel . --no-deps -w "$DIST") 2>&1 | grep -E "Built|Created|error|Error" | tail -3
-rm -rf "$REPO/scripts/cann_lm_engine/cann_local_lm_engine.egg-info"  # 清理构建中间产物
+# 离线构建 (--no-build-isolation, 与 build_converter_wheel.sh 一致); 不用 grep 过滤管道
+# (pipefail 下 grep 无匹配会把"已成功"的构建误杀, 失败由下方 ls 检查兜底)
+(cd "$REPO/scripts/cann_lm_engine" && $PIP wheel . --no-deps --no-build-isolation -w "$DIST")
 echo ""
 echo "=== build_out/ ==="
 ls -la "$DIST"/cann_local_lm_engine-*.whl 2>/dev/null | awk '{print "  "$5, $9}' \

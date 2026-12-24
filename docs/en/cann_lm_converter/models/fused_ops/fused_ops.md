@@ -8,14 +8,14 @@ English | [简体中文](../../../../zh/cann_lm_converter/models/fused_ops/fused
 > - Reference implementation (CANN optimized): Gemma-4 `cann-recipes-infer/models/gemma_4/models/modeling_gemma4.py`; Qwen3.5 `cann-recipes-infer/models/qwen3_5/models/modeling_qwen3_5_moe.py`
 > - This repo's implementation: `cann_local_lm/models/gemma4/modeling_gemma4.py` / `cann_local_lm/models/qwen3_5/modeling_qwen3_5.py`
 > - Custom operators: `cann_local_lm/models/fused_ops/` (`_library.py` uses `Library("cann_local_lm","FRAGMENT")` to register `cann_local_lm::` schema+fake+CPU impl) + GE mapping `cann_local_lm/converter/export/ge_converters/ge_converter.py` (registers `cann_local_lm::` converters, overriding torchair `custom/` npu:: converters)
-> - Verification env: torch_npu 2.9.0.post8 (system Python, real NPU); converter venv (torchair source-built, torch_npu absent, goes through `_library.py` stub path).
+> - Verification env: torch_npu 2.9.0.post9 (system Python, real NPU); converter venv (torchair source-built, torch_npu absent, goes through `_library.py` stub path).
 
 The reference implementation is based on the CANN inference framework (TND/BNSD Paged Attention + MC2 EP + GE Graph) and heavily uses `torch_npu` / `torch.ops.npu` fused operators. **This repo has migrated to the `cann_local_lm::` namespace** (to avoid duplicate-registration conflicts with torch_npu, see `_rotary_mul_converter.py:18` comment "avoid torch_npu duplicate-registration"): `modeling_*.py` calls `torch.ops.cann_local_lm.*` fused operators (including l2norm), `cann_local_lm/models/fused_ops/_library.py` always registers `cann_local_lm::` schema+fake+CPU impl via `Library("cann_local_lm","FRAGMENT")` (`_HAS_TORCH_NPU=False` hardcoded, no torch_npu dependency), and FX→GE conversion is done by `cann_local_lm/converter/export/ge_converters/` built-in converters (registering `cann_local_lm::`, overriding torchair `custom/`'s npu:: converters, see §3). NPU acceleration goes through export→OM (GE conversion); eager goes through CPU impl.
 
 ## Table of Contents
 
 1. [Operator Overview Table (fuse_op / quant_op / single_op)](#1-operator-overview-table-fuse_op-quant_op-single_op)
-2. [Definition Tracing: torch_npu 2.9.0.post8 vs converter venv torchair](#2-definition-tracing-torch_npu-290post8-vs-converter-venv-torchair)
+2. [Definition Tracing: torch_npu 2.9.0.post9 vs converter venv torchair](#2-definition-tracing-torch_npu-290post9-vs-converter-venv-torchair)
 3. [torchair GE converter mapping](#3-torchair-ge-converter-mapping)
 4. [Gemma-4 Fused Operators](#4-gemma-4-fused-operators) — 4.1 Reference implementation survey (15 ops) / 4.2 modeling replacement analysis / 4.3 Benefit ranking / 4.4 OM operator table comparison
 5. [Qwen3.5 Fused Operators](#5-qwen35-fused-operators) — 5.1 Reference implementation survey (22 ops) / 5.2 modeling replacement analysis / 5.3 Benefit ranking / 5.4 OM operator table comparison / 5.5 platform differences quick reference
@@ -64,17 +64,18 @@ Gelu
 
 ---
 
-<a id="2-definition-tracing-torch_npu-290post8-vs-converter-venv-torchair"></a>
-## 2. Definition Tracing: torch_npu 2.9.0.post8 vs converter venv torchair
+<a id="2-definition-tracing-torch_npu-290post9-vs-converter-venv-torchair"></a>
+
+## 2. Definition Tracing: torch_npu 2.9.0.post9 vs converter venv torchair
 
 ### Fused Operator Definition Location Analysis
 
 > Scope of this section: the original 6 fused operators (ChunkGatedDeltaRule / Rmsnorm / FusedInferAttention / l2norm / RotaryPositionEmbedding / ScatterNdUpdate).
 > DynamicQuant / QuantBatchMatmulV4 are newly categorized by the user into fuse_op, corresponding to `npu_dynamic_quant` / `quant_matmul`, not in this verification scope.
-> Verified versions: torch_npu 2.9.0.post8 (system Python `$DOPT_PYTHON`); converter venv (`$TORCH_DELEGATE_HOME/.venv`, torch_npu absent, torchair source-built).
+> Verified versions: torch_npu 2.9.0.post9 (system Python `$DOPT_PYTHON`); converter venv (`$TORCH_DELEGATE_HOME/.venv`, torch_npu absent, torchair source-built).
 > Line numbers are version snapshots at verification time and may drift after upgrades; refer to file paths as authoritative.
 
-### 2.1 Definitions under torch_npu 2.9.0.post8 (system Python)
+### 2.1 Definitions under torch_npu 2.9.0.post9 (system Python)
 
 A total of 354 `npu::` operators registered. The 6 fused operators hit status:
 

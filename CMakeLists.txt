@@ -55,9 +55,10 @@ option(BUILD_ENGINE "Build cann_local_lm C++ engine (cann_local_lm/engine)" ON)
 option(BUILD_CONVERTER "Build cann_local_lm converter/export/csrc + tests (needs torch+CANN)" OFF)
 
 # engine UT: tests/cpp/engine (host 端 GTest + stub NDK)
+# converter UT: tests/cpp/epair_archive (converter C++ UT, 需 CANN 工具链, 无 NPU 设备)
 # build_test.sh 经 -DBUILD_TESTS=ON 开启; 须在 add_subdirectory(cann_local_lm/engine)
 # 之后——tests CMakeLists 要求 cann_lm_engine target 已定义
-option(BUILD_TESTS "Build engine C++ unit tests (tests/cpp/engine)" OFF)
+option(BUILD_TESTS "Build C++ unit tests (tests/cpp/engine + tests/cpp/epair_archive)" OFF)
 
 if(BUILD_ENGINE)
     add_subdirectory(cann_local_lm/engine)
@@ -82,5 +83,9 @@ if(BUILD_CONVERTER)
     add_subdirectory(cann_local_lm/converter/export/csrc)
 
     # ── C++ tests (tests/cpp/epair_archive; converter C++ UT, 需 CANN 工具链, 无 NPU 设备) ──
-    add_subdirectory(tests/cpp/epair_archive)
+    # 挂 BUILD_TESTS 而非 BUILD_CONVERTER: --no-tests (打包/编译路径 BUILD_TESTS=OFF)
+    # 不再链接 converter 单测, 避免镜像旧 ABI gtest 导致链接失败 (见 #318 CI 根因)
+    if(BUILD_TESTS)
+        add_subdirectory(tests/cpp/epair_archive)
+    endif()
 endif()

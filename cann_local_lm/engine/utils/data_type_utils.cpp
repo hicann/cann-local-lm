@@ -28,6 +28,7 @@ std::size_t DataTypeElemSize(DataType t)
             return 1;
         case DataType::INT16:
         case DataType::FLOAT16:
+        case DataType::BFLOAT16:
             return 2;
         case DataType::INT32:
         case DataType::UINT32:
@@ -50,6 +51,8 @@ const char* DataTypeName(DataType t)
             return "FLOAT32";
         case DataType::FLOAT16:
             return "FLOAT16";
+        case DataType::BFLOAT16:
+            return "BFLOAT16";
         case DataType::INT32:
             return "INT32";
         case DataType::INT8:
@@ -151,6 +154,8 @@ double ReadElemAsDouble(const void* data, DataType t, std::size_t idx)
             return static_cast<double>(static_cast<const float*>(data)[idx]);
         case DataType::FLOAT16:
             return static_cast<double>(HalfBitsToFloat(static_cast<const uint16_t*>(data)[idx]));
+        case DataType::BFLOAT16:
+            return BFloat16BitsToFloat(static_cast<const uint16_t*>(data)[idx]);
         case DataType::INT8:
             return static_cast<double>(static_cast<const int8_t*>(data)[idx]);
         case DataType::UINT8:

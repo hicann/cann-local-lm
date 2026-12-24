@@ -343,6 +343,22 @@ struct LoadedFixture : ExecFixture {
 
 // ── 正常路径 ──
 
+TEST(ModelExecutorTest, CannKitKeepsHiAiAggregateFields)
+{
+    // Structured bindings fail to compile if a backend adds fields to either HiAI aggregate.
+    const auto& [dims, type, format, name] = hiai::NDTensorDesc{};
+    EXPECT_TRUE(dims.empty());
+    EXPECT_EQ(type, hiai::DataType::FLOAT32);
+    EXPECT_EQ(format, hiai::Format::NCHW);
+    EXPECT_TRUE(name.empty());
+
+    const auto& [perf, band, cache, sharedModel] = hiai::ModelInitOptions{};
+    EXPECT_EQ(perf, hiai::PerfMode::MIDDLE);
+    EXPECT_EQ(band, hiai::PerfMode::UNSET);
+    EXPECT_EQ(cache, hiai::ModelCacheStrategy::OFF);
+    EXPECT_EQ(sharedModel, 0u);
+}
+
 TEST(ModelExecutorTest, LoadBufferAndInitAndGetConfig_TC005)
 {
     ExecFixture f;
@@ -786,6 +802,37 @@ TEST(ModelExecutorTest, ForwardPassesPoolTensorsToRun)
 }
 
 // 输入侧按名绑定钉死（H-1）：KV 工位乱序排列，记账须按名字解析层号、非按位置
+TEST(ModelExecutorTest, BindsFlattenedHybridCacheToPhysicalLayers)
+{
+    ResetMocks();
+    auto config = MakeConfig(16, 3, 128);
+    config.layer_types = {"linear_attention", "full_attention", "linear_attention"};
+    auto pool = std::make_shared<KvCachePool>(1, 16, 3, 2, 8, config.layer_types);
+    auto state = std::make_shared<LinearStatePool>(config.layer_types);
+    ModelExecutor exec(pool, nullptr, nullptr);
+    ASSERT_TRUE(exec.AttachStatePool(state).ok());
+    const auto fp16 = hiai::DataType::FLOAT16;
+    const auto k = MkDesc("past_key_values_0_0", fp16, {1, 2, 16, 8});
+    const auto v = MkDesc("past_key_values_0_1", fp16, k.dims);
+    const auto conv0 = MkDesc("delta_states_0_0", fp16, {1, 8, 4});
+    const auto conv1 = MkDesc("delta_states_0_1", fp16, conv0.dims);
+    const auto r0 = MkDesc("delta_states_1_0", fp16, {1, 2, 4, 4});
+    const auto r1 = MkDesc("delta_states_1_1", fp16, r0.dims);
+    MockBuiltModel::inputs_override = {k, v, conv0, conv1, r0, r1};
+    MockBuiltModel::outputs_override = {MkDesc("logits", fp16, {1, 1, 128}), k, v, conv0, r0, conv1, r1};
+    ASSERT_TRUE(exec.Load(MakeOmc(), kWeight, config, 0).ok());
+    EXPECT_TRUE(pool->KvDesc(1, false).has_value());
+    EXPECT_EQ(exec.InputTensors()[3], state->ConvTensor(2));
+    EXPECT_EQ(exec.InputTensors()[5], state->RTensor(2));
+    EXPECT_EQ(exec.OutputTensors()[5], state->ConvTensor(2));
+    EXPECT_EQ(exec.OutputTensors()[6], state->RTensor(2));
+
+    ASSERT_TRUE(exec.Unload().ok());
+    MockBuiltModel::inputs_override[0].tensorName = "past_key_values_1_0";
+    MockBuiltModel::inputs_override[1].tensorName = "past_key_values_1_1";
+    ASSERT_TRUE(exec.Load(MakeOmc(), kWeight, config, 0).ok());
+}
+
 TEST(ModelExecutorTest, LoadBindsKvInputsByNameNotPosition)
 {
     ExecFixture f;

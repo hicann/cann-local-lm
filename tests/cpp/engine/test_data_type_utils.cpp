@@ -17,6 +17,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 namespace cann_local_lm::engine {
@@ -54,6 +55,17 @@ TEST(DataTypeUtilsTest, FloatToHalfBitsDenormalAndUnderflow)
     // 极小数下溢 → ±0
     EXPECT_EQ(FloatToHalfBits(1e-20f), 0x0000u);
     EXPECT_EQ(FloatToHalfBits(-1e-20f), 0x8000u);
+}
+
+TEST(DataTypeUtilsTest, BFloat16UsesTheHighHalfOfBinary32)
+{
+    const uint16_t values[] = {0x3f80, 0xc040, 0x0080, 0x7f80};
+    EXPECT_EQ(DataTypeElemSize(DataType::BFLOAT16), sizeof(uint16_t));
+    EXPECT_STREQ(DataTypeName(DataType::BFLOAT16), "BFLOAT16");
+    EXPECT_FLOAT_EQ(BFloat16BitsToFloat(values[0]), 1.0f);
+    EXPECT_FLOAT_EQ(BFloat16BitsToFloat(values[1]), -3.0f);
+    EXPECT_FLOAT_EQ(ReadElemAsDouble(values, DataType::BFLOAT16, 2), std::numeric_limits<float>::min());
+    EXPECT_EQ(BFloat16BitsToFloat(values[3]), std::numeric_limits<float>::infinity());
 }
 
 // Inf / NaN 全路径（NaN 保留 quiet 位）。

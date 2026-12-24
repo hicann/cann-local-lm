@@ -7,13 +7,8 @@
 // See LICENSE in the root of the software repository for the full text of the License.
 
 // LinearStatePool 实现（support_qwen3.5.md §4.4）。
-// 惰性创建 + 跨图一致性校验 + lane 切片清零；tensor 申请经 TensorManager
-// 通用通道（CreateTensor），TensorManager 零改动。
 #include "core/component/linear_state_pool/linear_state_pool.h"
-#include "securec.h"
 #include "infra/log.h"
-
-#include <cstring>
 
 namespace cann_local_lm::engine {
 
@@ -115,17 +110,9 @@ Status LinearStatePool::CreateStateTensor(int layer, StateKind kind, const Tenso
     }
     TensorDesc d = desc; // 形状/dtype 以图工位 desc 为权威（§5 D1）
     d.tensorName = std::string(kind == StateKind::Conv ? "conv_state_layer_" : "rstate_layer_") + std::to_string(layer);
-    std::shared_ptr<ITensorBuffer> t;
-    Status create_status = TensorManager::Instance().CreateTensor(d, /*modelId=*/0, &t);
-    if (!create_status.ok()) {
-        CANN_LLM_LOGE("state_pool.ensure: layer %d kind %s CreateTensor failed "
-                      "(st=%d)",
-                      layer, kind_name, create_status.code);
-        return create_status;
-    }
-    // 创建即整体清零（图首次读须是干净状态）
-    const auto size = t->GetSize();
-    if (size != 0 && memset_s(t->GetData(), size, 0, size) != EOK) {
+    auto t = hiai::CreateStateTensorBuffer(d);
+    if (!t || hiai::SetStateTensorBufferZero(*t) != hiai::SUCCESS) {
+        CANN_LLM_LOGE("state_pool.ensure: failed to initialize layer %d kind %s", layer, kind_name);
         return Status::FAILURE;
     }
     slot = std::move(t);
@@ -157,12 +144,8 @@ Status LinearStatePool::ResetLane(SlotId slot)
             }
             // lane 步长 = 实际 buffer 大小 / batch（dims[0]；§8 Q3）
             const std::size_t lane_bytes = t->GetSize() / static_cast<std::size_t>(batch);
-            auto* base = static_cast<uint8_t*>(t->GetData());
-            if (!base || lane_bytes == 0) {
-                continue;
-            }
-            auto* lane = base + static_cast<std::size_t>(slot) * lane_bytes;
-            if (memset_s(lane, lane_bytes, 0, lane_bytes) != EOK) {
+            const auto offset = static_cast<std::size_t>(slot) * lane_bytes;
+            if (hiai::SetStateTensorBufferZero(*t, offset, lane_bytes) != hiai::SUCCESS) {
                 return Status::FAILURE;
             }
         }

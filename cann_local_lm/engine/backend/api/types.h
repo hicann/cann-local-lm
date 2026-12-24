@@ -43,7 +43,7 @@ constexpr Status DATA_OVERFLOW = 12;
 constexpr Status CONNECT_EXCEPTION = 19;
 
 // ── 基础数据类型（原 util/base_types.h）──
-enum class DataType { UINT8, FLOAT32, FLOAT16, INT32, INT8, INT16, BOOL, INT64, UINT32, DOUBLE, RESERVED };
+enum class DataType { UINT8, FLOAT32, FLOAT16, INT32, INT8, INT16, BOOL, INT64, UINT32, DOUBLE, BFLOAT16, RESERVED };
 
 enum class Format {
     NCHW = 0, /* NCHW */
@@ -66,6 +66,9 @@ struct NDTensorDesc {
     DataType dataType = DataType::FLOAT32;
     Format format = Format::NCHW;
     std::string tensorName = ""; // 该字段不为空字符串时，表示获取tensorName成功
+#ifdef CANN_LM_USE_CANN_ACL
+    int32_t deviceId = -1; // Allocate tensors on the model's device even if the caller switches devices.
+#endif
 };
 
 // ── 模型管理选项（原 model_manager/model_manager_types.h）──
@@ -92,6 +95,9 @@ struct ModelInitOptions {
     // docs/seperate_pd_weights.md §2）；哪些权值复用源模型已加载份由底层同源
     // 规则决定（部分共享），上层无需感知复用细节。
     uint32_t shareWeightsModelId = 0;
+#ifdef CANN_LM_USE_CANN_ACL
+    std::string weightDir;
+#endif
 };
 
 enum class MemoryMode {

@@ -47,7 +47,7 @@ struct ModalityEntry {
 };
 
 /// 表的文件存储类型（描述磁盘字节布局；Int4 占位，U-3 本版本不支持）。
-enum class EmbeddingType { Fp32, Fp16, Int8, Int4 };
+enum class EmbeddingType { Fp32, Fp16, Int8, Int4, Bf16 };
 
 /// scale 的文件存储类型。
 enum class EmbeddingScaleType { None, Fp32, Fp16 };

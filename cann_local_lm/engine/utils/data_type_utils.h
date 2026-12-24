@@ -27,6 +27,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string>
 
 namespace cann_local_lm::engine {
@@ -48,6 +49,15 @@ uint16_t FloatToHalfBits(float f);
 
 /// half 位模式 → float。
 float HalfBitsToFloat(uint16_t h);
+
+inline float BFloat16BitsToFloat(uint16_t bits)
+{
+    const uint32_t word = static_cast<uint32_t>(bits) << 16;
+    float value;
+    static_assert(sizeof(value) == sizeof(word));
+    std::memcpy(&value, &word, sizeof(value));
+    return value;
+}
 
 /// 低位 half 存储类型（2 字节，与 uint16_t 位模式同布局）。
 /// 仅供 table/scales 缓冲区读写，不参与算术；`explicit fp16_t(float)` +

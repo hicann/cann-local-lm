@@ -11,7 +11,7 @@
 // 仅对 pipelineExecutor / ModelExecutor 暴露。
 // linear_attention 层的 conv_state / rstate 状态池：
 //  - 与 KV cache 同族复用：双执行器共享（pipeline 持 shared_ptr、双 Attach）、
-//    输入/输出工位绑同一 tensor（图推理期原地更新，无回绕、无需光标）；
+//    输入/输出工位绑定同一状态 tensor，读写缓冲由后端管理。
 //  - 形状/dtype 以 om 图工位 tensorDesc 为权威（meta_json 无状态形状字段，
 //    §5 D1）：构造期只有层清单无 tensor；首个执行器 Load 时 EnsureStateTensor
 //    惰性创建（创建即整体清零），另一图 Load 校验 dims/dtype 一致后复用，

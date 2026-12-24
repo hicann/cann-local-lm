@@ -339,6 +339,27 @@ protected:
     std::unique_ptr<Scheduler> sched_;
 };
 
+TEST_F(SchedulerMultiChunkTest, QueuedCancellationPreservesCachedPrefix)
+{
+    SlotId slot = -1;
+    ASSERT_TRUE(pool_->AllocKvSlot(&slot).ok());
+    ASSERT_TRUE(pool_->Advance(slot, 6).ok());
+    auto req = std::make_shared<RequestImpl>();
+    req->kv_slot_prefilled = slot;
+    req->reusable_len = 3;
+    req->prompt_ids = mc_sched_mock::MakeIds(5);
+    RequestId id;
+    ASSERT_TRUE(sched_->Submit({{7, 8}}, req, &id).ok());
+    req->canceled.store(true);
+    StepOutput out;
+    EXPECT_EQ(sched_->Step(&out).code, Status::INVALID_STATE);
+    EXPECT_EQ(req->status.load(), RequestStatus::Canceled);
+    EXPECT_EQ(req->kv_slot_actual, -1);
+    EXPECT_EQ(pool_->TotalWritten(slot), 6u);
+    EXPECT_TRUE(out.slots.empty());
+    EXPECT_FALSE(sched_->HasActiveTasks());
+}
+
 // UT-TC-SCHED-301: 多块 prefill 主链——中间块双旗分离 + 池逐块推进 + 末块
 // 双旗同真 + decode 旗归 false + cancel 收尾。
 TEST_F(SchedulerMultiChunkTest, PrefillFlagsAndBookkeeping_TC301)

@@ -41,6 +41,28 @@ if(NOT HAVE_SYSTEM_SECUREC)
     target_include_directories(cann_backend_support SYSTEM PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../infra/securec)
 endif()
 
+set(CANN_LM_ENGINE_BACKEND "CANN_KIT" CACHE STRING "Engine runtime backend (CANN_KIT or CANN_ACL)")
+set_property(CACHE CANN_LM_ENGINE_BACKEND PROPERTY STRINGS CANN_KIT CANN_ACL)
+if(CANN_LM_ENGINE_BACKEND STREQUAL "CANN_ACL")
+    # All users of backend/api/types.h must see the same tensor and model option layouts.
+    target_compile_definitions(cann_backend_support PUBLIC CANN_LM_USE_CANN_ACL=1)
+    find_path(ASCENDCL_INCLUDE_DIR acl/acl.h HINTS "$ENV{ASCEND_HOME_PATH}/include")
+    find_library(ASCENDCL_LIBRARY ascendcl HINTS "$ENV{ASCEND_HOME_PATH}/lib64")
+    if(NOT ASCENDCL_INCLUDE_DIR OR NOT ASCENDCL_LIBRARY)
+        message(FATAL_ERROR "AscendCL headers/library not found. Source the CANN environment before configuring.")
+    endif()
+    add_library(cann_backend STATIC
+        impl/ascendcl/acl_tensor.cpp
+        impl/ascendcl/acl_model.cpp
+    )
+    target_include_directories(cann_backend SYSTEM PRIVATE ${ASCENDCL_INCLUDE_DIR})
+    target_link_libraries(cann_backend PUBLIC cann_backend_support ${ASCENDCL_LIBRARY})
+    # acl_tensor.cpp 已实现状态缓冲接口，跳过下方 CANN_KIT 的 state_tensor_buffer_ndk.cpp。
+    return()
+elseif(NOT CANN_LM_ENGINE_BACKEND STREQUAL "CANN_KIT")
+    message(FATAL_ERROR "Expected CANN_KIT or CANN_ACL for CANN_LM_ENGINE_BACKEND, got ${CANN_LM_ENGINE_BACKEND}")
+endif()
+
 # ── NDK dlopen 转发层 ──
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../hiai_ndk hiai_ndk_build)
 
@@ -56,6 +78,7 @@ set(BACKEND_IMPL_SRC
     impl/built_model/built_model_factory.cpp
     impl/built_model/built_model_ndk_impl.cpp
     impl/built_model/customdata_util.cpp
+    impl/tensor/state_tensor_buffer_ndk.cpp
     impl/tensor/nd_tensor_buffer_factory.cpp
     impl/tensor/nd_tensor_buffer_ndk_impl.cpp
 )

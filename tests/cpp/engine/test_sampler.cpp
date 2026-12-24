@@ -127,6 +127,25 @@ std::shared_ptr<ITensorBuffer> MakeLogits(const std::vector<int32_t>& dims, cons
     return buf;
 }
 
+TEST(SamplerTest, BFloat16LogitsUseBFloat16ForGreedyAndPenalties)
+{
+    const std::vector<uint16_t> values = {0x3f80, 0x7f40, 0x4080, 0x4040};
+    TensorDesc desc;
+    desc.dataType = DataType::BFLOAT16;
+    desc.dims = {2, 2};
+    HostTensorBuffer buffer(desc);
+    const auto* bytes = reinterpret_cast<const uint8_t*>(values.data());
+    buffer.mutable_data().assign(bytes, bytes + values.size() * sizeof(uint16_t));
+    Sampler sampler;
+    SamplingParams params;
+    TokenId token;
+    ASSERT_TRUE(sampler.Sample(buffer, 0, params, {}, &token).ok());
+    EXPECT_EQ(token, 1u);
+    params.repetition_penalty = 2.0f;
+    ASSERT_TRUE(sampler.Sample(buffer, 1, params, {0}, &token).ok());
+    EXPECT_EQ(token, 1u);
+}
+
 TEST(SamplerVocabTest, PaddedRowsUsePhysicalStrideAndLogicalVocabulary)
 {
     for (auto dtype : {DataType::FLOAT32, DataType::FLOAT16}) {

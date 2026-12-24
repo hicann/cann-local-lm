@@ -27,6 +27,29 @@ struct SchedulerFixture {
     Preprocessor pp{&tok, &te, 1024};
 };
 
+TEST(SchedulerTest, CanceledRequestFinalizesItsCacheOnceBeforePublishingStatus)
+{
+    RequestImpl req;
+    int cleanups = 0;
+    req.rollback_cache = [&] {
+        EXPECT_EQ(req.finish_reason, FinishReason::Canceled);
+        EXPECT_EQ(req.status.load(), RequestStatus::Queued);
+        ++cleanups;
+    };
+    req.SetTerminal(RequestStatus::Canceled, FinishReason::Canceled);
+    req.SetTerminal(RequestStatus::Completed, FinishReason::MaxTokens);
+    EXPECT_EQ(cleanups, 1);
+    EXPECT_EQ(req.status.load(), RequestStatus::Canceled);
+    EXPECT_EQ(req.finish_reason, FinishReason::Canceled);
+
+    RequestImpl completed;
+    completed.rollback_cache = [&] { ++cleanups; };
+    completed.SetTerminal(RequestStatus::Completed, FinishReason::MaxTokens);
+    completed.SetTerminal(RequestStatus::Failed, FinishReason::Error);
+    EXPECT_EQ(cleanups, 1);
+    EXPECT_EQ(completed.status.load(), RequestStatus::Completed);
+}
+
 TEST(SchedulerTest, StepWithNoWorkReturnsInvalidState)
 {
     SchedulerFixture f;
@@ -175,6 +198,11 @@ TEST(SchedulerTest, PrefilledSlotTaskNotReadyKeepsPoolLedger_TC903)
     auto req = std::make_shared<RequestImpl>();
     req->kv_slot_prefilled = 0;
     req->prompt_ids = {1, 2, 3};
+    int rollbacks = 0;
+    req->rollback_cache = [&] {
+        EXPECT_EQ(req->status.load(), RequestStatus::Queued);
+        ++rollbacks;
+    };
     RequestId id;
     ASSERT_TRUE(sched.Submit({{7, 8}, {9}}, req, &id).ok()) << "chunks 任意非空";
     EXPECT_EQ(sched.PendingPrefillCount(), 1);
@@ -184,6 +212,7 @@ TEST(SchedulerTest, PrefilledSlotTaskNotReadyKeepsPoolLedger_TC903)
     EXPECT_EQ(s.code, Status::FAILURE) << "not-ready 分支固定 FAILURE";
 
     // 请求终态 Failed + 出队 + not-ready 不虚假回写工位
+    EXPECT_EQ(rollbacks, 1);
     EXPECT_EQ(req->status.load(), RequestStatus::Failed);
     EXPECT_EQ(req->finish_reason, FinishReason::Error);
     EXPECT_EQ(sched.PendingPrefillCount(), 0) << "失败任务已出队";

@@ -120,8 +120,8 @@ Status TensorManager::CreateKvCacheTensor(const std::vector<int>& layer_ids, con
             d.dataType = dtype;
             d.format = Format::ND;
             d.dims = dims;
-            auto tb = hiai::CreateNDTensorBuffer(d);
-            if (!tb || !tb->GetData()) {
+            auto tb = hiai::CreateStateTensorBuffer(d);
+            if (!tb) {
                 return Status::FAILURE; // 失败不产出
             }
             ts.push_back(std::move(tb));
@@ -154,8 +154,8 @@ Status TensorManager::CreateKvCacheTensorWithDescs(const std::vector<TensorDesc>
     std::vector<std::shared_ptr<ITensorBuffer>> ts;
     ts.reserve(descs.size());
     for (const auto& d : descs) {
-        auto tb = hiai::CreateNDTensorBuffer(d);
-        if (!tb || !tb->GetData()) {
+        auto tb = hiai::CreateStateTensorBuffer(d);
+        if (!tb) {
             return Status::FAILURE;
         }
         ts.push_back(std::move(tb));
@@ -191,6 +191,7 @@ std::size_t DataTypeSize(DataType t)
             return 1;
         case DataType::INT16:
         case DataType::FLOAT16:
+        case DataType::BFLOAT16:
             return 2;
         case DataType::INT32:
         case DataType::UINT32:

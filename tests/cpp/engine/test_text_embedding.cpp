@@ -1004,6 +1004,13 @@ TEST_F(TextEmbeddingTest, ScaleNoneSkipsScales_TC202)
     std::vector<std::shared_ptr<ITensorBuffer>> inputs{slot_e};
     std::unordered_map<std::string, size_t> name_index{{"input_embed", 0}}; // 无 embed_scales 亦成功
     EXPECT_TRUE(emb_.FillInputs(inputs, name_index, EmbeddingPath::Embedding, ids, kCount).ok());
+
+    inputs.push_back(out_s);
+    name_index.emplace("embed_scales", 1);
+    ASSERT_TRUE(emb_.FillInputs(inputs, name_index, EmbeddingPath::Embedding, ids, kCount).ok());
+    for (size_t i = 0; i < out_s->GetSize(); ++i) {
+        EXPECT_EQ(ps[i], 0x5A);
+    }
 }
 
 // TC_203：vocab 边界 id（vocab-1 成功、vocab 拒绝）
@@ -1266,6 +1273,71 @@ TEST_F(TextEmbeddingTest, TokenIdentitySkippedOnTokenIdPath_TC402)
     const auto* p2 = static_cast<const uint8_t*>(s.inputs[2]->GetData());
     for (size_t i = 0; i < s.inputs[2]->GetSize(); ++i)
         EXPECT_EQ(p2[i], 0xAB);
+}
+
+struct BFloat16Slot final : ITensorBuffer {
+    explicit BFloat16Slot(int width) : values(width), desc{{1, width}, DataType::BFLOAT16, Format::ND} {}
+    void* GetData() override { return values.data(); }
+    size_t GetSize() const override { return values.size() * sizeof(uint16_t); }
+    const TensorDesc& GetTensorDesc() const override { return desc; }
+    void SetCacheStatus(uint8_t) override {}
+    uint8_t GetCacheStatus() override { return 0; }
+
+    std::vector<uint16_t> values;
+    TensorDesc desc;
+};
+
+TEST_F(TextEmbeddingTest, RejectsQuantizedBFloat16ScaleBeforeWritingRows)
+{
+    ASSERT_TRUE(emb_.Load(Int8PerTokenConfig(EmbeddingLoadMode::InMemory)).ok());
+    auto embed = MakeBuf("input_embed", DataType::INT8, {1, kHidden});
+    ASSERT_NE(embed, nullptr);
+    auto scale = std::make_shared<BFloat16Slot>(1);
+    const TokenId token = 1;
+    const std::unordered_map<std::string, size_t> names = {{"input_embed", 0}, {"embed_scales", 1}};
+    std::memset(embed->GetData(), 0x5a, embed->GetSize());
+    EXPECT_EQ(emb_.FillInputs({embed, scale}, names, EmbeddingPath::Embedding, &token, 1).code,
+              Status::INVALID_ARGUMENT);
+    EXPECT_EQ(*static_cast<uint8_t*>(embed->GetData()), 0x5a);
+}
+
+TEST_F(TextEmbeddingTest, BFloat16TablesFillEmbeddingAndIdentityWithUnitScales)
+{
+    const std::vector<uint16_t> rows = {0x3f80, 0x4000, 0x4040, 0x4080, 0x40a0, 0x40c0};
+    ASSERT_TRUE(WriteFile(table_path_, rows.data(), rows.size() * sizeof(uint16_t)));
+    EmbeddingConfig cfg;
+    ASSERT_TRUE(EmbeddingConfig::FromSection(table_path_, "bf16", "none", "", "", "bf16", "none", 2, 2, &cfg).ok());
+    cfg.token_identity_row_width = 1;
+    ASSERT_TRUE(emb_.Load(cfg).ok());
+    ASSERT_TRUE(emb_.LoadTokenIdentity(cfg).ok());
+
+    auto embed = std::make_shared<BFloat16Slot>(2);
+    auto embed_scale = std::make_shared<BFloat16Slot>(1);
+    auto identity = std::make_shared<BFloat16Slot>(1);
+    auto identity_scale = std::make_shared<BFloat16Slot>(1);
+    const std::unordered_map<std::string, size_t> names = {
+        {"input_embed", 0}, {"embed_scales", 1}, {kTokenIdentitySlotName, 2}, {kTokenIdentityScaleSlotName, 3}};
+    const TokenId token = 1;
+    ASSERT_TRUE(
+        emb_.FillInputs({embed, embed_scale, identity, identity_scale}, names, EmbeddingPath::Embedding, &token, 1)
+            .ok());
+    EXPECT_EQ(embed->values, (std::vector<uint16_t>{rows[2], rows[3]}));
+    EXPECT_EQ(identity->values[0], rows[5]);
+    EXPECT_EQ(embed_scale->values[0], 0x3f80);
+    EXPECT_EQ(identity_scale->values[0], 0x3f80);
+
+    auto fp16 = MakeBuf("embed_scales", DataType::FLOAT16, {1});
+    auto fp32 = MakeBuf(kTokenIdentityScaleSlotName, DataType::FLOAT32, {1});
+    ASSERT_NE(fp16, nullptr);
+    ASSERT_NE(fp32, nullptr);
+    ASSERT_TRUE(emb_.FillInputs({embed, fp16, identity, fp32}, names, EmbeddingPath::Embedding, &token, 1).ok());
+    EXPECT_EQ(*static_cast<const uint16_t*>(fp16->GetData()), 0x3c00);
+    EXPECT_EQ(*static_cast<const float*>(fp32->GetData()), 1.0f);
+
+    auto invalid = MakeBuf("embed_scales", DataType::INT32, {1});
+    ASSERT_NE(invalid, nullptr);
+    EXPECT_EQ(emb_.FillInputs({embed, invalid, identity, fp32}, names, EmbeddingPath::Embedding, &token, 1).code,
+              Status::INVALID_ARGUMENT);
 }
 
 // TC_403：Embedding 路径既有工位照填 + identity 两工位同时落位（identity 唯一执行路径；

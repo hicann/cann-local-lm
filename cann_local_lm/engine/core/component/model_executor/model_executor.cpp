@@ -55,6 +55,8 @@ const char* DataTypeName(DataType t)
             return "FLOAT32";
         case DataType::FLOAT16:
             return "FLOAT16";
+        case DataType::BFLOAT16:
+            return "BFLOAT16";
         case DataType::INT32:
             return "INT32";
         case DataType::INT8:
@@ -113,6 +115,8 @@ void LogTensorDescs(const char* label, const std::vector<hiai::NDTensorDesc>& de
                       ShapeString(d.dims).c_str(), DataTypeName(d.dataType), FormatName(d.format));
     }
 }
+
+#ifndef CANN_LM_USE_CANN_ACL
 // ── TensorDesc 维度修正参数（仅 ModelExecutor 内部使用）──
 struct ShapeCorrectionParams {
     int seq_len = 0;
@@ -255,6 +259,7 @@ void CorrectTensorDescs(std::vector<hiai::NDTensorDesc>& in_descs, std::vector<h
     }
     CorrectOutputShapes(in_descs, out_descs, correction);
 }
+#endif
 
 } // namespace
 
@@ -439,6 +444,9 @@ Status ModelExecutor::InitializeGraph(const ArtifactSource& omc, const std::stri
     //    权重共享绑定：>0 在 Init 之前填入（SetInitOption 于 compilation 构造
     //    executor 前生效）；0 = 不绑定，默认加载路径不受老 ROM 缺符号影响。
     ModelInitOptions init_opts;
+#ifdef CANN_LM_USE_CANN_ACL
+    init_opts.weightDir = weight;
+#endif
     init_opts.perfMode = hiai::PerfMode::EXTREME_HIGH;
     init_opts.bandMode = hiai::PerfMode::HIGH;
     init_opts.shareWeightsModelId = share_weights_model_id;
@@ -531,10 +539,21 @@ Status ModelExecutor::RegisterStateInput(const TensorDesc& d, const ModelConfig&
     return Status::SUCCESS;
 }
 
-Status ModelExecutor::RegisterGraphInput(const TensorDesc& d, const ModelConfig& config, SlotCounts& counts)
+namespace {
+int LayerAt(const std::vector<int>& layers, int index)
+{
+    return index >= 0 && static_cast<size_t>(index) < layers.size() ? layers[index] : -2;
+}
+} // namespace
+
+Status ModelExecutor::RegisterGraphInput(const TensorDesc& d, const ModelConfig& config, bool compact_layers,
+                                         SlotCounts& counts)
 {
     bool is_value = false;
-    const int layer = ParseKvInputLayer(d.tensorName, &is_value);
+    int layer = ParseKvInputLayer(d.tensorName, &is_value);
+    if (layer >= 0 && compact_layers && d.tensorName.find(PAST_KEY_VALUES_PREFIX) == 0) {
+        layer = pool_ ? LayerAt(pool_->KvLayerIds(), layer) : -2;
+    }
     if (layer == -2) {
         CANN_LLM_LOGE("loader.load.kv_input: malformed KV slot name '%s' "
                       "(expect past_key_in<layer> / past_key_values_<layer>_<0|1>)",
@@ -552,7 +571,10 @@ Status ModelExecutor::RegisterGraphInput(const TensorDesc& d, const ModelConfig&
     // ── Qwen3.5 线性状态工位（§4.5-3）：conv_state_in_layer_<x> /
     //    rstate_in_layer_<x> → EnsureStateTensor（惰性创建/跨图校验）后绑池 tensor
     int state_kind = -1;
-    const int state_layer = ParseStateInputLayer(d.tensorName, &state_kind);
+    int state_layer = ParseStateInputLayer(d.tensorName, &state_kind);
+    if (d.tensorName.find(DELTA_STATE_PREFIX) == 0) {
+        state_layer = state_pool_ ? LayerAt(state_pool_->LinearLayerIds(), state_layer) : -2;
+    }
     if (state_layer == -2) {
         CANN_LLM_LOGE("loader.load.state_input: malformed state slot name '%s' "
                       "(expect conv_state_in_layer_<layer> / rstate_in_layer_<layer>)",
@@ -582,8 +604,21 @@ Status ModelExecutor::RegisterGraphInput(const TensorDesc& d, const ModelConfig&
 Status ModelExecutor::RegisterGraphInputs(const std::vector<TensorDesc>& in_descs, const ModelConfig& config,
                                           SlotCounts& counts)
 {
+    bool compact_layers = false;
     for (const auto& d : in_descs) {
-        if (auto status = RegisterGraphInput(d, config, counts); !status.ok()) {
+        if (d.tensorName.find(DELTA_STATE_PREFIX) == 0) {
+            compact_layers = true;
+        } else if (d.tensorName.find(PAST_KEY_VALUES_PREFIX) == 0) {
+            // An index outside the compact list identifies a graph with absolute KV layer numbers.
+            bool is_value = false;
+            if (pool_ && ParseKvInputLayer(d.tensorName, &is_value) >= pool_->NumKvLayers()) {
+                compact_layers = false;
+                break;
+            }
+        }
+    }
+    for (const auto& d : in_descs) {
+        if (auto status = RegisterGraphInput(d, config, compact_layers, counts); !status.ok()) {
             return status;
         }
     }
@@ -835,8 +870,11 @@ Status ModelExecutor::RegisterGraphTensors(const std::shared_ptr<IBuiltModel>& b
         return Status::FAILURE;
     }
 
-    // TensorDesc 维度修正：om 图导出的 dims 为占位值，根据 config + seq_len 修正。
-    // seq_len <= 0 时跳过修正（保留 om 原始 dims）。
+#ifdef CANN_LM_USE_CANN_ACL
+    // AscendCL 返回的是 OM 的实际维度，直接用于分配张量。
+    static_cast<void>(seq_len);
+#else
+    // CANN_KIT 的占位维度按本次序列长度修正。
     if (seq_len > 0) {
         auto correction = DeriveCorrectionParams(config, seq_len);
         CorrectTensorDescs(in_descs, out_descs, correction);
@@ -845,6 +883,7 @@ Status ModelExecutor::RegisterGraphTensors(const std::shared_ptr<IBuiltModel>& b
     } else {
         CANN_LLM_LOGW("loader.load: seq_len=%d, skipping tensorDesc correction", seq_len);
     }
+#endif
 
     model_id_ = model_manager_->GetModelID();
     SlotCounts counts;
@@ -1204,8 +1243,12 @@ int ParseKvInputLayer(const std::string& name, bool* is_value)
 
 int ParseStateInputLayer(const std::string& name, int* kind)
 {
-    const std::array<std::pair<const char*, int>, 2> prefixes{std::pair{CONV_STATE_IN_PREFIX, 0},
-                                                              std::pair{R_STATE_IN_PREFIX, 1}};
+    const std::array<std::pair<const char*, int>, 4> prefixes{{
+        {CONV_STATE_IN_PREFIX, 0},
+        {R_STATE_IN_PREFIX, 1},
+        {DELTA_CONV_STATE_IN_PREFIX, 0},
+        {DELTA_R_STATE_IN_PREFIX, 1},
+    }};
     for (const auto& [prefix, k] : prefixes) {
         const std::size_t n = std::strlen(prefix);
         if (name.compare(0, n, prefix) != 0) {

@@ -110,6 +110,11 @@ inline constexpr char PAST_VALUE_PREFIX[] = "past_value_in";
 inline constexpr char PAST_KEY_VALUES_PREFIX[] = "past_key_values_";
 inline constexpr char CONV_STATE_IN_PREFIX[] = "conv_state_in_layer_";
 inline constexpr char R_STATE_IN_PREFIX[] = "rstate_in_layer_";
+#define CANN_LM_DELTA_STATE_PREFIX "delta_states_"
+inline constexpr char DELTA_STATE_PREFIX[] = CANN_LM_DELTA_STATE_PREFIX;
+inline constexpr char DELTA_CONV_STATE_IN_PREFIX[] = CANN_LM_DELTA_STATE_PREFIX "0_";
+inline constexpr char DELTA_R_STATE_IN_PREFIX[] = CANN_LM_DELTA_STATE_PREFIX "1_";
+#undef CANN_LM_DELTA_STATE_PREFIX
 
 /// KV 输入工位名解析 → 全局层号。
 /// 覆盖旧约定族 past_key_in<层>/past_value_in<层> 与 HF 命名族
@@ -130,7 +135,7 @@ inline bool IsInPlaceUpdateSlotName(const std::string& name)
 {
     return name.find(PAST_KEY_PREFIX) == 0 || name.find(PAST_VALUE_PREFIX) == 0 ||
            name.find(PAST_KEY_VALUES_PREFIX) == 0 || name.find(CONV_STATE_IN_PREFIX) == 0 ||
-           name.find(R_STATE_IN_PREFIX) == 0;
+           name.find(R_STATE_IN_PREFIX) == 0 || name.find(DELTA_STATE_PREFIX) == 0;
 }
 
 /// 配置 prefill 档位上界（sliding_kv_seq_dim_rebind D1）：P = max(prefill_len)；
@@ -270,7 +275,7 @@ private:
     Status RegisterStateInput(const TensorDesc& d, const ModelConfig& config, int state_layer, int state_kind);
     Status RebindKvSlots(KvCachePool& pool, const std::vector<std::array<std::size_t, 3>>& slots,
                          std::vector<std::shared_ptr<ITensorBuffer>>& tensors, bool output);
-    Status RegisterGraphInput(const TensorDesc& d, const ModelConfig& config, SlotCounts& counts);
+    Status RegisterGraphInput(const TensorDesc& d, const ModelConfig& config, bool compact_layers, SlotCounts& counts);
     Status RegisterGraphInputs(const std::vector<TensorDesc>& in_descs, const ModelConfig& config, SlotCounts& counts);
     Status ValidateGraphInputs(const std::vector<TensorDesc>& in_descs, const SlotCounts& counts);
     bool MatchesKvShape(const TensorDesc& d) const;

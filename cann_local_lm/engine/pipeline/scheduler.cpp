@@ -12,6 +12,7 @@
 #include "infra/log.h"
 #include "utils/perf_timer.h" // NowUs/UsToMs：推理耗时观测（perf.* 协议见其头注释）
 
+#include <algorithm>
 #include <utility>
 
 namespace cann_local_lm::engine {
@@ -31,10 +32,6 @@ Scheduler::~Scheduler() = default;
 
 void Scheduler::RollbackCache_(const std::shared_ptr<RequestImpl>& req)
 {
-    // R10 回退调度器侧统一入口：幂等（闭包首次生效后重灌天然幂等）；
-    // 仅 Failed/Canceled 终态请求可进（REQ-8：Completed 记账保留供下轮
-    // 复用——由各调用点判定，本入口不复查）；未注入（R3 无台账场景 /
-    // 历史遗留直接构造 RequestImpl 的 UT）安全跳过。
     if (req && req->rollback_cache) {
         req->rollback_cache();
     }
@@ -44,39 +41,30 @@ void Scheduler::ReclaimAndFill_()
 {
     auto pool = decode_executor_ ? decode_executor_->Pool() : nullptr;
 
-    // 清理终态/canceled slot
+    // Only the worker can retire a running request, after the previous output callback has returned.
+    auto reclaim = [&pool](const auto& entry) {
+        const auto& req = entry.req;
+        if (!req) {
+            return true;
+        }
+        const bool terminal = req->IsTerminal();
+        if (!terminal && !req->canceled.load(std::memory_order_acquire)) {
+            return false;
+        }
+        if (pool && req->kv_slot_actual >= 0) {
+            static_cast<void>(pool->FreeKvSlot(req->kv_slot_actual));
+        }
+        if (!terminal) {
+            req->SetTerminal(RequestStatus::Canceled, FinishReason::Canceled);
+        }
+        return true;
+    };
+    prefill_queue_.erase(std::remove_if(prefill_queue_.begin(), prefill_queue_.end(), reclaim), prefill_queue_.end());
+    pending_decode_.erase(std::remove_if(pending_decode_.begin(), pending_decode_.end(), reclaim),
+                          pending_decode_.end());
     for (auto& slot : decode_pool_) {
-        if (!slot.active) {
-            continue;
-        }
-        if (!slot.req) {
-            slot.active = false;
-            continue;
-        }
-        auto s = slot.req->status.load(std::memory_order_acquire);
-        if (s == RequestStatus::Completed || s == RequestStatus::Canceled || s == RequestStatus::Failed) {
-            // R10 回退仅 Canceled/Failed（REQ-8）：回退 = 恢复提交前快照 =
-            // "本轮当未发生"，只服务失败/取消请求的一致性；Completed 成功链
-            // 台账/池记账必须保留，供同 Context 下轮比对复用（free the lane,
-            // keep the books）。槽位清理（FreeKvSlot/重置）对三类终态照常。
-            if (s != RequestStatus::Completed) {
-                RollbackCache_(slot.req);
-            }
-            if (pool && slot.kv_slot >= 0) {
-                static_cast<void>(pool->FreeKvSlot(slot.kv_slot));
-            }
-            slot.active = false;
-            slot.req.reset();
-            slot.kv_slot = -1;
-        } else if (slot.req->canceled.load(std::memory_order_acquire)) {
-            slot.req->SetTerminal(RequestStatus::Canceled, FinishReason::Canceled);
-            RollbackCache_(slot.req); // R10：cancel 驱逐点 pipeline 不可见，回退随 req 携带
-            if (pool && slot.kv_slot >= 0) {
-                static_cast<void>(pool->FreeKvSlot(slot.kv_slot));
-            }
-            slot.active = false;
-            slot.req.reset();
-            slot.kv_slot = -1;
+        if (slot.active && reclaim(slot)) {
+            slot = {};
         }
     }
 
@@ -95,14 +83,7 @@ void Scheduler::FillDecodeSlots()
         }
         auto entry = std::move(pending_decode_.front());
         pending_decode_.pop_front();
-        // 终态请求不入 decode 池（首 token 终止竞速防御，ut_pipeline_budget
-        // U4 定案）：末块出口被 pipeline 侧预算闸/stop_token
-        // 终结（SetTerminal Completed）后，请求从 pending_decode_ 取出时已
-        // 终态——照旧入池会把终态覆写回 Decoding（下方 status.store），
-        // 已完成请求续跑 decode 多采样越界 token。此处直接跳过即可：
-        // 槽位/记账已由 pipeline 终态点（ClearActiveGenerate_）+ 本函数
-        // 首段终态清理分支按各自职责收尾，无 KV 工位泄漏（kv_slot 在
-        // prefill 已绑且 Completed 允许复用账面）。
+        // Only requests still decoding can take a slot.
         if (entry.req->status.load(std::memory_order_acquire) != RequestStatus::Decoding) {
             continue;
         }
@@ -134,15 +115,13 @@ Status Scheduler::Submit(std::vector<std::vector<TokenId>> prefill_chunks, std::
         task.id = id;
         task.req = req;
         task.chunks = std::move(prefill_chunks);
-        // 工位直用：预绑定工位随 task 入队，Step 的 kv_slot<0 检查直通
-        // （不再 AllocKvSlot 清零）。
         if (req->kv_slot_prefilled >= 0) {
             task.kv_slot = req->kv_slot_prefilled;
         }
+        req->status.store(RequestStatus::Queued, std::memory_order_release);
         prefill_queue_.push_back(std::move(task));
     }
 
-    req->status.store(RequestStatus::Queued, std::memory_order_release);
     cv_.notify_one();
     *out = id;
     return Status::SUCCESS;
@@ -150,49 +129,40 @@ Status Scheduler::Submit(std::vector<std::vector<TokenId>> prefill_chunks, std::
 
 Status Scheduler::PreparePrefillTask(PrefillTask& task, StepOutput* out)
 {
-    // 空块守卫（DTS202610220945 Fix B）：空 chunks = 无任何可前向输入，
-    // 无 logits 可产出，请求无法推进——空 prompt / 上游回归可达（Fix A 后
-    // 命中路径恒 ≥1 真实块，本守卫为防御纵深）。镜像 not-ready 终态模式
-    // （本函数尾部分支：Failed + R10 回退 + 出队 + FAILURE）。
-    // 不调 FreeKvSlot：kv_slot == -1 = 尚未分配无事可释放；预绑定工位
-    // （kv_slot_prefilled ≥ 0）归缓存绑定所有——Free 会置 active=false，
-    // 回退闭包只恢复记账不恢复 active，留下被下次 AllocKvSlot 复用清账
-    // 的脏窗口（本 PR 不引入该窗口）。
     if (task.chunks.empty()) {
         CANN_LLM_LOGE("pipeline.step: empty prefill chunks (req=%llu), "
                       "request marked failed",
                       static_cast<unsigned long long>(task.id.value));
         task.req->SetTerminal(RequestStatus::Failed, FinishReason::Error);
-        RollbackCache_(task.req); // R10：回退随 req 携带（幂等）
         prefill_queue_.pop_front();
         return Status::FAILURE;
     }
 
-    // 分配 KV 槽（首次处理该 task 时）。命中请求的预绑定工位
-    // （kv_slot ≥ 0，Submit 期随台账登记工位预置）直通——AllocKvSlot
-    // 的复用/驱逐路径会清零槽记账，把 GenerateAsync 里 ResumeSlot
-    // 刚恢复到 LCP 的 total_written 抹掉（Bug：S2 增量块从绝对位 0
-    // 覆写缓存前缀 KV）。
-    if (task.kv_slot < 0) {
-        auto pool = prefill_executor_->Pool();
-        if (!pool || !pool->AllocKvSlot(&task.kv_slot).ok()) {
-            CANN_LLM_LOGE("pipeline.step: kv slot alloc failed, request marked failed");
-            task.req->SetTerminal(RequestStatus::Failed, FinishReason::Error);
-            // R10 回退载体：失败请求照填 out->slots（pipeline 终态出队
-            // 统一回退台账/池记账），失败状态码上抛不变
-            out->slots = {task.req};
-            prefill_queue_.pop_front();
+    if (task.next_chunk > 0) {
+        return Status::SUCCESS;
+    }
+    auto pool = prefill_executor_->Pool();
+    const bool reuse = task.kv_slot >= 0;
+    Status reserved = Status::FAILURE;
+    if (pool) {
+        reserved = reuse ? pool->ResumeSlot(task.kv_slot, task.req->reusable_len) : pool->AllocKvSlot(&task.kv_slot);
+    }
+    if (!reserved.ok()) {
+        CANN_LLM_LOGE("pipeline.step: failed to reserve KV slot");
+        FailPrefillTask(task, out);
+        return Status::FAILURE;
+    }
+    task.req->kv_slot_actual = task.kv_slot;
+    if (!reuse) {
+        if (!task.req->history_snapshot.empty()) {
+            pool->ResetLedgerOnSlot(task.kv_slot);
+        }
+        if (auto sp = prefill_executor_->StatePool(); sp && !sp->ResetLane(task.kv_slot).ok()) {
+            CANN_LLM_LOGE("pipeline.step: failed to reset linear state for slot %d", task.kv_slot);
+            FailPrefillTask(task, out);
             return Status::FAILURE;
         }
-        // Qwen3.5 线性状态 lane 清零（support_qwen3.5.md §4.7 / §5 D4）：
-        // 新序列复用 batch lane 前，清掉该 lane 的 conv/r 状态残留——
-        // KV 靠光标覆写天然免疫，状态是原地更新必须显式清理。无状态池
-        // （非 Qwen3.5）= no-op；失败仅 WARN（清零失败不阻断调度）。
-        if (auto sp = prefill_executor_->StatePool()) {
-            static_cast<void>(sp->ResetLane(task.kv_slot));
-        }
     }
-
     return Status::SUCCESS;
 }
 
@@ -289,10 +259,6 @@ Status Scheduler::StepPrefill(StepOutput* out)
     }
     // 捕获 req 副本（防止 pop 后 task 引用悬空）
     auto req = task.req;
-    // 实际工位回写（预绑定直通 / Alloc 分配两路统一；worker 单线程
-    // 无竞态）：pipeline 首 prefill 完成记账点消费——台账工位记录使
-    // miss 请求下轮命中直用时也拿真实工位（多 batch 遗留的取值链）。
-    req->kv_slot_actual = task.kv_slot;
     const auto& chunk = task.chunks[task.next_chunk];
     const size_t chunk_len = chunk.size(); // 切块保证非空
     // 首个块记 prefill 阶段起点（末块耗尽点消费）
@@ -390,10 +356,11 @@ void Scheduler::FailDecodeBatch(KvCachePool* pool, bool rollback)
         if (!slot.active) {
             continue;
         }
-        slot.req->SetTerminal(RequestStatus::Failed, FinishReason::Error);
-        if (rollback) {
-            RollbackCache_(slot.req);
-        }
+        slot.req->SetTerminalWithCleanup(RequestStatus::Failed, FinishReason::Error, [&] {
+            if (rollback) {
+                RollbackCache_(slot.req);
+            }
+        });
         if (pool && slot.kv_slot >= 0) {
             static_cast<void>(pool->FreeKvSlot(slot.kv_slot));
         }
@@ -426,7 +393,7 @@ Status Scheduler::StepDecode(StepOutput* out)
     if (!status.ok()) {
         CANN_LLM_LOGE("pipeline.step: decode forward failed (st=%d), batch requests marked failed", status.code);
         out->slots = std::move(active_reqs);
-        FailDecodeBatch(pool.get(), false);
+        FailDecodeBatch(pool.get(), true);
         return status;
     }
     // 每轮 decode 完成观测（本批 forward 时长 = FillInputs + assembler 填充
@@ -481,7 +448,6 @@ Status Scheduler::Step(StepOutput* out)
         CANN_LLM_LOGE("pipeline.step: prefill executor not ready (model load failed?), request marked failed");
         auto& task = prefill_queue_.front();
         task.req->SetTerminal(RequestStatus::Failed, FinishReason::Error);
-        RollbackCache_(task.req); // R10：Scheduler 内部终态点，闭包通道回退
         prefill_queue_.pop_front();
         return Status::FAILURE;
     }
@@ -500,94 +466,52 @@ Status Scheduler::Step(StepOutput* out)
 Status Scheduler::Cancel(RequestId id)
 {
     std::lock_guard<std::mutex> lk(mtx_);
-    auto pool = decode_executor_ ? decode_executor_->Pool() : nullptr;
-
-    // 查 prefill 队列
     for (auto it = prefill_queue_.begin(); it != prefill_queue_.end(); ++it) {
         if (it->id == id) {
             it->req->canceled.store(true, std::memory_order_release);
-            it->req->SetTerminal(RequestStatus::Canceled, FinishReason::Canceled);
-            RollbackCache_(it->req); // R10：驱逐点 pipeline 不可见 req，回退随 req 携带
-            if (pool && it->kv_slot >= 0) {
-                static_cast<void>(pool->FreeKvSlot(it->kv_slot));
+            if (it->next_chunk == 0) {
+                it->req->SetTerminal(RequestStatus::Canceled, FinishReason::Canceled);
+                prefill_queue_.erase(it);
             }
-            prefill_queue_.erase(it);
             return Status::SUCCESS;
         }
     }
 
-    // 查 decode 池
     for (auto& slot : decode_pool_) {
         if (slot.active && slot.id == id) {
             slot.req->canceled.store(true, std::memory_order_release);
-            slot.req->SetTerminal(RequestStatus::Canceled, FinishReason::Canceled);
-            RollbackCache_(slot.req);
-            if (pool && slot.kv_slot >= 0) {
-                static_cast<void>(pool->FreeKvSlot(slot.kv_slot));
-            }
-            slot.active = false;
-            slot.req.reset();
-            slot.kv_slot = -1;
             return Status::SUCCESS;
         }
     }
 
-    // pending_decode 中的请求无 RequestId 索引；
-    // 其 canceled 标志由 RequestHandle::Cancel() 直接设置，
-    // 在入 decode 池后的 ReclaimAndFill_ 中生效。
     return Status::NOT_FOUND;
 }
 
 Status Scheduler::CancelContext(ContextId cid)
 {
     std::lock_guard<std::mutex> lk(mtx_);
-    auto pool = decode_executor_ ? decode_executor_->Pool() : nullptr;
-
-    // prefill 队列
     for (auto it = prefill_queue_.begin(); it != prefill_queue_.end();) {
         if (it->req->context_id == cid) {
             it->req->canceled.store(true, std::memory_order_release);
-            it->req->SetTerminal(RequestStatus::Canceled, FinishReason::Canceled);
-            RollbackCache_(it->req);
-            if (pool && it->kv_slot >= 0) {
-                static_cast<void>(pool->FreeKvSlot(it->kv_slot));
+            if (it->next_chunk == 0) {
+                it->req->SetTerminal(RequestStatus::Canceled, FinishReason::Canceled);
+                it = prefill_queue_.erase(it);
+                continue;
             }
-            it = prefill_queue_.erase(it);
-        } else {
-            ++it;
         }
+        ++it;
     }
 
-    // pending_decode
-    for (auto it = pending_decode_.begin(); it != pending_decode_.end();) {
-        if (it->req->context_id == cid) {
-            it->req->canceled.store(true, std::memory_order_release);
-            it->req->SetTerminal(RequestStatus::Canceled, FinishReason::Canceled);
-            RollbackCache_(it->req);
-            if (pool && it->kv_slot >= 0) {
-                static_cast<void>(pool->FreeKvSlot(it->kv_slot));
-            }
-            it = pending_decode_.erase(it);
-        } else {
-            ++it;
+    for (const auto& entry : pending_decode_) {
+        if (entry.req->context_id == cid) {
+            entry.req->canceled.store(true, std::memory_order_release);
         }
     }
-
-    // decode 池
-    for (auto& slot : decode_pool_) {
+    for (const auto& slot : decode_pool_) {
         if (slot.active && slot.req && slot.req->context_id == cid) {
             slot.req->canceled.store(true, std::memory_order_release);
-            slot.req->SetTerminal(RequestStatus::Canceled, FinishReason::Canceled);
-            RollbackCache_(slot.req);
-            if (pool && slot.kv_slot >= 0) {
-                static_cast<void>(pool->FreeKvSlot(slot.kv_slot));
-            }
-            slot.active = false;
-            slot.req.reset();
-            slot.kv_slot = -1;
         }
     }
-
     return Status::SUCCESS;
 }
 
@@ -605,9 +529,11 @@ int Scheduler::ActiveDecodeCount() const noexcept
 bool Scheduler::HasActiveTasks()
 {
     std::lock_guard<std::mutex> lk(mtx_);
-    // prefill 队列 / pending_decode / decode 池 active 任一非空 = 有活任务
-    // （S4 在飞口径第二支——active_generates_ 标记清除与最终出队间的小窗
-    // 兜底；SetContext 持 pipeline context_mtx_ 调用，与 Submit 同互斥面）。
+    return HasActiveTasksLocked();
+}
+
+bool Scheduler::HasActiveTasksLocked() const
+{
     if (!prefill_queue_.empty() || !pending_decode_.empty()) {
         return true;
     }

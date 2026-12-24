@@ -336,7 +336,8 @@ std::vector<float> ReadLogitsRow(const void* data, DataType dtype, size_t offset
     }
     const auto* row = static_cast<const uint16_t*>(data) + offset;
     std::vector<float> values(count);
-    std::transform(row, row + count, values.begin(), HalfBitsToFloat);
+    std::transform(row, row + count, values.begin(),
+                   dtype == DataType::BFLOAT16 ? BFloat16BitsToFloat : HalfBitsToFloat);
     return values;
 }
 
@@ -362,10 +363,9 @@ Status Sampler::Sample(ITensorBuffer& batch_logits, int slot, const SamplingPara
         return Status::FAILURE;
     }
 
-    // dtype 支持 FLOAT32 与 FLOAT16（模型输出常为 fp16，此处展开为 float 再进算法层）
     const DataType dtype = batch_logits.GetTensorDesc().dataType;
-    const size_t elem_bytes = (dtype == DataType::FLOAT16) ? sizeof(uint16_t) : sizeof(float);
-    if (dtype != DataType::FLOAT32 && dtype != DataType::FLOAT16) {
+    const size_t elem_bytes = DataTypeElemSize(dtype);
+    if (dtype != DataType::FLOAT32 && dtype != DataType::FLOAT16 && dtype != DataType::BFLOAT16) {
         return Status::INVALID_ARGUMENT;
     }
     const size_t bytes = batch_logits.GetSize();
@@ -388,9 +388,13 @@ Status Sampler::Sample(ITensorBuffer& batch_logits, int slot, const SamplingPara
     const auto cfg = BuildSamplerConfig(params);
     const size_t offset = static_cast<size_t>(slot) * vocab;
     if (!cfg.do_sample && !cfg.repetition_penalty) {
-        *out = dtype == DataType::FLOAT16 ?
-                   BestLogit(static_cast<const uint16_t*>(data) + offset, candidates, HalfBitsToFloat) :
-                   BestLogit(static_cast<const float*>(data) + offset, candidates, [](float v) { return v; });
+        if (dtype == DataType::FLOAT32) {
+            *out = BestLogit(static_cast<const float*>(data) + offset, candidates, [](float v) { return v; });
+        } else if (dtype == DataType::BFLOAT16) {
+            *out = BestLogit(static_cast<const uint16_t*>(data) + offset, candidates, BFloat16BitsToFloat);
+        } else {
+            *out = BestLogit(static_cast<const uint16_t*>(data) + offset, candidates, HalfBitsToFloat);
+        }
         return Status::SUCCESS;
     }
 

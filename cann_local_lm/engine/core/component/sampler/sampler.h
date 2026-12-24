@@ -31,7 +31,7 @@
 //     取 chunk 末位置而非 slot 0 对应首位置，中间 chunk 不应采样——当前 host 前向桩
 //     不可达（外审 M-1 登记，届时在 RunLoop/接入层二选一处理）。
 //
-// 已知限制：logits 支持 FLOAT32 与 FLOAT16（fp16 行内展开为 float 再进算法层）。
+// 已知限制：logits 支持 FLOAT32、FLOAT16 和 BFLOAT16。
 #pragma once
 
 #include "core/tensor_manager.h" // ITensorBuffer / TensorDesc / DataType（ModelConfig 已迁 model_executor.h，D-06）
@@ -93,7 +93,7 @@ public:
     // ── 引擎接入层：batched logits 按 slot 取行 → 映射 SamplingParams → 算法层。──
     // generated_ids：本请求已生成 token（rep penalty 输入；首步为空）。不含 prompt 历史。
     // 成功时 *out 为采样 token。失败码：
-    //   INVALID_ARGUMENT —— !out / slot<0 / dtype 非 FLOAT32/FLOAT16 / 字节非元素对齐 /
+    //   INVALID_ARGUMENT —— !out / slot<0 / dtype 非 FLOAT32/FLOAT16/BFLOAT16 / 字节非元素对齐 /
     //                       size==0 / dims 异常 / slot 越界 / 配置词表大于物理行宽；
     //   FAILURE          —— GetData()==nullptr（logits 缺失）/ dims 缺失且 slot>0
     //                       （无法安全推导行宽）。

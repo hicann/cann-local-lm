@@ -522,6 +522,8 @@ DataType ResolveKvCacheDtype(const std::string& type)
         const char* name;
         DataType dt;
     } kDtypeMap[] = {
+        {"bf16", DataType::BFLOAT16},
+        {"bfloat16", DataType::BFLOAT16},
         {"fp16", DataType::FLOAT16},
         {"float16", DataType::FLOAT16},
         {"fp32", DataType::FLOAT32},
@@ -557,6 +559,8 @@ const char* DataTypeName(DataType t)
             return "FLOAT32";
         case DataType::FLOAT16:
             return "FLOAT16";
+        case DataType::BFLOAT16:
+            return "BFLOAT16";
         case DataType::INT32:
             return "INT32";
         case DataType::INT8:
@@ -583,6 +587,8 @@ const char* EmbeddingTypeName(EmbeddingType t)
             return "Fp32";
         case EmbeddingType::Fp16:
             return "Fp16";
+        case EmbeddingType::Bf16:
+            return "Bf16";
         case EmbeddingType::Int8:
             return "Int8";
         case EmbeddingType::Int4:
@@ -1081,7 +1087,8 @@ Status AutoregressivePipelineExecutor::ConfigureIdentitySlot(std::size_t width, 
     }
     // prefill 带 scale 工位而主表无 scale 段（scale_type=None）⇒ identity scale
     // 段无从定位 ⇒ 构造致命（工位无法正确填充）
-    if (scale_slot_pre && cfg.scale_type == EmbeddingScaleType::None) {
+    if (scale_slot_pre && cfg.scale_type == EmbeddingScaleType::None &&
+        cfg.token_identity_scale_type != EmbeddingScaleType::None) {
         CANN_LLM_LOGE("loader.load.token_identity: graph has per_layer_token_identity_scale slot "
                       "but embedding scale segment is absent (embedding_scale_type=none) — scale "
                       "slot cannot be filled, init aborted");
@@ -1286,6 +1293,8 @@ Status AutoregressivePipelineExecutor::SetContext(ContextId cid)
 {
     std::optional<ContextId> prev;
     {
+        // Match the scheduler's rollback lock order and keep the pool bound throughout Step.
+        std::lock_guard<std::mutex> scheduler_lock(scheduler_.mtx_);
         std::lock_guard<std::mutex> lk(context_mtx_);
         // S3：未注册
         auto it = context_caches_.find(cid);
@@ -1302,7 +1311,7 @@ Status AutoregressivePipelineExecutor::SetContext(ContextId cid)
         // 非空 或 scheduler 尚有活任务（decode 池 active / prefill 队列非空），
         // 两者取或——请求一经完全出队（终态 + 后处理完成 + ClearActiveGenerate_）
         // 即不算在飞。
-        if (!active_generates_.empty() || scheduler_.HasActiveTasks()) {
+        if (!active_generates_.empty() || scheduler_.HasActiveTasksLocked()) {
             CANN_LLM_LOGW("pipeline.set_context: requires idle executor (id=%llu, "
                           "in_flight=%zu) — S4",
                           static_cast<unsigned long long>(cid.value), active_generates_.size());
@@ -1352,6 +1361,7 @@ Status AutoregressivePipelineExecutor::DestroyContext(ContextId cid)
     // S7：在飞请求存在 → 显式拒绝（Q5 用户裁定；不再隐式 Cancel——带在飞
     // 销毁是调用方时序错误）。S8：已销毁幂等 SUCCESS。
     {
+        std::lock_guard<std::mutex> scheduler_lock(scheduler_.mtx_);
         std::lock_guard<std::mutex> lk(context_mtx_);
         const bool registered = contexts_.count(cid) > 0;
         if (registered && active_generates_.count(cid) > 0) {
@@ -1394,11 +1404,7 @@ Status AutoregressivePipelineExecutor::ConfigureContext(ContextId cid, const Con
 
 Status AutoregressivePipelineExecutor::CancelContext(ContextId cid)
 {
-    // 防死锁（通道②接线后必守）：Scheduler 各终态点会调用 req->rollback_cache
-    // 闭包 → ResolveCache_ 需拿 context_mtx_。若本函数持 context_mtx_ 同时调
-    // scheduler_.CancelContext（内部持 scheduler mtx_），则与 worker 路径
-    // （scheduler Step 先持 mtx_ 终态化 → 释放后 pipeline 走 context_mtx_）
-    // 构成 ABBA。故先出锁判存在性，再无锁委托 Scheduler。
+    // Scheduler 终态处理会持 context_mtx_，调用 CancelContext 时先释放该锁。
     {
         std::lock_guard<std::mutex> lk(context_mtx_);
         if (contexts_.find(cid) == contexts_.end()) {
@@ -1454,33 +1460,20 @@ void AutoregressivePipelineExecutor::AlignPromptCache(ContextCache& cache, std::
 {
     // R10 提交前快照（Match 变账前）
     prepared.history_snapshot = cache.history->SnapshotTokens();
-    prepared.pool_snapshot = cache.pool->TotalWritten(0);
+    const auto slot = cache.history->KvSlotId();
+    prepared.pool_snapshot = cache.pool->TotalWritten(slot);
 
     // 台账比对（design §3.2 规则表；R3 禁用 / 首轮恒 0；绕回门 = keep_cap
     // 复用保真容量，D10 收窄——取值见上方赋值点注释）
     prepared.reusable = cache.history->MatchCachedTokens(prepared.prompt_ids, keep_cap, &prepared.mstats);
 
-    // 池记账落定（REQ-4）：命中 ⇒ 台账登记工位续原身份回退到复用边界
-    // （REQ-1 验收：prefill 首 token 绝对位 == LCP ⇒ 池 total_written ==
-    // prepared.reusable），并预绑定该工位进请求（kv_slot_prefilled ≥ 0 ⇒
-    // scheduler Step 跳过 AllocKvSlot——Alloc 的复用/驱逐路径会清零槽
-    // 记账并从绝对位 0 重写 KV，必然毁掉已恢复的缓存前缀，故命中链
-    // 必须绕开）。miss 非首轮 ⇒ 显式清零台账登记工位重建（R13，
-    // 不依赖 Alloc 路径的隐式清零）；miss 首轮/R3 ⇒ 池侧不动。
-    // 单 batch 下台账登记工位恒 0。
     if (prepared.reusable > 0) {
-        const int bound_slot = cache.history->KvSlotId();
-        if (cache.pool->ResumeSlot(bound_slot, prepared.reusable).ok()) {
-            prepared.prefill_slot = bound_slot;
+        if (prepared.reusable <= prepared.pool_snapshot) {
+            prepared.prefill_slot = slot;
         } else {
-            // 防御：回退被拒（台账长超池记账的脏账态，正常不可达）——
-            // 按未命中处理，落回清零重建路径。
             prepared.reusable = 0;
-            cache.pool->ResetLedgerOnSlot(bound_slot);
             cache.history->Clear();
         }
-    } else if (prepared.reusable == 0 && prepared.mstats.history_len > 0) {
-        cache.pool->ResetLedgerOnSlot(cache.history->KvSlotId());
     }
 }
 
@@ -1553,32 +1546,14 @@ std::shared_ptr<RequestImpl> AutoregressivePipelineExecutor::BuildRequest(Contex
     req->prompt_ids = prepared.prompt_ids;
     req->reusable_len = prepared.reusable;
     req->kv_slot_prefilled = prepared.prefill_slot;
-    // R10 通道②：Scheduler 内部终态点（Cancel 驱逐 / ReclaimAndFill_ 清理 /
-    // not-ready Fail）pipeline 不可见 req，回退闭包随 req 携带。方法：捕 raw
-    // `this` + req 的 raw 指针（pipeline 与 RequestImpl 互为作用于对方寿命内——
-    // pipeline 由用户持有、寿命 ≥ 一切 Handle=req shared_ptr 与 Scheduler 池
-    // 引用，故 req 在调用时恒存活；不捕 shared_ptr 防自环）。幂等：回退 =
-    // 恢复提交前快照，多次调用仅首次实际生效（后续 Restore 同快照 +
-    // RollbackTo 被守卫拒）。Completed 场景同样注入——调用点契约：
-    // RollbackCache_ 仅对 Failed/Canceled 终态调用；Completed 不进回退
-    // （REQ-8 成功链记账保留供下轮复用），成功链走 RunLoop 不经本闭包。
-    RequestImpl* req_raw = req.get();
-    req->rollback_cache = [this, cid, req_raw, snap_hist = req->history_snapshot,
-                           snap_total = req->pool_total_written_snapshot]() {
-        ContextCache cache = ResolveCache_(cid);
-        if (!cache.history || !cache.pool) {
-            return; // Context 已销毁——随池释放，无事可回
+    req->rollback_cache = [this, request = req.get()] {
+        if (request->IsTerminal()) {
+            return;
         }
-        cache.history->Restore(snap_hist);
-        if (snap_total < cache.pool->TotalWritten(0)) {
-            static_cast<void>(cache.pool->RollbackTo(0, snap_total));
-        }
-        // terminal 取 req 实时终态（调用点已 SetTerminal 完毕，必为
-        // Failed/Canceled 二者之一）
-        CANN_LLM_LOGI("promptcache.rollback: ctx=%llu terminal=%d history=%zu pool_total=%zu",
-                      static_cast<unsigned long long>(cid.value),
-                      static_cast<int>(req_raw->status.load(std::memory_order_acquire)), cache.history->Size(),
-                      static_cast<std::size_t>(cache.pool->TotalWritten(0)));
+        const auto terminal = request->finish_reason == FinishReason::Canceled ? RequestStatus::Canceled :
+                                                                                 RequestStatus::Failed;
+        RollbackHistoryIfNeeded_(*request, terminal);
+        ClearActiveGenerate_(request->context_id);
     };
 
     return req;
@@ -1648,7 +1623,8 @@ void AutoregressivePipelineExecutor::RecordPrefillHistory(RequestImpl& req)
         req.history_prefill_applied = true;
         std::lock_guard<std::mutex> lk(context_mtx_);
         auto it = context_caches_.find(req.context_id);
-        if (it != context_caches_.end() && it->second.history && it->second.history->Enabled()) {
+        if (!req.canceled.load(std::memory_order_acquire) && it != context_caches_.end() && it->second.history &&
+            it->second.history->Enabled()) {
             const std::size_t lo = std::min(req.reusable_len, req.prompt_ids.size());
             for (std::size_t i = lo; i < req.prompt_ids.size(); ++i) {
                 it->second.history->AppendDecodedToken(req.prompt_ids[i]);
@@ -1683,7 +1659,8 @@ void AutoregressivePipelineExecutor::RecordSampleHistory(const RequestImpl& req,
     {
         std::lock_guard<std::mutex> lk(context_mtx_);
         auto it = context_caches_.find(req.context_id);
-        if (it != context_caches_.end() && it->second.history && it->second.history->Enabled() && !eos_hit) {
+        if (!req.canceled.load(std::memory_order_acquire) && it != context_caches_.end() && it->second.history &&
+            it->second.history->Enabled() && !eos_hit) {
             it->second.history->AppendDecodedToken(token);
         }
     }
@@ -1783,7 +1760,8 @@ void AutoregressivePipelineExecutor::EmitSample(RequestImpl& req, TokenId token,
 {
     // Budget exhaustion still produces a normal output token. Emit it
     // before publishing completion; stop/EOS tokens remain suppressed.
-    if (req.callback && (!stop_hit || finish_reason == FinishReason::MaxTokens)) {
+    if (req.callback && (!stop_hit || finish_reason == FinishReason::MaxTokens) &&
+        !req.canceled.load(std::memory_order_acquire)) {
         try {
             req.callback(token, text_piece);
         } catch (const std::exception& e) {
@@ -1793,7 +1771,7 @@ void AutoregressivePipelineExecutor::EmitSample(RequestImpl& req, TokenId token,
         }
     }
 
-    if (stop_hit) {
+    if (stop_hit && !req.canceled.load(std::memory_order_acquire)) {
         // decode 整体完成观测（自首个 decode 前向后——ReclaimAndFill_
         // 入池点起，含最后一轮 forward + 终态判定；token 数不含 prompt
         // 段（token_ids 为纯生成量）；吞吐 = 生成 tokens / decode 墙钟）。
@@ -1804,8 +1782,8 @@ void AutoregressivePipelineExecutor::EmitSample(RequestImpl& req, TokenId token,
                           static_cast<unsigned long long>(req.context_id.value), req.token_ids.size(), ms,
                           ms > 0.0 ? req.token_ids.size() * 1000.0 / ms : 0.0);
         }
-        req.SetTerminal(RequestStatus::Completed, finish_reason);
-        ClearActiveGenerate_(req.context_id);
+        req.SetTerminalWithCleanup(RequestStatus::Completed, finish_reason,
+                                   [this, &req] { ClearActiveGenerate_(req.context_id); });
     }
 }
 
@@ -1815,8 +1793,6 @@ bool AutoregressivePipelineExecutor::SampleOutput(const StepOutput& out, int slo
     if (!out.logits) {
         CANN_LLM_LOGE("postprocess.sample: logits missing after forward");
         req.SetTerminal(RequestStatus::Failed, FinishReason::Error);
-        RollbackHistoryIfNeeded_(req, RequestStatus::Failed);
-        ClearActiveGenerate_(req.context_id);
         return false;
     }
 
@@ -1831,8 +1807,6 @@ bool AutoregressivePipelineExecutor::SampleOutput(const StepOutput& out, int slo
     if (!st.ok()) {
         CANN_LLM_LOGE("postprocess.sample: sample failed (st=%d)", st.code);
         req.SetTerminal(RequestStatus::Failed, FinishReason::Error);
-        RollbackHistoryIfNeeded_(req, RequestStatus::Failed);
-        ClearActiveGenerate_(req.context_id);
         return false;
     }
 
@@ -1846,19 +1820,7 @@ void AutoregressivePipelineExecutor::ProcessOutput(StepOutput& out, int slot_idx
         return;
     }
 
-    // 检查 cancel
-    if (req->canceled.load(std::memory_order_acquire)) {
-        req->SetTerminal(RequestStatus::Canceled, FinishReason::Canceled);
-        RollbackHistoryIfNeeded_(*req, RequestStatus::Canceled);
-        ClearActiveGenerate_(req->context_id);
-        return;
-    }
-
-    // 终态防御扫描（Step 内部失败终态化的请求会带着 Failed 出现在
-    // out.slots——assembler/sampler 前的统一 R10 回退点）
-    if (req->status.load(std::memory_order_acquire) == RequestStatus::Failed) {
-        RollbackHistoryIfNeeded_(*req, RequestStatus::Failed);
-        ClearActiveGenerate_(req->context_id);
+    if (req->canceled.load(std::memory_order_acquire) || req->IsTerminal()) {
         return;
     }
 
@@ -1914,10 +1876,6 @@ void AutoregressivePipelineExecutor::RunLoop()
         }
 
         if (!st.ok()) {
-            // FAILURE：Step 已将受影响请求标记为 Failed 并清理（含 Forward 失败
-            // 路径）。failure 分支不填 out.slots（Scheduler 内部已终态化）；
-            // R10 台账回退由 Terminal 处理点统一承担——本 loop 尾的
-            // RollbackHistoryIfNeeded_ 扫描下方.Header 注记。
             continue;
         }
 
@@ -1944,24 +1902,23 @@ AutoregressivePipelineExecutor::ContextCache AutoregressivePipelineExecutor::Res
 
 void AutoregressivePipelineExecutor::RollbackHistoryIfNeeded_(const RequestImpl& req, RequestStatus terminal)
 {
-    // R10 失败/取消一致性：台账与池记账回退到本轮提交前快照（该轮视为
-    // 未发生）。Completed 不回滚（成功链保留供下轮复用）。
     if (terminal == RequestStatus::Completed) {
         return;
     }
     ContextCache cache = ResolveCache_(req.context_id);
     if (!cache.history || !cache.pool) {
-        return; // Context 已销毁——随池释放，无事可回
+        return;
     }
-    cache.history->Restore(req.history_snapshot);
-    if (req.pool_total_written_snapshot < cache.pool->TotalWritten(0)) {
-        // 仅回退（快照 < 当前 = 本轮推进过）；快照 == 当前（请求尚未
-        // 写 KV 即终态）为幂等 no-op。
-        static_cast<void>(cache.pool->RollbackTo(0, req.pool_total_written_snapshot));
+    const auto slot = req.kv_slot_actual < 0 ? cache.history->KvSlotId() : req.kv_slot_actual;
+    if (req.kv_slot_actual < 0 && cache.pool->TotalWritten(slot) == req.pool_total_written_snapshot) {
+        cache.history->Restore(req.history_snapshot);
+    } else {
+        cache.history->Clear();
+        cache.pool->ResetLedgerOnSlot(slot);
     }
     CANN_LLM_LOGI("promptcache.rollback: ctx=%llu terminal=%d history=%zu pool_total=%zu",
                   static_cast<unsigned long long>(req.context_id.value), static_cast<int>(terminal),
-                  cache.history->Size(), static_cast<std::size_t>(cache.pool->TotalWritten(0)));
+                  cache.history->Size(), cache.pool->TotalWritten(slot));
 }
 
 // ── PipelineExecutorFactory ─────────────────────────────────────────────────

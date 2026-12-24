@@ -15,7 +15,6 @@
 // 模板池经 BindFrom 把 tensors_ 薄壳转发指向活动 Context 池列表（Q10 乙）；
 // SetContext/DestroyContext 在无在飞窗口切换（Q14 锁纪律）。
 #include "core/component/kv_cache_pool/kv_cache_pool.h"
-#include "securec.h"
 #include "infra/log.h"
 
 #include <cstring>
@@ -318,8 +317,7 @@ Status KvCachePool::EnsureKvTensor(int layer, bool is_value, const TensorDesc& d
     // 友好；两池口径统一。复用路径不重复清——运行期 lane 生命周期仍靠 cursor
     // 覆写 + mask。
     std::shared_ptr<ITensorBuffer> t = std::move(created[0]);
-    const auto size = t->GetSize();
-    if (size != 0 && memset_s(t->GetData(), size, 0, size) != EOK) {
+    if (hiai::SetStateTensorBufferZero(*t) != hiai::SUCCESS) {
         return Status::FAILURE;
     }
     CANN_LLM_LOGI("kv_pool.ensure_tensor: layer %d %s tensor created dims=[%s], dtype=%d, "

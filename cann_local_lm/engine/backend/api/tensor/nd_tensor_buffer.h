@@ -41,6 +41,12 @@ public:
 };
 
 std::shared_ptr<INDTensorBuffer> CreateNDTensorBuffer(const NDTensorDesc& tensorDesc);
+std::shared_ptr<INDTensorBuffer> CreateStateTensorBuffer(const NDTensorDesc& tensorDesc);
+Status SetStateTensorBufferZero(INDTensorBuffer& tensor, size_t offset, size_t bytes);
+inline Status SetStateTensorBufferZero(INDTensorBuffer& tensor)
+{
+    return SetStateTensorBufferZero(tensor, 0, tensor.GetSize());
+}
 std::shared_ptr<INDTensorBuffer> CreateNDTensorBuffer(const NDTensorDesc& tensorDesc, const void* data,
                                                       size_t dataSize);
 std::shared_ptr<INDTensorBuffer> CreateNDTensorBufferNoCopy(const NDTensorDesc& tensorDesc, const void* data,

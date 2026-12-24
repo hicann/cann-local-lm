@@ -888,7 +888,15 @@ TEST(ConfigParseTest, KvCacheDtypeCaseInsensitive)
     EXPECT_EQ(pipe.ParsedKvCacheDtype(), DataType::FLOAT16);
 }
 
-// 缺省 = FLOAT16；未知值（无对应 DataType，如 "bf16"）WARN 回退 FLOAT16 不阻断
+TEST(ConfigParseTest, ParsesBFloat16KvCache)
+{
+    ModelArtifact a;
+    a.meta_json.data = Buf(R"({"model_config":{"kv_cache_max_len":512,"num_hidden_layers":4,"kv_cache_type":"bf16"}})");
+    AutoregressivePipelineExecutor pipe(a, EngineOptions{});
+    EXPECT_EQ(pipe.ParsedKvCacheDtype(), DataType::BFLOAT16);
+}
+
+// 缺省 = FLOAT16；未知值（无对应 DataType）WARN 回退 FLOAT16 不阻断
 // （WARN 而非静默：stderr 断言 config.load.kv_cache_type 详因键）
 TEST(ConfigParseTest, KvCacheDtypeDefaultAndUnknownFallback)
 {
@@ -900,7 +908,7 @@ TEST(ConfigParseTest, KvCacheDtypeDefaultAndUnknownFallback)
     ModelArtifact b;
     b.meta_json.data = Buf(
         R"({"model_config":{"kv_cache_max_len":512,"num_hidden_layers":4,
-                         "kv_cache_type": "bf16"}})");
+                         "kv_cache_type": "not-a-dtype"}})");
     test_util::StderrCapture cap;
     AutoregressivePipelineExecutor pipe2(b, EngineOptions{});
     const std::string logs = cap.Stop();

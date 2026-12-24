@@ -64,35 +64,18 @@ struct RequestImpl {
     std::size_t io_budget = SIZE_MAX;
 
     // ── PromptCache 请求级记账（design §4.4；worker 单线程写，无并发面）──
-    /// R10 回退快照：提交时台账副本（请求 Failed/Cancel 终态回退重灌）。
+    /// 排队期间取消可恢复原历史；占用 KV 工位后取消则清空缓存。
     std::vector<TokenId> history_snapshot;
-    /// 提交时池 total_written 快照（与 history_snapshot 同点拷贝；终态
-    /// RollbackTo 回退目标）。
     std::size_t pool_total_written_snapshot = 0;
-    /// 本轮全量输入 ids（REQ-2.1：首个 chunk prefill 完成点一次性追加台账；
-    /// R10 回退亦用其首 reusable 位对齐——快照语义已含）。
     std::vector<TokenId> prompt_ids;
-    /// 复用长（MatchCachedTokens 出参；REQ-2.1 台账追加起点 == 提交时台账长,
-    /// prefill 完成点从 reusable 追加到全量长）。
     std::size_t reusable_len = 0;
-    /// 预绑定 KV 工位：≥0 = 命中请求的台账登记工位（GenerateAsync 按台账
-    /// KvSlotId 预置，scheduler 直用不再 AllocKvSlot——Alloc 的复用/驱逐
-    /// 路径清零 total_written 会把 ResumeSlot 刚恢复的记账抹掉）。
-    /// -1 = miss/普通请求，走既有 AllocKvSlot 分配路径。
+    /// 命中的工位在首个 prefill 块开始时恢复到 reusable_len。
     int kv_slot_prefilled = -1;
-    /// 实际占用工位（Step 期回写，命中预绑定/Alloc 分配两路皆覆盖；worker
-    /// 单线程无竞态）：pipeline 首个 prefill 完成记账点读此值回写台账
-    /// SetKvSlotId——使工位记录对 miss 请求也真实（而非恒 0 假设）。
+    /// 工位仍为 -1 时，调度器还没有改变 KV。
     int kv_slot_actual = -1;
     /// 台账记账已落位标记（首个 prefill chunk 完成点一次性；无 PromptCache
     /// 台账的场景（R3）恒 false，防重入）。
     bool history_prefill_applied = false;
-    /// R10 终态回退闭包（pipeline GenerateAsync 期注入：台账 Restore +
-    /// 池 RollbackTo；仅 Canceled/Failed 终态可调——Completed 不进回退，
-    /// 成功链记账保留供下轮复用，调用点负责判定）。Scheduler 内部终态化点
-    /// （Cancel 驱逐 / 就绪性检查 Fail / ReclaimAndFill_ 清理）调用——
-    /// 这些点 pipeline 不再可见请求，回退只能随 req 携带。幂等（多次调用
-    /// 仅首次生效——回退本质 = 恢复提交前快照，天然幂等）。
     std::function<void()> rollback_cache;
 
     // ── 推理耗时观测（worker 单线程写，无并发面）──
@@ -113,9 +96,34 @@ struct RequestImpl {
     /// worker 线程调：设终态并唤醒 Wait
     void SetTerminal(RequestStatus s, FinishReason fr)
     {
-        finish_reason = fr;
+        SetTerminalWithCleanup(s, fr, [&] {
+            if (s != RequestStatus::Completed && rollback_cache) {
+                rollback_cache();
+            }
+        });
+    }
+
+private:
+    friend class AutoregressivePipelineExecutor;
+    friend class Scheduler;
+
+    bool IsTerminal() const noexcept
+    {
+        const auto current = status.load(std::memory_order_acquire);
+        return current == RequestStatus::Completed || current == RequestStatus::Canceled ||
+               current == RequestStatus::Failed;
+    }
+
+    template <typename Cleanup>
+    void SetTerminalWithCleanup(RequestStatus s, FinishReason fr, Cleanup cleanup)
+    {
         {
             std::lock_guard<std::mutex> lk(mtx);
+            if (IsTerminal()) {
+                return;
+            }
+            finish_reason = fr;
+            cleanup();
             status.store(s, std::memory_order_release);
         }
         cv.notify_all();
@@ -164,10 +172,7 @@ public:
     /// 取消某 Context 所有在飞请求
     Status CancelContext(ContextId);
 
-    /// Scheduler 尚有活任务判断（ADR-0002 S4 在飞口径第二支）：prefill 队列
-    /// 非空 或 decode 池有 active 或 pending_decode 非空。请求一经完全出队
-    /// （终态化）即不在册。SetContext 消费——检查与切换在 pipeline
-    /// context_mtx_ 临界区内，取 scheduler_mtx_ 无嵌套问题。
+    /// 检查 prefill 队列、待入池请求和 decode 工位。
     bool HasActiveTasks();
 
     // 状态查询（可观测性）
@@ -227,11 +232,11 @@ private:
     std::vector<DecodeSlot> decode_pool_;     // 容量 = max_batch_size
     std::deque<PendingEntry> pending_decode_; // prefill 完成待入 decode 池
 
+    // SetContext 切换缓存池时已持有 mtx_，不能再通过 HasActiveTasks 重复加锁。
+    bool HasActiveTasksLocked() const;
     /// 内部：清理终态/canceled slot，补位 pending_decode → 空位
     void ReclaimAndFill_();
     void FillDecodeSlots();
-    /// 内部：R10 终态回退（req 携带闭包；幂等——Completed 场景 pipeline
-    /// 注入 no-op，未注入（历史遗留直接构造 RequestImpl 的 UT）安全跳过）
     static void RollbackCache_(const std::shared_ptr<RequestImpl>& req);
 
     friend class AutoregressivePipelineExecutor; // pipeline 需唤醒 cv_ + 访问 decode_pool_

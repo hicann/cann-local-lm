@@ -47,6 +47,7 @@ size_t StorageElemSize(EmbeddingType t)
         case EmbeddingType::Fp32:
             return 4;
         case EmbeddingType::Fp16:
+        case EmbeddingType::Bf16:
             return 2;
         case EmbeddingType::Int8:
             return 1;
@@ -80,6 +81,8 @@ bool ConversionSupported(EmbeddingType src, DataType dst)
     switch (src) {
         case EmbeddingType::Fp32:
             return dst == DataType::FLOAT32;
+        case EmbeddingType::Bf16:
+            return dst == DataType::BFLOAT16;
         case EmbeddingType::Fp16:
             return dst == DataType::FLOAT16 || dst == DataType::FLOAT32;
         case EmbeddingType::Int8:
@@ -107,6 +110,8 @@ Status ConvertRows(const void* src, EmbeddingType src_type, void* dst, DataType 
 
     if (src_type == EmbeddingType::Fp32) { // 同型 memcpy
         return CopyEmbeddingBytes(dst, src, elem_count * 4);
+    } else if (src_type == EmbeddingType::Bf16) {
+        return CopyEmbeddingBytes(dst, src, elem_count * sizeof(uint16_t));
     } else if (src_type == EmbeddingType::Fp16) {
         if (dst_type == DataType::FLOAT16) {
             return CopyEmbeddingBytes(dst, src, elem_count * 2);
@@ -395,6 +400,8 @@ Status ParseMainSection(const MainSectionFields& fields, EmbeddingConfig* out)
         out->table_type = EmbeddingType::Fp32;
     } else if (type == "fp16") {
         out->table_type = EmbeddingType::Fp16;
+    } else if (type == "bf16") {
+        out->table_type = EmbeddingType::Bf16;
     } else if (type == "int8") {
         out->table_type = EmbeddingType::Int8;
     } else if (type == "int4") {
@@ -443,6 +450,8 @@ Status ParseIdentitySection(const std::string& identity_type, const std::string&
         out->token_identity_type = EmbeddingType::Fp16;
     } else if (identity_type == "fp32") {
         out->token_identity_type = EmbeddingType::Fp32;
+    } else if (identity_type == "bf16") {
+        out->token_identity_type = EmbeddingType::Bf16;
     } else if (identity_type == "int8") {
         out->token_identity_type = EmbeddingType::Int8;
     } else if (identity_type == "int4") {
@@ -453,9 +462,11 @@ Status ParseIdentitySection(const std::string& identity_type, const std::string&
 
     // identity_scale_type：identity scale 段读取类型（正拼键，meta 仅此一拼写）；
     // 缺省 fp16。仅图带 scale 工位时被消费（pipeline 依图回填 None = 不读——
-    // 图缺工位属正常形态不数值化报错）；"none" 为非法值（段降级）
+    // 图缺工位属正常形态不数值化报错）；未量化 BF16 表允许 "none"。
     if (identity_scale_type.empty() || identity_scale_type == "fp16") {
         out->token_identity_scale_type = EmbeddingScaleType::Fp16;
+    } else if (identity_scale_type == "none" && out->token_identity_type == EmbeddingType::Bf16) {
+        out->token_identity_scale_type = EmbeddingScaleType::None;
     } else if (identity_scale_type == "fp32") {
         out->token_identity_scale_type = EmbeddingScaleType::Fp32;
     } else {
@@ -1027,6 +1038,24 @@ Status WriteTableRows(const RowSource& source, ITensorBuffer& slot, const TokenI
 
 Status GatherSlotScales(const ScaleSource& source, ITensorBuffer& slot, const TokenId* ids, size_t count)
 {
+    if (source.dtype == EmbeddingScaleType::None) {
+        // None describes the file. The graph input determines how to encode the unit scale.
+        const auto elements = count * source.groups;
+        switch (slot.GetTensorDesc().dataType) {
+            case DataType::FLOAT32:
+                std::fill_n(static_cast<float*>(slot.GetData()), elements, 1.0f);
+                break;
+            case DataType::FLOAT16:
+                std::fill_n(static_cast<fp16_t*>(slot.GetData()), elements, fp16_t(1.0f));
+                break;
+            case DataType::BFLOAT16:
+                std::fill_n(static_cast<uint16_t*>(slot.GetData()), elements, uint16_t{0x3f80});
+                break;
+            default:
+                return Status::INVALID_ARGUMENT;
+        }
+        return Status::SUCCESS;
+    }
     const auto bytesPerRow = source.groups * detail::ScaleElemSize(source.dtype);
     std::vector<char> raw(count * bytesPerRow);
     for (size_t i = 0; i < count; ++i) {
@@ -1041,7 +1070,7 @@ Status GatherSlotScales(const ScaleSource& source, ITensorBuffer& slot, const To
 }
 
 Status ResolveScaleSlot(const std::vector<std::shared_ptr<ITensorBuffer>>& inputs, size_t index, size_t count,
-                        size_t groups, std::shared_ptr<ITensorBuffer>& slot)
+                        size_t groups, EmbeddingScaleType sourceType, std::shared_ptr<ITensorBuffer>& slot)
 {
     if (index >= inputs.size()) {
         return Status::NOT_FOUND;
@@ -1051,8 +1080,9 @@ Status ResolveScaleSlot(const std::vector<std::shared_ptr<ITensorBuffer>>& input
         return Status::INVALID_ARGUMENT;
     }
     const auto type = slot->GetTensorDesc().dataType;
-    if ((type != DataType::FLOAT32 && type != DataType::FLOAT16) ||
-        !SlotHasRows(*slot, count, groups, detail::SlotElemSize(type))) {
+    const bool supported = type == DataType::FLOAT32 || type == DataType::FLOAT16 ||
+                           (sourceType == EmbeddingScaleType::None && type == DataType::BFLOAT16);
+    if (!supported || !SlotHasRows(*slot, count, groups, detail::SlotElemSize(type))) {
         return Status::INVALID_ARGUMENT;
     }
     return Status::SUCCESS;
@@ -1122,10 +1152,11 @@ Status TextEmbedding::FillInputs(const std::vector<std::shared_ptr<ITensorBuffer
         return Status::INVALID_ARGUMENT;
     }
     std::shared_ptr<ITensorBuffer> scale;
-    if (cfg_.scale_type != EmbeddingScaleType::None) {
-        const auto pos = FindEmbedScaleSlot(name_index);
+    const auto pos = FindEmbedScaleSlot(name_index);
+    if (cfg_.scale_type != EmbeddingScaleType::None ||
+        (cfg_.table_type == EmbeddingType::Bf16 && pos != name_index.end())) {
         const auto index = pos == name_index.end() ? inputs.size() : pos->second;
-        if (auto status = ResolveScaleSlot(inputs, index, count, groups_, scale); !status.ok()) {
+        if (auto status = ResolveScaleSlot(inputs, index, count, groups_, cfg_.scale_type, scale); !status.ok()) {
             return status;
         }
     }
@@ -1200,10 +1231,12 @@ Status TextEmbedding::FillTokenIdentitySlot_(const std::vector<std::shared_ptr<I
         return Status::INVALID_ARGUMENT;
     }
     std::shared_ptr<ITensorBuffer> scale;
-    if (ic.token_identity_scale_type != EmbeddingScaleType::None) {
-        const auto pos = FindIdentityScaleSlot(name_index);
+    const auto pos = FindIdentityScaleSlot(name_index);
+    if (ic.token_identity_scale_type != EmbeddingScaleType::None ||
+        (ic.token_identity_type == EmbeddingType::Bf16 && pos != name_index.end())) {
         const auto index = pos == name_index.end() ? inputs.size() : pos->second;
-        if (auto status = ResolveScaleSlot(inputs, index, count, 1, scale); !status.ok()) {
+        if (auto status = ResolveScaleSlot(inputs, index, count, 1, ic.token_identity_scale_type, scale);
+            !status.ok()) {
             return status;
         }
     }

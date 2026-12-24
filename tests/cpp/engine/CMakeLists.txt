@@ -66,6 +66,12 @@ function(cannlm_add_engine_ut name)
     cannlm_register_tests(${name})
 endfunction()
 
+cannlm_add_engine_ut(ut_sampler        ${CMAKE_CURRENT_SOURCE_DIR}/test_sampler.cpp)
+cannlm_add_engine_ut(ut_request_handle ${CMAKE_CURRENT_SOURCE_DIR}/test_request_handle.cpp)
+cannlm_add_engine_ut(ut_data_type_utils ${CMAKE_CURRENT_SOURCE_DIR}/test_data_type_utils.cpp)
+
+# This group uses NDK stubs or replaces the NDK factories at link time.
+if(CANN_LM_ENGINE_BACKEND STREQUAL "CANN_KIT")
 # ── model_executor UT（多源文件合一；原 model_executor/ 子目录已上移拍平）──
 add_executable(model_executor_ut
     ${CMAKE_CURRENT_SOURCE_DIR}/test_kv_cache_pool.cpp
@@ -110,10 +116,7 @@ cannlm_register_tests(ut_engine_executor
     PROPERTIES ENVIRONMENT "CANN_LM_NDK_LIB_DIR=${CMAKE_BINARY_DIR}")
 cannlm_add_engine_ut(ut_c_api           ${CMAKE_CURRENT_SOURCE_DIR}/test_c_api.cpp)
 cannlm_add_engine_ut(ut_scheduler       ${CMAKE_CURRENT_SOURCE_DIR}/test_scheduler.cpp)
-cannlm_add_engine_ut(ut_sampler        ${CMAKE_CURRENT_SOURCE_DIR}/test_sampler.cpp)
-cannlm_add_engine_ut(ut_request_handle ${CMAKE_CURRENT_SOURCE_DIR}/test_request_handle.cpp)
 cannlm_add_engine_ut(ut_share_weights_executor ${CMAKE_CURRENT_SOURCE_DIR}/test_share_weights_executor.cpp)
-cannlm_add_engine_ut(ut_data_type_utils ${CMAKE_CURRENT_SOURCE_DIR}/test_data_type_utils.cpp)
 
 # ── PromptCache UT（环形 KV 池/缓存台账/增量切块，docs/prompt_cache_spec.md）──
 cannlm_add_engine_ut(ut_prompt_cache ${CMAKE_CURRENT_SOURCE_DIR}/test_prompt_cache.cpp)
@@ -133,12 +136,18 @@ cannlm_add_engine_ut(ut_eos_stop ${CMAKE_CURRENT_SOURCE_DIR}/test_eos_stop.cpp)
 target_compile_definitions(ut_eos_stop PRIVATE
     EOS_TOKENIZER_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tokenizer")
 
+endif()
+
 # ── VocabStore L4 .bincache sidecar UT（perf_optimize.md §5 L4①-④）──
 cannlm_add_engine_ut(ut_vocab_store ${CMAKE_CURRENT_SOURCE_DIR}/test_vocab_store.cpp)
 
 # ── Logger 格式化 UT（stderr_capture.h 与源文件同目录，相对 include 自解析）──
 cannlm_add_engine_ut(ut_logger ${CMAKE_CURRENT_SOURCE_DIR}/test_logger.cpp)
 
+if(CANN_LM_ENGINE_BACKEND STREQUAL "CANN_ACL")
+    cannlm_add_engine_ut(ut_ascendcl_backend ${CMAKE_CURRENT_SOURCE_DIR}/test_ascendcl_backend.cpp)
+    target_include_directories(ut_ascendcl_backend SYSTEM PRIVATE ${ASCENDCL_INCLUDE_DIR})
+else()
 # ut_backend_shareweights 需要 ohos_compat.h force-include
 add_executable(ut_backend_shareweights ${CMAKE_CURRENT_SOURCE_DIR}/test_backend_shareweights.cpp)
 target_link_libraries(ut_backend_shareweights PRIVATE cann_lm_engine ${_GTEST_LIBS})
@@ -146,6 +155,7 @@ target_compile_options(ut_backend_shareweights PRIVATE -Wall -Wextra -Wpedantic
     -include ${_ENGINE_DIR}/hiai_acl/src/ohos_compat.h)
 target_include_directories(ut_backend_shareweights PRIVATE ${_ENGINE_DIR})
 cannlm_register_tests(ut_backend_shareweights)
+endif()
 
 # ── ut_tokenizer（需要 fixture dir + nlohmann/json include）──
 add_executable(ut_tokenizer ${CMAKE_CURRENT_SOURCE_DIR}/test_tokenizer.cpp)
@@ -156,6 +166,7 @@ target_compile_definitions(ut_tokenizer PRIVATE
     TOKENIZER_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tokenizer")
 cannlm_register_tests(ut_tokenizer)
 
+if(CANN_LM_ENGINE_BACKEND STREQUAL "CANN_KIT")
 # ── ut_text_embedding ──
 add_executable(ut_text_embedding ${CMAKE_CURRENT_SOURCE_DIR}/test_text_embedding.cpp)
 target_link_libraries(ut_text_embedding PRIVATE cann_lm_engine ${_GTEST_LIBS})
@@ -163,6 +174,8 @@ target_compile_options(ut_text_embedding PRIVATE -Wall -Wextra -Wpedantic)
 target_include_directories(ut_text_embedding PRIVATE ${_ENGINE_DIR})
 cannlm_register_tests(ut_text_embedding
     PROPERTIES ENVIRONMENT "CANN_LM_NDK_LIB_DIR=${CMAKE_BINARY_DIR}")
+
+endif()
 
 # ── tokenizer realdata（检测 tmp/ 实物存在才注册）──
 set(TMP_TOKENIZER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../tmp")
@@ -180,7 +193,7 @@ else()
 endif()
 
 # ── stub_ndk（host 回归：NDK 打桩 .so）──
-if(NOT CMAKE_CROSSCOMPILING)
+if(NOT CMAKE_CROSSCOMPILING AND CANN_LM_ENGINE_BACKEND STREQUAL "CANN_KIT")
     add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/stub_ndk stub_ndk_build EXCLUDE_FROM_ALL)
     foreach(t model_executor_ut ut_input_assembler ut_text_embedding ut_engine_executor)
         if(TARGET ${t})

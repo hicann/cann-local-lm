@@ -220,8 +220,7 @@ private:
     // ── PromptCache pipeline 侧接线（design §4.4 / spec REQ-2/4/8/11）──
     /// ContextCache 拷贝取用（pool/history shared_ptr 拷贝；持 context_mtx_）
     ContextCache ResolveCache_(ContextId cid) const;
-    /// R10 终态回退（req Failed/Canceled 出队点）：台账 Restore 快照 +
-    /// 池 RollbackTo 快照——本轮请求视为未发生。Completed 旱退（成功链保留）。
+    /// 请求已占用工位时，原 KV 可能已被覆盖，下次生成需要重新计算。
     void RollbackHistoryIfNeeded_(const RequestImpl& req, RequestStatus terminal);
     std::thread worker_;
     std::atomic<bool> stop_{false};

@@ -51,8 +51,10 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <future>
 #include <memory>
 #include <string>
 #include <vector>
@@ -400,6 +402,48 @@ TEST(EosStopTest, EosUnconfiguredNoBehaviorChange_TC_EOS3)
     EXPECT_EQ(eos_stop_mock::g_npos_log[0], (std::vector<int32_t>{0, 1, 2, 3, 4, 5, 6, 7}));
     EXPECT_EQ(eos_stop_mock::g_npos_log[1], (std::vector<int32_t>{1}));
     EXPECT_EQ(eos_stop_mock::g_npos_log[2], (std::vector<int32_t>{2}));
+}
+
+TEST(EosStopTest, CancelContextKeepsRequestActiveUntilCallbackReturns)
+{
+    // The first token is emitted after prefill, the second after a decode step.
+    for (int budget : {1, 2}) {
+        std::promise<void> entered, resume;
+        auto released = resume.get_future();
+        int callbacks = 0;
+        eos_stop_mock::ResetMocks();
+        EosTestEnv env(-1);
+        Context ctx, other;
+        ASSERT_TRUE(env.engine->CreateContext(&ctx).ok());
+        ASSERT_TRUE(env.engine->CreateContext(&other).ok());
+        ASSERT_TRUE(env.engine->SetContext(ctx.id()).ok());
+        Prompt prompt;
+        prompt.text = "a";
+        RequestOptions options;
+        options.max_tokens = budget;
+        RequestHandle handle;
+        auto callback = [&](TokenId, std::string) {
+            if (++callbacks != budget) {
+                return;
+            }
+            entered.set_value();
+            EXPECT_EQ(released.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+        };
+        ASSERT_TRUE(env.engine->GenerateAsync(prompt, {}, options, &handle, callback).ok());
+        ASSERT_EQ(entered.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+        EXPECT_TRUE(env.engine->CancelContext(ctx.id()).ok());
+        EXPECT_FALSE(handle.IsDone());
+        EXPECT_EQ(env.engine->SetContext(other.id()).code, Status::INVALID_STATE);
+        EXPECT_EQ(env.engine->DestroyContext(ctx.id()).code, Status::INVALID_STATE);
+        RequestHandle next;
+        EXPECT_EQ(env.engine->GenerateAsync(prompt, {}, options, &next).code, Status::INVALID_STATE);
+        resume.set_value();
+        Result result;
+        EXPECT_EQ(handle.Wait(&result).code, Status::CANCELED);
+        EXPECT_EQ(callbacks, budget);
+        EXPECT_TRUE(env.engine->SetContext(other.id()).ok());
+        EXPECT_TRUE(env.engine->DestroyContext(ctx.id()).ok());
+    }
 }
 
 TEST(EosStopTest, SingleTokenBudgetEmitsBeforeWaitReturns)

@@ -221,7 +221,7 @@ fields (features / frame mask / slot indices).
 | G2 fusion equivalence | audio features into prefill via the scatter / concat path vs the original masked_scatter path | bitwise identical |
 | G3 artifact numerics | audio_encode PTE vs eager bins; prefill/decode replay | per-stage cosine ≥ 0.99, no illegal values (script-checked); argmax recorded per C5 (identical on every run) |
 | G4 end-to-end | demo generation on real speech samples (real speech with reference transcripts, not synthetic tones) | semantically correct (transcription/translation reviewed against the reference text); PTE and eager greedy token streams identical or differing within the noise band |
-| G5 evaluation alignment | **primary acceptance benchmark: CoVoST** (Gemma4's official audio benchmark, speech translation, BLEU), PTE vs eager on the same clips under the same protocol (generation protocol max_steps=48, EOS per the official set) | README K3 BLEU-class criterion: macro-average difference ≤ 0.5 points and per-direction differences ≤ a few points (measured: en→de -0.14; 21-direction macro -0.08, one direction with |Δ|≥1.0) |
+| G5 evaluation alignment | **primary acceptance benchmark: CoVoST** (Gemma4's official audio benchmark, speech translation, BLEU), PTE vs eager on the same clips under the same protocol (generation protocol max_steps=48, EOS per the official set) | README K3 BLEU-class criterion: macro-average difference ≤ 0.5 points and per-direction differences ≤ a few points (measured: en→de -0.14; 21-direction macro -0.08, one direction with \|Δ\|≥1.0) |
 
 Note on G0b measured values: all three measurements correspond to different
 inputs and configurations and all pass — `mm_pt2.py` gate synthetic `seed(7)` Gaussian input 0.99997902; real 3s

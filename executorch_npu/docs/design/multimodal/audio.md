@@ -182,7 +182,7 @@ runner 增量：replay 模式（spec 驱动多模块
 | G2 融合等价 | 音频特征进 prefill 的 scatter / concat 路径 vs 原 masked_scatter 路径 | bitwise 一致 |
 | G3 产物数值 | audio_encode PTE vs eager bins；prefill/decode 重放 | 每段 cosine ≥ 0.99、无非法值（脚本判定）；argmax 一致为记录项（C5 噪声带口径，历次实测均一致） |
 | G4 端到端 | 真实语音样本 demo 生成（带参照文本的真实语音，非合成音） | 语义正确（转写/翻译对照参照文本人工评审）；PTE 与 eager greedy token 流一致或差异在噪声带 |
-| G5 评测对齐 | **主验收基准：CoVoST**（Gemma4 官方音频基准，语音翻译，BLEU），PTE vs eager 同题同协议（生成协议 max_steps=48，EOS 按官方集合） | README K3 BLEU 类判据：宏平均差 ≤ 0.5 分且各语向差 ≤ 少数分（实测：en→de -0.14；21 语向宏平均 -0.08，仅 1 语向 |Δ|≥1.0） |
+| G5 评测对齐 | **主验收基准：CoVoST**（Gemma4 官方音频基准，语音翻译，BLEU），PTE vs eager 同题同协议（生成协议 max_steps=48，EOS 按官方集合） | README K3 BLEU 类判据：宏平均差 ≤ 0.5 分且各语向差 ≤ 少数分（实测：en→de -0.14；21 语向宏平均 -0.08，仅 1 语向 \|Δ\|≥1.0） |
 
 G0b 实测值注：三个数值对应不同输入与配置，均过阈——`mm_pt2.py` 门禁合成输入（`seed(7)` 高斯噪声）
 0.99997902；真实 3s 220Hz 正弦探针（SUR-AU-5 修复后、仓内 RMSNorm）

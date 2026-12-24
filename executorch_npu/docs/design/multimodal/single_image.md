@@ -208,7 +208,7 @@ A2 布局 → mm_prefill → 首 token（host 取 logits argmax）
 | G3 状态交接 | prefill→decode 交接后 decode 输出 vs eager 参照 | cosine ≥ 0.99 且无非法值（脚本判定）；argmax 一致为记录项（历次实测均一致，脚本自动判定为待办） |
 | G4 产物数值 | 三段产物重放 vs eager 参照 bins（随机与真实图双套） | 每段 cosine ≥ 0.99、无非法值（脚本判定）；argmax 一致为记录项（历次实测均一致） |
 | G5 端到端 | demo 真实图生成 | 语义正确（人工评审）；与 eager 参照 greedy token 流一致或差异在 C5 对称平局翻转噪声带内 |
-| G6 评测对齐 | **主验收基准：OCRBench**（Qwen3.5 官方视觉基准，严协议子串匹配总分，全量 1000 题），PTE vs eager 同 bins 同协议（生成协议：验收 max_steps=32；官方对齐复跑 128 步，Qwen PTE 746 vs 官方 745） | README K3 计数类判据 |Δ| ≤ 2σ，σ=√(n(1−一致率))（实测 ±6 题 = 0.46σ/0.56σ）；各类目差 ≤ 少数题；token 级一致率披露不设门槛（C5）；HMER 类目双零现象见 README K3 披露 |
+| G6 评测对齐 | **主验收基准：OCRBench**（Qwen3.5 官方视觉基准，严协议子串匹配总分，全量 1000 题），PTE vs eager 同 bins 同协议（生成协议：验收 max_steps=32；官方对齐复跑 128 步，Qwen PTE 746 vs 官方 745） | README K3 计数类判据 \|Δ\| ≤ 2σ，σ=√(n(1−一致率))（实测 ±6 题 = 0.46σ/0.56σ）；各类目差 ≤ 少数题；token 级一致率披露不设门槛（C5）；HMER 类目双零现象见 README K3 披露 |
 
 评测数据集选取（四模态主验收基准与官方参照值、扩展参照清单、规模与
 口径约定）统一见 README「关键变更」K3。

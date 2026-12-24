@@ -274,7 +274,7 @@ runner 增量：
 | G3 视频位置等价 | video_grid_thw 位置输出 vs 逐帧图像网格位置输出 | bitwise 一致（torch.equal） |
 | G4 产物数值 | N 段全链重放（vision→prefill→decode）vs eager bins | 每段 cosine ≥ 0.99（脚本判定）；argmax 一致为记录项（历次实测均一致）；decode token 流与 eager 一致或差异在噪声带 |
 | G5 端到端 | N=2 真实图问答 demo；视频样本 demo（Qwen） | 语义正确（人工评审：跨图指代/帧序理解） |
-| G6 评测对齐 | **多图主验收基准：MMMU 多图题子集**（Qwen 官方基准套件收录、天然含多图题，≥100 题；Gemma4 卡仅公布 MMMU Pro，不同基准不作参照）；**视频主验收基准：MVBench**（Qwen3.5 官方视频基准，短视频选择题，固定子集 ≥100 条）。PTE vs eager 同题同协议（生成协议：MMMU 子集 max_steps=32 / 全量 64 / 官方对齐 512~2048；MVBench 单任务 32 / 全量 64） | README K3 计数类判据 |Δ| ≤ 2σ，σ=√(n(1−一致率))（实测：MMMU 子集 −2 题 =1.40σ；MVBench 全量 +2 题 =0.23σ；Gemma4 MMMU 多图 43 题 Δ=0、一致率 100%；Gemma4 MVBench 180 条 −2 题 =0.58σ）；各类目差 ≤ 少数题 |
+| G6 评测对齐 | **多图主验收基准：MMMU 多图题子集**（Qwen 官方基准套件收录、天然含多图题，≥100 题；Gemma4 卡仅公布 MMMU Pro，不同基准不作参照）；**视频主验收基准：MVBench**（Qwen3.5 官方视频基准，短视频选择题，固定子集 ≥100 条）。PTE vs eager 同题同协议（生成协议：MMMU 子集 max_steps=32 / 全量 64 / 官方对齐 512~2048；MVBench 单任务 32 / 全量 64） | README K3 计数类判据 \|Δ\| ≤ 2σ，σ=√(n(1−一致率))（实测：MMMU 子集 −2 题 =1.40σ；MVBench 全量 +2 题 =0.23σ；Gemma4 MMMU 多图 43 题 Δ=0、一致率 100%；Gemma4 MVBench 180 条 −2 题 =0.58σ）；各类目差 ≤ 少数题 |
 
 主验收基准与官方参照值见 README「关键变更」K3。**N 容量对照结论**：
 当前交付容量 **N_max=8**（cu_seqlens 定长 9 项）——MMMU schema

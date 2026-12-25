@@ -99,8 +99,11 @@ $DOPT_PYTHON run_gemma4_gen.py "Hello, my name is"
 ### 单 OM vs eager 验证
 
 ```bash
-# OM 为 --mode single 导出（seq_len 固定 64）；脚本默认 SEQ=8，须显式对齐
+# OM 为 --mode single 导出（seq_len 固定 64）；gemma4 脚本默认 SEQ=8，须显式对齐
 GEMMA4_OM=<om_path> HF="$GEMMA4_HF_PATH" SEQ=64 $DOPT_PYTHON run_gemma4_om.py
+
+# qwen3.5 脚本 SEQ 默认即为 64；短 prompt 右侧补齐后取最后一个真实 token 位置的 logits 与 HF 对比
+QWEN35_OM=<om_path> HF="$QWEN3_5_HF_PATH" $DOPT_PYTHON run_qwen3_5_om.py
 ```
 
 - OM logits vs eager logits maxdiff < 1.0 → MATCH（运行机制正确）
@@ -113,6 +116,7 @@ GEMMA4_OM=<om_path> HF="$GEMMA4_HF_PATH" SEQ=64 $DOPT_PYTHON run_gemma4_om.py
 | `GE_BUFFER_OPT` | `ge.bufferOptimize` | `l2_optimize`(默认)/`off_optimize`（实测 off 会编译失败） |
 | `GE_OO_LEVEL` | `ge.oo.level` | `O1`/`O3`(默认)，降优化级 |
 | `SOC_VERSION` | `ge.socVersion` | 默认 `Ascend910_9362` |
+| `GE_EXTERNAL_WEIGHT` | `ge.externalWeight` | `0`=权重内嵌进 OM（未设置时的默认）/`1`=每个权重一个文件/`2`=全部权重合为 `weight/` 目录（`.run` 包 `set_env.sh` 默认设为 `2`） |
 | `ASCEND_SLOG_PRINT_TO_STDOUT` | — | `1` 打开 GE 详细日志 |
 
 ## OM 算子表（gemma4，关 AUB，20 种）

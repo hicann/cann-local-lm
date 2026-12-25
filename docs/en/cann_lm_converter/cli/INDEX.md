@@ -35,6 +35,8 @@ English | [简体中文](../../../zh/cann_lm_converter/cli/INDEX.md)
 | `--num-layers` | — | Export only the first N layers (slicing/debugging, None=all) |
 | `--quant-path` | — | CANN lightweight tool GPTQ output path (quantization integration, see [INDEX.md](../quant/INDEX.md)) |
 | `--quant-method` | — | Quantization algorithm, either `gptq` or `awq`. Scenario 2 launches the lightweight tool in a subprocess. Mutually exclusive with `--quant-path`. |
+| `--use-embeddings` / `--no-use-embeddings` | enabled | Keep the embed_tokens lookup on the host (the runner reads `host_weights_*` from the export directory); `--no-use-embeddings` moves the lookup into the graph |
+| `--weight-bits` | `4` | Quantized weight bit width, `4` or `8`; only valid together with `--quant-method`. On A3/A5/350, 4 bit exports as W4A16 and 8 bit as W8A8 |
 
 > For full parameter descriptions, see [cli_design.md](./cli_design.md) "Command-Line Parameters".
 

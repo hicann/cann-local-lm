@@ -9,7 +9,7 @@
 
 """ACL python 运行 qwen3.5 OM (embeddings 入图) + 对比 HF (验证 OM 运行机制).
 
-OM 图输入含 embeddings [1,8,1024], 无 input_ids (embed_tokens 查表外置到 host);
+OM 图输入含 embeddings [1,SEQ,1024] (SEQ 须与 --mode single 导出的 seq_len 一致, 默认 64), 无 input_ids (embed_tokens 查表外置到 host);
 host 用 CPU 模型 embed_tokens 查表算 embeddings 喂 OM (tie_word_embeddings,
 embed_tokens weight = lm_head weight; OM 图内 lm_head 保留, 查表权重 host 侧复用);
 对比 HF (HF 用 input_ids, 数值等价: cann_local_lm embed_tokens weight 来自 HF).
@@ -28,7 +28,9 @@ import torch
 
 OM = os.environ["QWEN35_OM"]
 HF = os.environ["HF"]
-SEQ = 8
+SEQ = int(
+    os.environ.get("SEQ", 64)
+)  # 等于 --mode single 导出时的 seq_len (converter 固定 64)
 KV_MAX = 2048
 DEV = 0
 os.environ.setdefault("TORCH_DEVICE_BACKEND_AUTOLOAD", "0")
@@ -145,6 +147,15 @@ def run_om(sample):
         f"  OM inputs ({ni}): input_ids={'Y' if has_ids else 'N'} embeddings={'Y' if has_emb else 'N'}"
     )
     inputs = flatten_to_om_inputs(sample, in_names)
+    # 输入缓冲按 sample 张量分配, 与 OM 声明的形状不一致时 execute 只会报晦涩的 ACL 错误, 这里提前给出原因。
+    for i, (name, t) in enumerate(zip(in_names, inputs)):
+        dims, _ = acl.mdl.get_input_dims(desc, i)
+        om_shape = tuple(int(d) for d in dims["dims"][: dims["dimCount"]])
+        if all(d >= 0 for d in om_shape) and tuple(t.shape) != om_shape:
+            raise RuntimeError(
+                f"OM 输入 {name} 的形状 {om_shape} 与输入张量 {tuple(t.shape)} 不一致"
+                f"（常见原因为 SEQ={SEQ} 与导出时的 seq_len 不符，请按 OM 的图宽度设置 SEQ）"
+            )
     no = acl.mdl.get_num_outputs(desc)
     out_names = [acl.mdl.get_output_name_by_index(desc, i) for i in range(no)]
     in_ds = acl.mdl.create_dataset()
@@ -200,6 +211,8 @@ def main():
 
     tok = AutoTokenizer.from_pretrained(HF)
     real_ids = tok("Hello, my name is", return_tensors="pt")["input_ids"]
+    # 图宽度固定: 不足 SEQ 的 prompt 右侧补 0, 超出的保留前 SEQ 个 token。
+    n_real = min(real_ids.shape[1], SEQ)
     if real_ids.shape[1] < SEQ:
         real_ids = torch.cat(
             [real_ids, torch.zeros(1, SEQ - real_ids.shape[1], dtype=torch.int64)],
@@ -207,7 +220,7 @@ def main():
         )
     else:
         real_ids = real_ids[:, :SEQ]
-    print(f"  input_ids={real_ids.tolist()}")
+    print(f"  input_ids={real_ids.tolist()} (真实 token {n_real} 个, 其后为补齐)")
 
     print(
         "[2/4] host 查表 embeddings = embed_tokens(input_ids) + 构造 use_embeddings sample"
@@ -219,6 +232,9 @@ def main():
         embeddings = model.model.embed_tokens(real_ids).detach()
     sample[0] = None  # input_ids 不入图 (None placeholder)
     sample[5] = embeddings  # embeddings 图输入 (host 查表结果)
+    # 取最后一个真实 token 位置的 logits: causal mask 下该位置看不到其后的补齐 token,
+    # OM 与 HF 的比较因此与不补齐时等价。
+    sample[6] = torch.tensor([n_real - 1], dtype=torch.int32)
     sample = tuple(sample)
     print(f"  embeddings shape={list(embeddings.shape)} dtype={embeddings.dtype}")
 
@@ -244,7 +260,7 @@ def main():
     ).eval()
     with torch.no_grad():
         out_hf = hf_model(input_ids=real_ids)
-    logits_hf = out_hf.logits[:, -1:, :]
+    logits_hf = out_hf.logits[:, n_real - 1 : n_real, :]  # 与 OM output_pos 同一位置
     diff = (logits_om.float() - logits_hf.float()).abs().max().item()
     hf_top5 = torch.topk(logits_hf[0, 0].float(), 5).indices.tolist()
     overlap = len(set(om_top5) & set(hf_top5))

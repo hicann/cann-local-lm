@@ -147,6 +147,10 @@ fi
 # ── ① 导出 epair (lite_export_context; env 已由 check_env.sh 设好) ──
 phase ① "导出 epair (lite_export_context, 无 stubs)"
 if [[ $SKIP_EXPORT -eq 1 ]]; then ok "skip ① (--skip-export), 复用 $OUTPUT_DIR"; else
+  # 旧产物 (epair / OM / weight 目录) 不能混进本次结果。
+  if [[ -d "$OUTPUT_DIR" && -n "$(ls -A "$OUTPUT_DIR" 2>/dev/null)" ]]; then
+    die "① --output-dir 不是空目录: $OUTPUT_DIR。请换一个空目录，或清空后再运行"
+  fi
   (
     mkdir -p "$OUTPUT_DIR"
     echo "  converter: --mode prefill-decode --target-soc $SOC_VERSION${NUM_LAYERS:+ --num-layers $NUM_LAYERS}"
@@ -166,6 +170,15 @@ fi
 phase ② "OM 编译 prefill+decode (cann_lm_compile)"
 if [[ $SKIP_OM -eq 1 ]]; then ok "skip ② (--skip-om)"; else
   [[ -x "$COMPILE_BIN" ]] || die "② cann_lm_compile 未构建: bash scripts/build.sh cpp"
+  # prefill/ 与 decode/ 由本脚本生成，重编前清掉旧的 OM 和外置权重目录。
+  if [[ -n "$OUTPUT_DIR" && "$OUTPUT_DIR" != "/" ]]; then
+    rm -rf "$OUTPUT_DIR/prefill" "$OUTPUT_DIR/decode"
+  fi
+  if [[ -z "${GE_EXTERNAL_WEIGHT:-}" ]]; then
+    echo "  GE_EXTERNAL_WEIGHT 未设置: 权重内嵌进 OM (设为 2 则在 prefill/weight、decode/weight 下生成外置权重)"
+  else
+    echo "  GE_EXTERNAL_WEIGHT=$GE_EXTERNAL_WEIGHT (0=内嵌/1=分文件/2=全合一)"
+  fi
   (
     cd "$OUTPUT_DIR"
     for st in prefill decode; do
@@ -182,14 +195,27 @@ fi
 
 # ── ③ NPU 出字 (仅 NPU_MODE=1; set_env_cann --npu) ──
 phase ③ "NPU 出字"
+_NPU_STATUS="未执行 (--skip-npu)"
+_EXIT_RC=0
 if [[ $SKIP_NPU -eq 1 ]]; then ok "skip ③ (--skip-npu)"; else
+  # 探测与运行使用同一套环境：先 source set_env_cann.sh --npu，由它补全 DOPT_PYTHON 和 CANN 运行库。
   _npu_gate=""
   if [[ "$NPU_MODE" != "1" ]]; then
     _npu_gate="NPU_MODE=0 (无 NPU)"
-  elif [[ -z "${DOPT_PYTHON:-}" || ! -x "$DOPT_PYTHON" ]]; then
-    _npu_gate="DOPT_PYTHON 未设或不可执行 (当前: ${DOPT_PYTHON:-<空>}; check_env.sh 已尝试自动探测). 修复: export DOPT_PYTHON=/path/to/python3, 该 python 需能 import torch_npu"
-  elif ! "$DOPT_PYTHON" -c "import torch_npu, torch; assert torch.npu.is_available()" 2>/dev/null; then
-    _npu_gate="$DOPT_PYTHON 无法 import torch_npu 或 torch.npu.is_available()=False (排查: $DOPT_PYTHON -c 'import torch_npu'; 常见为 torch/torch_npu/torchvision 版本错配)"
+  else
+    # 显式指定的 DOPT_PYTHON 不可用时直接报出，不接受自动探测的替换值。
+    _dopt_explicit="${DOPT_PYTHON:-}"
+    _npu_gate="$(
+      set +u
+      source "$PROJECT_ROOT/scripts/cann_lm_compile/set_env_cann.sh" --npu >/dev/null 2>&1
+      if [[ -n "$_dopt_explicit" && "${DOPT_PYTHON:-}" != "$_dopt_explicit" ]]; then
+        echo "显式指定的 DOPT_PYTHON=$_dopt_explicit 无法 import torch_npu (排查: $_dopt_explicit -c 'import torch_npu'). 去掉该变量可自动探测, 或改指一个装了 torch_npu 的 python"
+      elif [[ -z "${DOPT_PYTHON:-}" || ! -x "$DOPT_PYTHON" ]]; then
+        echo "DOPT_PYTHON 未设或不可执行 (当前: ${DOPT_PYTHON:-<空>}). 修复: export DOPT_PYTHON=/path/to/python3, 该 python 需能 import torch_npu"
+      elif ! "$DOPT_PYTHON" -c "import torch_npu, torch; assert torch.npu.is_available()" 2>/dev/null; then
+        echo "$DOPT_PYTHON 无法 import torch_npu 或 torch.npu.is_available()=False (排查: $DOPT_PYTHON -c 'import torch_npu'; 常见为 torch/torch_npu/torchvision 版本错配)"
+      fi
+    )"
   fi
   if [[ -z "$_npu_gate" ]]; then
     ok "检测到 NPU + torch_npu → 跑 npu_verify"
@@ -198,7 +224,11 @@ if [[ $SKIP_NPU -eq 1 ]]; then ok "skip ③ (--skip-npu)"; else
     [[ -f "$PREFILL_OM" && -f "$DECODE_OM" ]] || die "③ 缺 OM (先跑 ② 或 --skip-npu)"
     (
       source "$PROJECT_ROOT/scripts/cann_lm_compile/set_env_cann.sh" --npu >/dev/null 2>&1
-      export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}:${ASCEND_HOME_PATH}/aarch64-linux/lib64:${ASCEND_HOME_PATH}/aarch64-linux/devlib"
+      case "$(uname -m)" in
+        x86_64) _arch_dir="x86_64-linux" ;;
+        *) _arch_dir="aarch64-linux" ;;
+      esac
+      export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}:${ASCEND_HOME_PATH}/${_arch_dir}/lib64:${ASCEND_HOME_PATH}/${_arch_dir}/devlib"
       export PREFILL_OM DECODE_OM HF="$HF_PATH"
       export PREFILL_SEQ=64
       # 使用随模型导出的 embedding 权重和 scale。
@@ -214,13 +244,22 @@ if [[ $SKIP_NPU -eq 1 ]]; then ok "skip ③ (--skip-npu)"; else
       "$DOPT_PYTHON" "$(basename "$RUNNER")" "$PROMPT"
     ) || die "③ npu_verify 失败"
     ok "③ npu_verify 出字完成"
+    _NPU_STATUS="完成"
   else
+    _NPU_STATUS="未执行 (${_npu_gate})"
+    # 有 NPU 却跑不了 ③ 属于环境问题，按失败退出；无 NPU 时不算失败。
+    [[ "$NPU_MODE" == "1" ]] && _EXIT_RC=1
     echo "  [!] 跳过 ③ (①② 已完成): ${_npu_gate}"
     echo "      修复后可单独重跑 ③: bash $0 --model-type $MODEL_TYPE --hf-path \"$HF_PATH\" --skip-export --skip-om --output-dir \"$OUTPUT_DIR\" --prompt \"$PROMPT\""
   fi
 fi
 
 echo ""
-echo "==== 端到端完成 (① 导出 epair → ② OM 编译 → ③ NPU 出字) ===="
+if [[ "$_NPU_STATUS" == "完成" ]]; then
+  echo "==== 端到端完成 (① 导出 epair → ② OM 编译 → ③ NPU 出字) ===="
+else
+  echo "==== ① ② 已就绪，③ NPU 出字${_NPU_STATUS} ===="
+fi
 echo "  epair: $OUTPUT_DIR/"
 echo "  OM:    $OUTPUT_DIR/{prefill,decode}/*.om"
+exit "$_EXIT_RC"

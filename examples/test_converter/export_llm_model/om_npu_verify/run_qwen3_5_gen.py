@@ -24,6 +24,8 @@ KV cache 6 对 + 36 delta_states 累积传递 + mask/pos 由 runner 构造.
 
 OM 产物 (prefill.om + decode.om, use-embeddings, converter --mode prefill-decode 默认 use-emb)
 路径由 PREFILL_OM / DECODE_OM env 指定.
+PREFILL_SEQ (每次喂给 prefill OM 的 token 数) 缺省取 prefill OM 的图宽度, 即导出时的 seq_len;
+显式设置时必须与图宽度一致.
 """
 
 import os
@@ -37,7 +39,7 @@ HF = os.environ["HF"]
 KV_MAX = 2048
 DEV = int(os.environ.get("DEVICE_ID", "0"))
 MAX_NEW = 20
-PREFILL_SEQ = int(os.environ.get("PREFILL_SEQ", 8))
+PREFILL_SEQ = int(os.environ.get("PREFILL_SEQ", 0))  # 0 = 取 prefill OM 的图宽度
 os.environ.setdefault("TORCH_DEVICE_BACKEND_AUTOLOAD", "0")
 
 from cann_local_lm.models.qwen3_5 import (
@@ -307,10 +309,16 @@ def run_turn(tok, model, wrapper, runner_pf, runner_dc, messages, prompt):
         0
     ]  # chat template 包裹后 tokenize
     real_len = len(all_ids)
-    if real_len > KV_MAX:
-        print(f"[WARN] chat history {real_len} > KV_MAX {KV_MAX}, truncating")
-        all_ids = all_ids[:KV_MAX]
-        real_len = KV_MAX
+    # 给 decode 预留 MAX_NEW 个 KV 位置 (超出后 new_kv_cache_pos 会越过 2048 的 buffer 边界);
+    # 超长时保留最近的 token, 最新一轮对话在末尾。
+    max_prompt = KV_MAX - MAX_NEW
+    if real_len > max_prompt:
+        print(
+            f"[WARN] chat history {real_len} > KV_MAX-MAX_NEW {max_prompt}, "
+            f"keeping the last {max_prompt} tokens"
+        )
+        all_ids = all_ids[-max_prompt:]
+        real_len = max_prompt
 
     num_chunks = (real_len + PREFILL_SEQ - 1) // PREFILL_SEQ
     print(
@@ -354,6 +362,10 @@ def run_turn(tok, model, wrapper, runner_pf, runner_dc, messages, prompt):
     tokens = [next_tok]
     print(f"  decode ({MAX_NEW} steps, cached_len={cached_len}):")
     for step in range(MAX_NEW):
+        if cached_len >= KV_MAX:
+            # new_kv_cache_pos 超出 KV buffer 后 scatter 会静默写到相邻显存, 这里直接停止。
+            print(f"    (KV cache 已满 {KV_MAX}, 停止 decode)")
+            break
         nt = torch.tensor([[next_tok]], dtype=torch.int64)
         emb, emb_scale = lookup_embeddings(wrapper, nt)  # host 查表 [1,1,hidden]
         mask = torch.zeros(1, 1, 1, KV_MAX, dtype=torch.bool)  # BOOL, False=attend
@@ -379,12 +391,22 @@ def run_turn(tok, model, wrapper, runner_pf, runner_dc, messages, prompt):
         next_tok = logits[0, 0].argmax().item()
         tokens.append(next_tok)
         print(f"    step {step + 1}: tok={next_tok} ({tok.decode([next_tok])!r})")
-        if next_tok in (tok.eos_token_id or 0, 0):
-            print("    (EOS/pad)")
+        if tok.eos_token_id is not None and next_tok == tok.eos_token_id:
+            print("    (EOS)")
             break
     text_out = tok.decode(tokens, skip_special_tokens=True)
     messages.append({"role": "assistant", "content": text_out})
     return text_out
+
+
+def prefill_om_width(runner):
+    """prefill OM 的 embeddings（或 input_ids）输入形状为 [1, seq, *]，seq 即导出时的图宽度；取不到时返回 None。"""
+    for name in ("embeddings", "input_ids"):
+        if name in runner.in_names:
+            shape = runner.in_shapes[runner.in_names.index(name)]
+            if len(shape) >= 2 and shape[0] == 1:
+                return shape[1]
+    return None
 
 
 def main():
@@ -419,6 +441,21 @@ def main():
         f"  prefill: {runner_pf.ni} in / {runner_pf.no} out  (embeddings: {'embeddings' in runner_pf.in_names})"
     )
     print(f"  decode:  {runner_dc.ni} in / {runner_dc.no} out")
+    global PREFILL_SEQ
+    om_width = prefill_om_width(runner_pf)
+    if om_width is None and not PREFILL_SEQ:
+        sys.exit(
+            "无法从 prefill OM 的输入形状确定图宽度，"
+            "请显式设置 PREFILL_SEQ，并保证与导出时的 seq_len 一致"
+        )
+    if PREFILL_SEQ and om_width is not None and PREFILL_SEQ != om_width:
+        sys.exit(
+            f"PREFILL_SEQ={PREFILL_SEQ} 与 prefill OM 的图宽度 {om_width} 不一致。"
+            f"请设置 PREFILL_SEQ={om_width}，或按宽度 {PREFILL_SEQ} 重新导出 prefill 图"
+        )
+    if not PREFILL_SEQ:
+        PREFILL_SEQ = om_width
+    print(f"  prefill 图宽度 (每次喂入的 token 数): {PREFILL_SEQ}")
 
     messages = []
     for turn, prompt in enumerate(prompts):

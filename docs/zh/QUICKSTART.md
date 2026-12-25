@@ -71,7 +71,7 @@ cllm-converter \
     --mode prefill-decode --target-soc KirinX90
 ```
 
-> 导出正常结束时进程会自动退出（日志末行 `Done. Output: <dir>`）。若在部分环境下进程未退出，产物此时已全部落盘，可直接 kill。
+> 导出正常结束时进程会自动退出（日志末行 `[OK] Output: <dir>`）。若在部分环境下进程未退出，产物此时已全部落盘，可直接 kill。
 
 **量化模型导出（可选，需 NPU/GPU）**：
 

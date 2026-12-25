@@ -9,7 +9,7 @@ HF 模型 (safetensors)
     │  ① CLI 导出 (cann_lm_converter.py, converter venv + torchair stubs)
     ▼
 epair (ep_json_with_ascend_ir.json + weights_*.bin + host_weights_*.bin)
-    │  ② 产物校验 (verify.py) + IR 算子统计
+    │  ② 产物校验 (verify.py) + IR 算子清单
     ▼
 C++ OM 编译 (build/cann_lm_compile + csrc/inc/external/reg_register.h, 真 CANN, CPU 侧)
     │  ③ aclgrphBuildModel → .om
@@ -53,20 +53,40 @@ VENV=$TORCH_DELEGATE_HOME/.venv
 $VENV/bin/python3 cann_local_lm/converter/cann_lm_converter.py \
   --hf-path /mnt/workspace/data/models/gemma-4-E2B-it \
   --output-dir examples/test_converter/export_llm_model/om_npu_verify/epair_gemma4_pd \
-  --dtype bfloat16 --mode prefill-decode   # --use-embeddings 默认 True; seq_len 固定 64
+  --target-soc Ascend910_9362 --mode prefill-decode   # dtype 由 --target-soc 派生; seq_len 固定 64
 ```
-- **PASS**：`Done. Output: epair_gemma4_pd` + 产物含 `prefill_ep_json_with_ascend_ir.json` + `decode_ep_json_with_ascend_ir.json` + `weight_info.json` + `weights_0.bin` + `host_weights_*.bin`。
+
+- **PASS**：日志末行 `[OK] Output: <output-dir>`，产物目录含 `prefill_ep_json_with_ascend_ir.json` + `decode_ep_json_with_ascend_ir.json` + `weight_info.json` + `weights_*.bin` + `host_weights_*.bin`。
 - 批量两模型 + 产物校验见 `export_llm_model/cann_lm_cli_export/run.sh` + `verify.py`（`run.sh gemma4` 只导出单个模型，只需设该模型的 `*_HF_PATH`；`verify.py` 可用 `--out-dir` 校验任意导出目录）。
 
-### ② 产物校验 + IR 算子统计
+converter 参数（完整说明见 [cli_design.md](../../docs/zh/cann_lm_converter/cli/cli_design.md)「命令行参数」）：
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `--hf-path` | 必填 | HF 模型本地目录 |
+| `--output-dir` | 必填 | epair 输出目录 |
+| `--target-soc` | `KirinX90` | 目标 SoC，dtype 由它派生（Ascend→bfloat16，Kirin→float16）。A3 用 `Ascend910_9362`，A5 用 `Ascend950DT_9575`，边缘用 `Ascend350_354f` |
+| `--mode` | `prefill-decode` | `prefill-decode`：prefill（seq_len=64）+ decode（seq_len=1）两张图共享权重；`single`：单图（seq_len=64），用于 OM vs eager 数值对比 |
+| `--use-embeddings` / `--no-use-embeddings` | 开启 | embed_tokens 查表外置到 host（runner 读导出目录中的 `host_weights_*`）；关闭则查表入图 |
+| `--num-layers` | 全部层 | 只导出前 N 层（截层调试） |
+| `--max-file-size` | 50 GB | 单个 `weights_*.bin` 的字节数上限 |
+| `--quant-path` | 无 | 轻量化量化工具的产物目录，converter 直接加载其中的量化权重；与 `--quant-method` 互斥 |
+| `--quant-method` | 无 | `gptq` / `awq`：converter 自动拉起量化子进程，从原模型开始量化；与 `--quant-path` 互斥 |
+| `--weight-bits` | `4` | 量化位宽 `4` / `8`，仅配合 `--quant-method` 使用。A3/A5/350 上 4 bit 导出为 W4A16，8 bit 导出为 W8A8 |
+
+### ② 产物校验 + IR 算子清单
+
 ```bash
-# 结构校验（目录须与 ① 的 --output-dir 一致；也可直接把导出目录当参数传给 verify.py）
-$VENV/bin/python3 examples/test_converter/export_llm_model/cann_lm_cli_export/verify.py \
-  --out-dir examples/test_converter/export_llm_model/om_npu_verify/epair_gemma4_pd
-# IR 算子清单（确认 FusedInferAttentionScore/RotaryMul 等出现）
-python3 -c "import json; ..."   # 见 flow doc 阶段3 one-liner
+E=examples/test_converter/export_llm_model/om_npu_verify/epair_gemma4_pd   # ① 的导出目录
+# 结构校验（也可直接把导出目录当参数传给 verify.py）
+$VENV/bin/python3 examples/test_converter/export_llm_model/cann_lm_cli_export/verify.py --out-dir $E
+# IR 算子清单：按类型统计 prefill 图中的 GE 算子及数量
+python3 -c "import json,sys,collections; d=json.load(open(sys.argv[1])); c=collections.Counter(op['type'] for n in d['graph_module']['graph']['nodes'] for op in (n.get('ascend_ir') or {}).get('ops', [])); print(len(c), 'op types'); [print(f'{v:5d}  {k}') for k, v in c.most_common()]" \
+  $E/prefill_ep_json_with_ascend_ir.json
 ```
-- **PASS**：verify.py 全 `[OK]` + IR 含预期算子。
+
+- **PASS**：verify.py 全部 `[OK]`；IR 算子清单含预期融合算子（如 `FusedInferAttentionScore`、`RotaryMul`）。
+- IR 算子清单列出导出图里实际生成的 GE 算子，用来确认融合算子按预期出现；编译后的 OM 算子表另见 [om_npu_verify/README.md](export_llm_model/om_npu_verify/README.md)「查看 OM 算子/I/O」。
 
 ### ③ C++ OM 编译（真 CANN，CPU 侧，不需 NPU）
 ```bash

@@ -209,7 +209,7 @@ qwen3.5 的 OM 编译历经多轮修复,Conv2D infershape **已解决**;ChunkGat
 
 ## 测试方案（覆盖全部 CLI 场景）
 
-`cann_lm_converter.py` 当前全参数：`--hf-path`/`--output-dir`(必填) + `--dtype`(float32/float16/bfloat16) + `--device`(cpu) + `--max-file-size` + `--kv-cache-max-len` + `--use-embeddings`(`BooleanOptionalAction`，自动派生 `--no-use-embeddings`) + `--mode`(single/prefill-decode) + `--num-layers` + 量化互斥组 `--quant-path`/`--quant-method gptq` + `--quant-bits`(w4a8)。seq_len 固定 64（代码层 `convert()` 默认，CLI 不暴露）。
+`cann_lm_converter.py` 当前全参数：`--hf-path`/`--output-dir`(必填) + `--target-soc`(默认 `KirinX90`；dtype 由它派生，Ascend→bfloat16、Kirin→float16，CLI 不暴露 `--dtype`) + `--max-file-size` + `--use-embeddings`(`BooleanOptionalAction`，自动派生 `--no-use-embeddings`) + `--mode`(single/prefill-decode) + `--num-layers` + 量化互斥组 `--quant-path`/`--quant-method {gptq,awq}` + `--weight-bits`(4/8，仅配合 `--quant-method`)。seq_len 与 kv cache 长度固定在代码层（`convert()` 默认 64 / 2048），CLI 不暴露。
 
 下面两个方案均覆盖**全部参数取值**，按需选用（`--hf-path`/`--output-dir` 省略，两模型路径见 `run.sh`）。
 
@@ -221,14 +221,14 @@ qwen3.5 的 OM 编译历经多轮修复,Conv2D infershape **已解决**;ChunkGat
 
 | ID | model | 参数 | 覆盖 |
 |---|---|---|---|
-| A1 | gemma4 | `--mode single --dtype bfloat16` | single+bf16 baseline |
-| A2 | gemma4 | `--mode prefill-decode --dtype bfloat16` | pd+bf16 |
-| A3 | qwen3.5 | `--mode single --dtype bfloat16` | 混合架构 single |
-| A4 | qwen3.5 | `--mode prefill-decode --dtype bfloat16` | 混合架构 pd |
-| A5 | gemma4 | `--mode single --dtype float16` | dtype float16 |
-| A6 | qwen3.5 | `--mode single --dtype float32` | dtype float32 |
-| A7 | qwen3.5 | `--mode single --dtype bfloat16 --no-use-embeddings` | use-emb False |
-| A8 | gemma4 | `--mode single --dtype bfloat16 --no-use-embeddings` | use-emb False（gemma4 PLE 图内） |
+| A1 | gemma4 | `--mode single --target-soc Ascend910_9362` | single+bf16 baseline |
+| A2 | gemma4 | `--mode prefill-decode --target-soc Ascend910_9362` | pd+bf16 |
+| A3 | qwen3.5 | `--mode single --target-soc Ascend910_9362` | 混合架构 single |
+| A4 | qwen3.5 | `--mode prefill-decode --target-soc Ascend910_9362` | 混合架构 pd |
+| A5 | gemma4 | `--mode single --target-soc KirinX90` | dtype float16（Kirin 派生） |
+| A6 | qwen3.5 | `--mode single --target-soc Ascend350_354f` | 边缘 SoC 导出契约（静态 FA） |
+| A7 | qwen3.5 | `--mode single --target-soc Ascend910_9362 --no-use-embeddings` | use-emb False |
+| A8 | gemma4 | `--mode single --target-soc Ascend910_9362 --no-use-embeddings` | use-emb False（gemma4 PLE 图内） |
 
 **B. 截断/快速（`--num-layers`）**
 
@@ -243,9 +243,6 @@ qwen3.5 的 OM 编译历经多轮修复,Conv2D infershape **已解决**;ChunkGat
 |---|---|---|---|---|
 | C1 | qwen3.5 | `--mode single` | 单图快测 | 最小图 |
 | C2 | qwen3.5 | `--max-file-size 1048576 --mode single` | 小 bin 切分 | `weight_info.json` 含多个 `weights_*.bin` |
-| C3 | qwen3.5 | `--kv-cache-max-len 512 --mode single` | 小 KV buffer | KV 输入 shape[2]=512 |
-| C4 | qwen3.5 | `--kv-cache-max-len 4096 --mode single` | 大 KV buffer | KV shape[2]=4096 |
-| C5 | qwen3.5 | `--mode single` | 单图快测 | 最小图 |
 
 **D. 量化**
 
@@ -259,15 +256,15 @@ qwen3.5 的 OM 编译历经多轮修复,Conv2D infershape **已解决**;ChunkGat
 
 | ID | model | 参数 | 期望 |
 |---|---|---|---|
-| E1 | — | `--dtype int8` | argparse choices 拒绝 |
+| E1 | — | `--weight-bits 16` | argparse choices 拒绝 |
 | E2 | — | `--mode fast` | argparse choices 拒绝 |
 | E3 | — | （缺 `--hf-path`） | required 拒绝 |
 
-**覆盖核对**：dtype(3)✓ mode(2)✓ use-emb(2)✓ num-layers(full/5)✓ max-file(默认/1M)✓ kv-len(2048/512/4096)✓ quant-path/method/bits/互斥✓ device(cpu)✓
+**覆盖核对**：target-soc(A3→bf16 / KirinX90→fp16 / 350 边缘契约)✓ mode(2)✓ use-emb(2)✓ num-layers(full/5)✓ max-file(默认/1M)✓ quant-path/method/weight-bits/互斥✓
 
 ### 方案二：精简版（baseline + 7 新增，最小覆盖）
 
-复用 `run.sh` 作 baseline（2 模型 × {single, pd} × bf16 × seq8 × use-emb=True + `--num-layers 5`，6 case）；用最小模型 **qwen3.5** 当工作马（最快）；堆叠冒烟型边界参数；4 错误折 1 套件。
+复用 `run.sh` 作 baseline（2 模型 × {single, pd} × bf16 × seq64 × use-emb=True + `--num-layers 5`，6 case）；用最小模型 **qwen3.5** 当工作马（最快）；堆叠冒烟型边界参数；4 错误折 1 套件。
 
 **baseline（`run.sh` 已覆盖）**：model × mode × bf16 × use-emb-True × num-layers(full + 5)
 
@@ -275,20 +272,21 @@ qwen3.5 的 OM 编译历经多轮修复,Conv2D infershape **已解决**;ChunkGat
 
 | ID | model | 参数 | 补缺口 |
 |---|---|---|---|
-| N1 | qwen3.5 | `--mode single --dtype float16` | dtype float16 |
-| N2 | qwen3.5 | `--mode single --dtype float32` | dtype float32 |
+| N1 | qwen3.5 | `--mode single --target-soc KirinX90` | dtype float16（Kirin 派生） |
+| N2 | qwen3.5 | `--mode single --target-soc Ascend350_354f` | 边缘 SoC 导出契约 |
 | N3 | gemma4 | `--mode single --no-use-embeddings` | use-emb False（PLE 图内查表，最难路径） |
-| N4 | qwen3.5 | `--mode single --kv-cache-max-len 512 --max-file-size 1048576` | **堆叠**：kv-len + max-file 边界 |
+| N4 | qwen3.5 | `--mode single --max-file-size 1048576 --num-layers 5` | **堆叠**：max-file + num-layers 边界 |
 | N5 | gemma4 | `--quant-path <轻量化工具产物>` | 场景1 量化（需轻量化工具） |
-| N7 | — | error suite：`--num-layers 999` / `--num-layers 0` / `--quant-path X --quant-method gptq` / `--dtype int8` | 4 个 fail-fast（含互斥） |
+| N7 | — | error suite：`--num-layers 999` / `--num-layers 0` / `--quant-path X --quant-method gptq` / `--weight-bits 16` | 4 个 fail-fast（含互斥） |
 
 **可跑**：N1-N5 + N7 = 6（N6 待 NPU/实现）。
 
-**覆盖核对**：dtype(3)✓ mode(2, baseline)✓ use-emb(2)✓ num-layers(full/5/999/0)✓ max-file(默认/1M)✓ kv-len(2048/512)✓ quant-path/method/bits/互斥✓ device(cpu)✓
+**覆盖核对**：target-soc(A3→bf16 / KirinX90→fp16 / 350 边缘契约)✓ mode(2, baseline)✓ use-emb(2)✓ num-layers(full/5/999/0)✓ max-file(默认/1M)✓ quant-path/method/weight-bits/互斥✓
 
 **取舍（牺牲了什么）**：
-- **N4 堆叠**三边界：覆盖到了，但失败需二分定位（这三个是"参数透传"型，出问题概率低，可接受）。
+
+- **N4 堆叠**两边界：覆盖到了，但失败需二分定位（这两个是"参数透传"型，出问题概率低，可接受）。
 - **N3 只测 gemma4 `--no-use-embeddings`**：gemma4 PLE 图内查表是最复杂路径；能过则 qwen3.5 图内大概率也过（未显式测）。
 - **N6 暂不可跑**：`run_auto_quant` 待实现。
 
-> 再砍可去 N4（边界堆叠，最低价值），但不再覆盖 kv-len/max-file 非默认值。
+> 再砍可去 N4（边界堆叠，最低价值），但不再覆盖 max-file/num-layers 的非默认组合。

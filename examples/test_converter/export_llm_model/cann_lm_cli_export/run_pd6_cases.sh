@@ -107,9 +107,9 @@ run_conv() {
   local PID=$!
   for _ in $(seq 1 "$POLLS"); do
     sleep "$SLEEP"
-    # 检查 "Done. Output:" 出现在 log 里 (convert() 写完所有产物后 print Done 再挂起)
+    # 检查 "[OK] Output:" 出现在 log 里 (convert() 写完所有产物后打印完成行再挂起)
     # 不能只检查文件存在 (json.dump 过程中文件已存在但不完整, kill 会截断)
-    grep -q "Done. Output:" "$OUT.log" 2>/dev/null && break
+    grep -qF "[OK] Output:" "$OUT.log" 2>/dev/null && break
     kill -0 "$PID" 2>/dev/null || { echo "  exited on its own $(date +%T)"; break; }
   done
   kill -0 "$PID" 2>/dev/null && { echo "  output ready, kill hung tail $(date +%T)"; kill -9 "$PID"; }

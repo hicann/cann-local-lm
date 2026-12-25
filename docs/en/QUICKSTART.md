@@ -71,7 +71,7 @@ cllm-converter \
     --mode prefill-decode --target-soc KirinX90
 ```
 
-> A normal export exits on its own (the last log line is `Done. Output: <dir>`). If the process fails to exit in some environments, all artifacts have already been written to disk by then and you can kill it directly.
+> A normal export exits on its own (the last log line is `[OK] Output: <dir>`). If the process fails to exit in some environments, all artifacts have already been written to disk by then and you can kill it directly.
 
 **Quantized export (optional, requires NPU/GPU)**:
 

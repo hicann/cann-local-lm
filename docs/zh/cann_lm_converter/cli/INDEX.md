@@ -35,6 +35,8 @@
 | `--num-layers`　　　 | —　　　　　　　　| 仅导出前 N 层（切片/调试，None=全部）　　　　　　　　　　　　　　　　　　　　 |
 | `--quant-path`　　　 | —　　　　　　　　| CANN 轻量化工具 GPTQ 产物路径（量化接入，详见 [INDEX.md](../quant/INDEX.md)）　　　　　　 |
 | `--quant-method`　　 | —　　　　　　　　| 量化算法，可选 `gptq` 或 `awq`。场景 2 自动启动轻量化工具子进程。与 `--quant-path` 互斥。|
+| `--use-embeddings` / `--no-use-embeddings` | 开启 | embed_tokens 查表外置到 host（runner 读导出目录中的 `host_weights_*`）；`--no-use-embeddings` 则查表入图 |
+| `--weight-bits` | `4` | 量化位宽 `4` / `8`，仅配合 `--quant-method` 使用。A3/A5/350 上 4 bit 导出为 W4A16，8 bit 导出为 W8A8 |
 
 > 完整参数说明见 [cli_design.md](./cli_design.md) "命令行参数"。
 

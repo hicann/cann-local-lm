@@ -136,6 +136,56 @@ std::string DeriveOutputName(const std::string& model_json_path)
     return filename.empty() ? std::string("model") : filename;
 }
 
+// GE accepts an empty value, 0 (weights embedded in the OM), 1 (one file per weight) and
+// 2 (one combined file for all weights).
+bool ExternalWeightValueValid(const std::string& value)
+{
+    return value.empty() || value == "0" || value == "1" || value == "2";
+}
+
+std::string ToLower(std::string value)
+{
+    for (auto& ch : value) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return value;
+}
+
+// GE looks a SoC up by its exact name among the platform_config ini files of the CANN
+// toolkit; a name missing there makes GE abort while initializing. Without a known
+// platform_config directory the check is left to GE.
+bool SocVersionSupported(const std::string& soc_version, const std::string& cann_home, std::string& case_match)
+{
+    if (cann_home.empty()) {
+        return true;
+    }
+    const std::string kSuffix = "/data/platform_config";
+    const std::vector<std::string> dirs = {cann_home + "/aarch64-linux" + kSuffix,
+                                           cann_home + "/x86_64-linux" + kSuffix, cann_home + kSuffix};
+    const std::string soc_lower = ToLower(soc_version);
+    bool found_dir = false;
+    for (const auto& dir : dirs) {
+        std::error_code ec;
+        if (!std::filesystem::is_directory(dir, ec)) {
+            continue;
+        }
+        found_dir = true;
+        for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+            if (entry.path().extension() != ".ini") {
+                continue;
+            }
+            const std::string name = entry.path().stem().string();
+            if (name == soc_version) {
+                return true;
+            }
+            if (case_match.empty() && ToLower(name) == soc_lower) {
+                case_match = name;
+            }
+        }
+    }
+    return !found_dir;
+}
+
 } // namespace
 
 int main(int argc, char* argv[])
@@ -184,6 +234,16 @@ int main(int argc, char* argv[])
         return -1;
     }
 
+    const char* external_weight_env = std::getenv("GE_EXTERNAL_WEIGHT");
+    const std::string external_weight = (external_weight_env != nullptr) ? external_weight_env : "";
+    if (!ExternalWeightValueValid(external_weight)) {
+        std::cerr << "[ERROR] GE_EXTERNAL_WEIGHT='" << external_weight
+                  << "' is invalid; expected 0 (weights embedded in the OM), 1 (one file per weight)"
+                     " or 2 (one combined file for all weights)"
+                  << std::endl;
+        return -1;
+    }
+
     constexpr size_t kTotalStages = 3;
     const std::string model_json_path = positional[0];
     const std::string weights_index_path = positional[1];
@@ -197,13 +257,24 @@ int main(int argc, char* argv[])
 
     const char* soc_env = std::getenv("SOC_VERSION");
     const std::string soc_version = (soc_env != nullptr) ? std::string(soc_env) : std::string("KirinX90");
+    if (soc_env == nullptr) {
+        std::cout << "[INFO] SOC_VERSION is not set; using " << soc_version << std::endl;
+    }
+    const char* cann_home_env = std::getenv("ASCEND_HOME_PATH");
+    const std::string cann_home = (cann_home_env != nullptr) ? cann_home_env : "";
+    std::string soc_case_match;
+    if (!SocVersionSupported(soc_version, cann_home, soc_case_match)) {
+        std::cerr << "[ERROR] SOC_VERSION='" << soc_version << "' is not a SoC of the CANN toolkit at " << cann_home
+                  << " (no platform_config/" << soc_version << ".ini)." << std::endl;
+        if (!soc_case_match.empty()) {
+            std::cerr << "        SoC names are case-sensitive; use '" << soc_case_match << "'." << std::endl;
+        }
+        return -1;
+    }
     std::map<ge::AscendString, ge::AscendString> init_options = GlobalOptionsWithSoc(soc_version);
 
     // Case-insensitive, matching Python is_ascend_a3/is_ascend_a5/is_ascend_edge.
-    std::string soc_lower = soc_version;
-    for (auto& ch : soc_lower) {
-        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    }
+    const std::string soc_lower = ToLower(soc_version);
     const bool is_kirin = soc_lower.rfind("kirin", 0) == 0;
     const bool is_a3 = soc_lower.rfind("ascend910_93", 0) == 0;
     // ascend910_95: keep in sync with Python is_ascend_a5 (torchair is_arch35 naming).
@@ -231,7 +302,7 @@ int main(int argc, char* argv[])
     // dir prefix in the FileConstant location that the load side prepends again
     // (file_constant_kernel) -> aclmdlLoadFromFile 500002.
     std::string weight_dir_path;
-    if (const char* w = std::getenv("GE_EXTERNAL_WEIGHT"); w != nullptr && w[0] != '0' && is_kirin) {
+    if (!external_weight.empty() && external_weight != "0" && is_kirin) {
         std::filesystem::path weight_dir = std::filesystem::path(output_name).parent_path() / "weight";
         std::filesystem::create_directories(weight_dir);
         weight_dir_path = weight_dir.string();
@@ -311,9 +382,13 @@ int main(int argc, char* argv[])
     if (const char* v = std::getenv("GE_OPT_SWITCH")) {
         build_options.emplace(ge::AscendString("ge.optimizationSwitch"), ge::AscendString(v));
     }
-    if (const char* v = std::getenv("GE_EXTERNAL_WEIGHT")) {
-        build_options.emplace(ge::AscendString("ge.externalWeight"), ge::AscendString(v));
-        std::cout << "[INFO] ge.externalWeight=" << v << " (0=内嵌/1=分文件/2=全合一)" << std::endl;
+    if (!external_weight.empty()) {
+        build_options.emplace(ge::AscendString("ge.externalWeight"), ge::AscendString(external_weight.c_str()));
+        std::cout << "[INFO] ge.externalWeight=" << external_weight << " (0=内嵌/1=分文件/2=全合一)" << std::endl;
+    } else {
+        std::cout
+            << "[INFO] ge.externalWeight 未设置: 权重内嵌进 OM (设置 GE_EXTERNAL_WEIGHT=2 生成外置权重目录 weight/)"
+            << std::endl;
     }
     ge::graphStatus build_status = aclgrphBuildModel(graph, build_options, model);
     if (build_status != ge::GRAPH_SUCCESS) {

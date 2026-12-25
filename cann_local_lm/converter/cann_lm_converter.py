@@ -174,7 +174,7 @@ def convert(
             target_soc=target_soc,
         )
 
-    print(f"\nDone. Output: {output_dir}")
+    print(f"\n[OK] Output: {output_dir}")
 
 
 def parse_args() -> argparse.Namespace:

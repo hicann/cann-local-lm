@@ -123,7 +123,7 @@ def convert(
             target_soc=target_soc,
         )
 
-    print(f"\nDone. Output: {output_dir}")
+    print(f"\n[OK] Output: {output_dir}")
 ```
 
 <a id="命令行参数"></a>
@@ -170,6 +170,8 @@ def parse_args():
 | `--num-layers`　　　 | `None`　　　　　 | 只导出前 N 层（截层调试）；`None` = 全部；截 `model.model.layers`，`config.num_hidden_layers` 不变 |
 | `--quant-path`　　　 | `None`　　　　　 | 轻量化工具 GPTQ 产物路径（场景 1，自动推断 group_size/embed；与 `--quant-method` 互斥）　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　 |
 | `--quant-method`　　 | `None`　　　　　 | 量化算法，可选 `gptq` 或 `awq`。场景 2 自动启动轻量化工具子进程。与 `--quant-path` 互斥。　　　　　　　　　　　　　　　　　　　　　　　　　　 |
+| `--use-embeddings` / `--no-use-embeddings` | 开启 | embed_tokens 查表外置到 host（runner 读导出目录中的 `host_weights_*`）；`--no-use-embeddings` 则查表入图 |
+| `--weight-bits` | `4` | 量化位宽 `4` / `8`，仅配合 `--quant-method` 使用。A3/A5/350 上 4 bit 导出为 W4A16，8 bit 导出为 W8A8 |
 
 > **load_model 写死 CPU**（融合算子只在 CPU 实现），故**不暴露 `--device` CLI 参数**。GPTQ 跑在 NPU/GPU/CPU subprocess（dopt_lm 支持 CPU float32），通过 `--quant-method gptq` + subprocess 隔离（subprocess 设备由 `_detect_device_type` 自动检测）。
 

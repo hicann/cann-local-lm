@@ -123,7 +123,7 @@ def convert(
             target_soc=target_soc,
         )
 
-    print(f"\nDone. Output: {output_dir}")
+    print(f"\n[OK] Output: {output_dir}")
 ```
 
 <a id="command-line-parameters"></a>
@@ -170,6 +170,8 @@ def parse_args():
 | `--num-layers` | `None` | Export only the first N layers (truncate for debugging); `None` = all; truncates `model.model.layers`, `config.num_hidden_layers` unchanged |
 | `--quant-path` | `None` | Lightweight tool GPTQ output path (scenario 1, auto-infers group_size/embed; mutually exclusive with `--quant-method`) |
 | `--quant-method` | `None` | Quantization algorithm, either `gptq` or `awq`. Scenario 2 launches the lightweight tool in a subprocess. Mutually exclusive with `--quant-path`. |
+| `--use-embeddings` / `--no-use-embeddings` | enabled | Keep the embed_tokens lookup on the host (the runner reads `host_weights_*` from the export directory); `--no-use-embeddings` moves the lookup into the graph |
+| `--weight-bits` | `4` | Quantized weight bit width, `4` or `8`; only valid together with `--quant-method`. On A3/A5/350, 4 bit exports as W4A16 and 8 bit as W8A8 |
 
 > **load_model is hardwired to CPU** (fused ops only implemented on CPU), so **no `--device` CLI parameter is exposed**. GPTQ runs in an NPU/GPU/CPU subprocess (dopt_lm supports CPU float32), isolated via `--quant-method gptq` + subprocess (subprocess device is auto-detected by `_detect_device_type`).
 

@@ -74,7 +74,7 @@ if [[ $NPU_MODE == 1 && -z "${DOPT_PYTHON}" ]]; then
   unset _COMMON_ENV
 fi
 # ── SoC 探测: NPU 模式用 torch_npu 读精确型号 (A3=Ascend910_93xx / A5=Ascend950xx)，
-#    探测失败回退历史默认 Ascend910_9362；无 NPU 默认 kirinx90。SOC_VERSION 环境变量可显式覆盖。──
+#    探测失败回退历史默认 Ascend910_9362；无 NPU 默认 KirinX90。SOC_VERSION 环境变量可显式覆盖。──
 if [[ -z "${SOC_VERSION:-}" ]]; then
   if [[ $NPU_MODE == 1 ]]; then
     # || true: 系统 python 无 torch/torch_npu 时命令替换非零, 在 source 方 (run_e2e_pipeline
@@ -119,7 +119,7 @@ PYEOF
     esac
     unset _SOC
   else
-    SOC_VERSION="kirinx90"
+    SOC_VERSION="KirinX90"
   fi
 fi
 export SOC_VERSION
@@ -205,4 +205,4 @@ if [[ -x "${CONVERTER_PYTHON:-}" ]]; then
 fi
 
 unset _COMMON_DIR _NPU_NAME _c
-echo "[env] 就绪 (NPU_MODE=$NPU_MODE, SOC=$SOC_VERSION, lite_export_context 无 stubs)"
+echo "[env] 就绪 (NPU_MODE=$NPU_MODE, SOC=$SOC_VERSION, GE_EXTERNAL_WEIGHT=${GE_EXTERNAL_WEIGHT:-未设置:权重内嵌}, lite_export_context 无 stubs)"

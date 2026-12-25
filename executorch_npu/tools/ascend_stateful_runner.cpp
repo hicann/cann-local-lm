@@ -8,6 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <cstring>
 #include <iomanip>
@@ -111,10 +112,10 @@ bool ParseFloat(const char *value, float *result) {
 }
 
 bool ParseUint64(const char *value, uint64_t *result) {
+  if (value == nullptr || value[0] == '\0' || !std::isdigit(static_cast<unsigned char>(value[0]))) {
+    return false;
+  }
   try {
-    if (value[0] == '-') {
-      return false;
-    }
     size_t consumed = 0;
     const unsigned long long parsed = std::stoull(value, &consumed);
     if (value[consumed] != '\0') {

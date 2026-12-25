@@ -84,6 +84,9 @@ std::vector<executorch::aten::SizesType> TensorShape(const executorch::runtime::
 }
 
 bool ParseInt(const char *value, int *result) {
+  if (value == nullptr || value[0] == '\0' || std::isspace(static_cast<unsigned char>(value[0])) != 0) {
+    return false;
+  }
   try {
     size_t consumed = 0;
     const int parsed = std::stoi(value, &consumed);
@@ -132,6 +135,14 @@ bool ParseShape(const char *value, std::vector<executorch::aten::SizesType> *sha
   std::stringstream stream(value);
   std::string dimension;
   while (std::getline(stream, dimension, ',')) {
+    if (dimension.empty()) {
+      return false;
+    }
+    for (unsigned char c : dimension) {
+      if (std::isdigit(c) == 0) {
+        return false;
+      }
+    }
     try {
       size_t consumed = 0;
       const long long parsed = std::stoll(dimension, &consumed);

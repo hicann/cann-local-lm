@@ -46,8 +46,8 @@ jobs:
           FIX_PREFIX="${obs_path%/*}/a3_quant_fixture"
           echo "prefix=${FIX_PREFIX}" >> "$ATOMGIT_OUTPUT"
           # 与 a3_quant_smoke.sh 相同的早退条件: PR 不触发 A3 冒烟时不预取
-          if [ -s pr_filelist.txt ] && ! grep -qE 'cann_local_lm/(converter|models|quant)/|examples/test_converter/|scripts/cann_lm_compile/|\.gitcode/' pr_filelist.txt; then
-            echo "A3 FIXTURE SKIP: PR 未改动量化/导出/编译相关路径"
+          if [ -s pr_filelist.txt ] && ! grep -qE 'cann_local_lm/(converter|models|quant|engine)/|examples/test_(converter|engine)/|scripts/cann_lm_compile/|\.gitcode/' pr_filelist.txt; then
+            echo "A3 FIXTURE SKIP: PR 未改动量化/导出/编译/引擎相关路径"
             exit 0
           fi
           OBS_URL="https://ascend-ci.obs.cn-north-4.myhuaweicloud.com/${FIX_PREFIX}"

@@ -13,6 +13,8 @@
 # 看护对象: 数据中心量化契约 (PR #16 上线, PR #171 推广到 A5) —— W4A16 (WeightQuantBatchMatmulV2) 与
 #           W8A8 (DynamicQuant + QuantBatchMatmulV4) 两条链路在 A3 真机上的
 #           "① 量化导出 epair → ② OM 编译 → ③ OM 执行出字"。CPU 单测覆盖不到 GE 编译与真机执行。
+#           ③ 先由 pyACL 脚本执行 OM, 再由 C++ 引擎 (CANN_ACL 后端, 取本 PR 源码现场构建) 加载同一组
+#           OM 执行, 用于看护 cann_local_lm/engine 在 A3 上的模型加载、KV 缓存与调度。
 #
 # Usage:  bash a3_quant_smoke.sh        (由 a3_pre_smoke_action.yml 调用)
 # Env:    WORKSPACE            checkout 根目录 (必填)
@@ -25,7 +27,8 @@
 # 夹具:   Qwen3.5-0.8B 由 PreSmoke_A3_Fixture 在有外网的 x86 池从 hf-mirror 预取, 经 OBS 下发
 #         (A3 池无外网、无模型挂载); dopt W4/W8 量化产物优先取 OBS 夹具 (可放真实 dopt 输出), 缺失时在本机
 #         用舍入取整 (对称逐组/逐通道 min-max) 自举 (约 20 秒; 产物键名与格式同 dopt, 不回传)。
-# 判定:   每条链路 ①②③ 全部成功, 且出字 token 序列与金标一致 (金标缺失时录制并标注)。
+# 判定:   每条链路 ①②③ 全部成功, pyACL 出字 token 序列与金标一致 (金标缺失时录制并标注),
+#         且 C++ 引擎出字的前 N 个 token (N 同金标比对) 与 pyACL 一致。
 # 硬门禁: 以真实结果退出 (exit ${RET}), 冒烟失败阻塞流水线
 set -x
 
@@ -56,11 +59,11 @@ mark() {  # $1=链路 $2=步骤 $3=起始时间戳: 记录步骤耗时
 }
 fail() { echo "A3 SMOKE FAIL: $*"; RET=1; }
 
-# 早退: PR 未触碰量化/导出/编译相关路径时无增量信号, 直接跳过, 不占 A3 池
+# 早退: PR 未触碰量化/导出/编译/引擎相关路径时无增量信号, 直接跳过, 不占 A3 池
 # (filelist 缺失/为空则照常跑, fail-safe 同 torch_delegate_smoke.sh 惯例)
 FILELIST="${WORKSPACE}/pr_filelist.txt"
-if [ -s "${FILELIST}" ] && ! grep -qE 'cann_local_lm/(converter|models|quant)/|examples/test_converter/|scripts/cann_lm_compile/|\.gitcode/' "${FILELIST}"; then
-    echo "A3 SMOKE SKIP: PR 未改动 cann_local_lm/{converter,models,quant}、examples/test_converter、scripts/cann_lm_compile 与 .gitcode"
+if [ -s "${FILELIST}" ] && ! grep -qE 'cann_local_lm/(converter|models|quant|engine)/|examples/test_(converter|engine)/|scripts/cann_lm_compile/|\.gitcode/' "${FILELIST}"; then
+    echo "A3 SMOKE SKIP: PR 未改动 cann_local_lm/{converter,models,quant,engine}、examples/test_{converter,engine}、scripts/cann_lm_compile 与 .gitcode"
     tar -czf "${WORKSPACE}/a3_presmoke_runs_skip.tar.gz" --files-from /dev/null
     exit 0
 fi
@@ -207,6 +210,47 @@ else
 fi
 CANN_LM_COMPILE=/opt/cann-local-lm/cann_lm_compile
 [ -x "${CANN_LM_COMPILE}" ] || fail "cann_lm_compile 不存在: ${CANN_LM_COMPILE}"
+
+# ── 1b) C++ 引擎: 取本 PR 源码构建 CANN_ACL 后端, 供 ④ 加载同一组 OM ──
+ENGINE_BUILD_DIR="${PROJECT_ROOT}/build_a3engine"
+ENGINE_SO="${ENGINE_BUILD_DIR}/libcann_lm_engine.so"
+ENGINE_LOG="${RUNS_DIR}/engine_build.log"
+ENGINE_RUNNER="${PROJECT_ROOT}/examples/test_engine/ascend_a3/run_qwen3_5.py"
+ENGINE_3RD="${WORKSPACE}/a3_engine_3rd"
+ENGINE_JSON_URL="https://gitcode.com/cann-src-third-party/json/releases/download/v3.11.3/json-3.11.3.tar.gz"
+ENGINE_JSON_ROOT=""
+_json_inc="$(timeout 120 find /home/jenkins/opensource /usr/local/include /usr/include /opt/conda/include \
+    -maxdepth 6 -path '*/nlohmann/json.hpp' 2>/dev/null | head -1 || true)"
+if [ -n "${_json_inc}" ]; then
+    case "${_json_inc}" in
+        */lib_cache/json/include/nlohmann/json.hpp)
+            ENGINE_JSON_ROOT="${_json_inc%%/lib_cache/json/include/*}"
+            ;;
+        *)
+            mkdir -p "${ENGINE_3RD}/json/include"
+            ln -sfn "$(dirname "${_json_inc}")" "${ENGINE_3RD}/json/include/nlohmann"
+            ENGINE_JSON_ROOT="${ENGINE_3RD}"
+            ;;
+    esac
+elif [ ! -f "${PROJECT_ROOT}/output/third_party/json/include/nlohmann/json.hpp" ]; then
+    # 引擎只用到头文件 nlohmann/json.hpp: 取仓库三方库镜像的源码包, 解包成 Find 模块识别的布局
+    mkdir -p "${ENGINE_3RD}/json"
+    curl -fsSL --retry 3 -m 300 -o "${ENGINE_3RD}/json.tgz" "${ENGINE_JSON_URL}" \
+        && tar -xzf "${ENGINE_3RD}/json.tgz" -C "${ENGINE_3RD}/json" --strip-components=1 \
+        && [ -f "${ENGINE_3RD}/json/include/nlohmann/json.hpp" ] && ENGINE_JSON_ROOT="${ENGINE_3RD}"
+fi
+echo "[ENGINE] nlohmann/json.hpp: ${_json_inc:-镜像内未找到}; CANN_3RD_LIB_PATH=${ENGINE_JSON_ROOT:-<repo>/output}"
+_t=$(now)
+(
+    cmake -S "${PROJECT_ROOT}" -B "${ENGINE_BUILD_DIR}" -DCMAKE_BUILD_TYPE=Release \
+        -DCANN_LM_ENGINE_BACKEND=CANN_ACL -DBUILD_CONVERTER=OFF -DBUILD_TESTS=OFF \
+        ${ENGINE_JSON_ROOT:+-DCANN_3RD_LIB_PATH="${ENGINE_JSON_ROOT}"} \
+    && cmake --build "${ENGINE_BUILD_DIR}" --target cann_lm_engine_shared -j "$(nproc)"
+) > "${ENGINE_LOG}" 2>&1
+rc=$?
+printf 'engine\tbuild\t%s\n' "$(( $(now) - _t ))" >> "${TIMINGS}"
+echo "[ENGINE] build rc=${rc} elapsed=$(( $(now) - _t ))s"
+[ ${rc} -eq 0 ] && [ -f "${ENGINE_SO}" ] || fail "C++ 引擎 (CANN_ACL) 构建失败 rc=${rc} (见 engine_build.log)"
 
 # ── 2) 夹具: HF 模型 (OBS 预取) + dopt 量化产物 (OBS 优先, 缺失则自举) ──
 # 夹具经 OBS 公开地址自行获取 (首次运行时后四项不存在属正常, 缺失不报错)
@@ -522,6 +566,32 @@ SH
         cp "${out}/tokens.txt" "${UPLOAD_DIR}/golden_${scheme}.txt"
         echo "PASS (首次运行, 已录制金标 ${n_tok} tokens)" > "${out}.status"
     fi
+
+    # ④ C++ 引擎出字: 加载同一组 prefill/decode OM, 前 keep 个 token 须与 ③ 的 pyACL 出字一致
+    # (pyACL runner 固定生成 1 + 20 个 token: prefill 末位 1 个, decode 20 步)
+    t=$(now)
+    (
+        export DOPT_PYTHON="$(command -v python3)"
+        set +u; source "${PROJECT_ROOT}/scripts/cann_lm_compile/set_env_cann.sh" --npu >/dev/null 2>&1; set -u
+        export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}:${ASCEND_HOME_PATH}/aarch64-linux/lib64:${ASCEND_HOME_PATH}/aarch64-linux/devlib"
+        export CANN_LM_LIB="${ENGINE_SO}"
+        export PYTHONPATH="${PROJECT_ROOT}/cann_local_lm/engine/python"
+        cd "${PROJECT_ROOT}" || exit 1
+        timeout "${T_RUN}" "${DOPT_PYTHON}" "${ENGINE_RUNNER}" --epair-dir "${out}/epair" \
+            --tokenizer-dir "${HF_DIR}" --prompt "${PROMPT}" --max-tokens 21
+    ) > "${out}/4_engine.log" 2>&1
+    rc=$?
+    mark "${scheme}" engine "${t}"
+    if [ ${rc} -ne 0 ]; then
+        echo "④ C++ 引擎出字失败 rc=${rc} (见 4_engine.log)" > "${out}.status"
+        return 1
+    fi
+    grep -oE 'tok=[0-9]+' "${out}/4_engine.log" | cut -d= -f2 > "${out}/engine_tokens.txt"
+    if [ "$(head -n "${keep}" "${out}/tokens.txt")" != "$(head -n "${keep}" "${out}/engine_tokens.txt")" ]; then
+        echo "FAIL (C++ 引擎出字前 ${keep} 个 token 与 pyACL 不一致, 见 engine_tokens.txt)" > "${out}.status"
+        return 1
+    fi
+    echo "$(cat "${out}.status"); engine PASS (前 ${keep} 个 token 与 pyACL 一致, 共 $(wc -l < "${out}/engine_tokens.txt") tokens)" > "${out}.status"
     return 0
 }
 
@@ -550,24 +620,29 @@ fi
 # ── 4) 汇总 ──
 {
     echo "===== A3 PreSmoke 汇总 (soc=${SOC_VERSION}, num_layers=${NUM_LAYERS:-all}, parallel=${PARALLEL}) ====="
-    printf '%-8s %-8s %-8s %-8s %-8s  %s\n' case export compile run total status
+    printf '%-8s %-8s %-8s %-8s %-8s %-8s  %s\n' case export compile run engine total status
     for s in ${SCHEMES//,/ }; do
         _e=$(awk -v c="$s" -v k=export '$1==c && $2==k {print $3}' "${TIMINGS}" | tail -1)
         _c=$(awk -v c="$s" -v k=compile '$1==c && $2==k {print $3}' "${TIMINGS}" | tail -1)
         _r=$(awk -v c="$s" -v k=run '$1==c && $2==k {print $3}' "${TIMINGS}" | tail -1)
-        _tot=$(( ${_e:-0} + ${_c:-0} + ${_r:-0} ))
-        printf '%-8s %-8s %-8s %-8s %-8s  %s\n' "${s}" "${_e:--}" "${_c:--}" "${_r:--}" "${_tot}" "$(cat "${RUNS_DIR}/${s}.status" 2>/dev/null || echo 'NOT RUN')"
+        _g=$(awk -v c="$s" -v k=engine '$1==c && $2==k {print $3}' "${TIMINGS}" | tail -1)
+        _tot=$(( ${_e:-0} + ${_c:-0} + ${_r:-0} + ${_g:-0} ))
+        printf '%-8s %-8s %-8s %-8s %-8s %-8s  %s\n' "${s}" "${_e:--}" "${_c:--}" "${_r:--}" "${_g:--}" "${_tot}" "$(cat "${RUNS_DIR}/${s}.status" 2>/dev/null || echo 'NOT RUN')"
         grep -q '^PASS' "${RUNS_DIR}/${s}.status" 2>/dev/null || RET=1
     done
-    grep -E '^fixture' "${TIMINGS}" 2>/dev/null | sed 's/^/[TIMING] /'
+    grep -E '^(fixture|engine)' "${TIMINGS}" 2>/dev/null | sed 's/^/[TIMING] /'
 } > "${RUNS_DIR}/summary.txt"
 cat "${RUNS_DIR}/summary.txt"   # 先落盘再显示: 不能用管道 (管道使花括号组进入子进程, RET=1 丢失 → 失败被判成通过)
 for s in ${SCHEMES//,/ }; do
     grep -q '^PASS' "${RUNS_DIR}/${s}.status" 2>/dev/null && continue
-    for f in "${RUNS_DIR}/${s}"/1_export.log "${RUNS_DIR}/${s}"/2_compile.log "${RUNS_DIR}/${s}"/epair/prefill/compile.log "${RUNS_DIR}/${s}"/epair/decode/compile.log "${RUNS_DIR}/${s}"/epair/prefill/compile.clean.log "${RUNS_DIR}/${s}"/epair/decode/compile.clean.log "${RUNS_DIR}/${s}"/epair/prefill/compile.srcbuild.log "${RUNS_DIR}/${s}"/build_third_party.log "${RUNS_DIR}/${s}"/build_cpp.log "${RUNS_DIR}/${s}"/3_run.log "${RUNS_DIR}/${s}.driver.log"; do
+    for f in "${RUNS_DIR}/${s}"/1_export.log "${RUNS_DIR}/${s}"/2_compile.log "${RUNS_DIR}/${s}"/epair/prefill/compile.log "${RUNS_DIR}/${s}"/epair/decode/compile.log "${RUNS_DIR}/${s}"/epair/prefill/compile.clean.log "${RUNS_DIR}/${s}"/epair/decode/compile.clean.log "${RUNS_DIR}/${s}"/epair/prefill/compile.srcbuild.log "${RUNS_DIR}/${s}"/build_third_party.log "${RUNS_DIR}/${s}"/build_cpp.log "${RUNS_DIR}/${s}"/3_run.log "${RUNS_DIR}/${s}"/4_engine.log "${RUNS_DIR}/${s}.driver.log"; do
         [ -f "$f" ] && { echo "===== tail -40 ${f#${WORKSPACE}/} ====="; tail -40 "$f"; }
     done
 done
+if [ ${RET} -ne 0 ] && [ -f "${ENGINE_LOG:-}" ]; then
+    echo "===== tail -40 a3_runs/engine_build.log ====="
+    tail -40 "${ENGINE_LOG}"
+fi
 
 # GE / 运行机日志 (plog): 末尾片段 + WARN/ERROR 汇总, OM 编译或出字失败时 GE 自己给出的原因在这里
 _PL=$(find /root/ascend/log/debug/plog /root/ascend/log/run/plog 2>/dev/null -type f -name '*.log' -mmin -90 | head -16)
@@ -626,7 +701,7 @@ fi
 
 echo ""
 if [ ${RET} -eq 0 ]; then
-    echo "A3 SMOKE PASS: W4A16/W8A8 量化链路在 A3 上导出、编译、出字全部通过"
+    echo "A3 SMOKE PASS: W4A16/W8A8 量化链路在 A3 上导出、编译、出字全部通过, C++ 引擎出字与 pyACL 一致"
 else
     echo "A3 SMOKE FAIL: 详见上方日志与 ${RUNS_DIR}/summary.txt"
 fi

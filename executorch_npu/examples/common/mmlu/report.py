@@ -24,6 +24,59 @@ def ratio(correct: int, count: int) -> float:
     return correct / count if count else 0.0
 
 
+def read_scores(logs):
+    scores = {}
+    for log_path in logs:
+        for line in log_path.read_text().splitlines():
+            match = SCORE_RE.fullmatch(line.strip())
+            if match:
+                sample_id = int(match.group(1))
+                if sample_id in scores:
+                    raise ValueError(f"duplicate choice scores for sample {sample_id}")
+                values = [float(match.group(index)) for index in range(2, 6)]
+                if not all(math.isfinite(value) for value in values):
+                    raise ValueError(
+                        f"non-finite choice score for sample {sample_id} in {log_path}"
+                    )
+                scores[sample_id] = values
+    return scores
+
+
+def read_reference(path, records, scores):
+    reference = {
+        int(record["id"]): record
+        for record in (json.loads(line) for line in path.read_text().splitlines())
+    }
+    if set(reference) != set(scores):
+        raise ValueError("reference and current run have different sample IDs")
+    for record in records:
+        other = reference[record["id"]]
+        reference_scores = other.get("scores", {})
+        if not isinstance(reference_scores, dict):
+            raise ValueError(
+                f"invalid reference scores for sample {record['id']}: {path}"
+            )
+        for choice, score in reference_scores.items():
+            if type(score) not in (int, float):
+                raise ValueError(
+                    f"invalid reference score for sample {record['id']}, "
+                    f"choice {choice}: {path}"
+                )
+            if isinstance(score, float) and not math.isfinite(score):
+                raise ValueError(
+                    f"non-finite reference score for sample {record['id']}, "
+                    f"choice {choice}: {path}"
+                )
+        fields = ("prompt", "answer", "subject", "language")
+        if tuple(record.get(field) for field in fields) != tuple(
+            other.get(field) for field in fields
+        ):
+            raise ValueError(
+                f"reference sample {record['id']} has different prompt or answer"
+            )
+    return reference
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--samples", type=Path, required=True)
@@ -48,20 +101,7 @@ def main() -> None:
     if protocol_metadata and protocol_metadata.get("benchmark") != benchmark:
         raise ValueError("protocol metadata does not match sample benchmark")
     num_fewshot = protocol_metadata.get("num_fewshot", 5)
-    scores = {}
-    for log_path in args.logs:
-        for line in log_path.read_text().splitlines():
-            match = SCORE_RE.fullmatch(line.strip())
-            if match:
-                sample_id = int(match.group(1))
-                if sample_id in scores:
-                    raise ValueError(f"duplicate choice scores for sample {sample_id}")
-                values = [float(match.group(index)) for index in range(2, 6)]
-                if not all(math.isfinite(value) for value in values):
-                    raise ValueError(
-                        f"non-finite choice score for sample {sample_id} in {log_path}"
-                    )
-                scores[sample_id] = values
+    scores = read_scores(args.logs)
     sample_ids = [sample["id"] for sample in samples]
     if len(set(sample_ids)) != len(sample_ids):
         raise ValueError("sample file contains duplicate ids")
@@ -138,23 +178,7 @@ def main() -> None:
         }
         summary["truncated"] = sum(bool(record["left_truncated"]) for record in records)
     if args.reference is not None:
-        reference = {
-            int(record["id"]): record
-            for record in (
-                json.loads(line) for line in args.reference.read_text().splitlines()
-            )
-        }
-        if set(reference) != set(scores):
-            raise ValueError("reference and current run have different sample IDs")
-        for record in records:
-            other = reference[record["id"]]
-            fields = ("prompt", "answer", "subject", "language")
-            if tuple(record.get(field) for field in fields) != tuple(
-                other.get(field) for field in fields
-            ):
-                raise ValueError(
-                    f"reference sample {record['id']} has different prompt or answer"
-                )
+        reference = read_reference(args.reference, records, scores)
         agreement = sum(
             record["prediction"] == reference[record["id"]]["prediction"]
             for record in records

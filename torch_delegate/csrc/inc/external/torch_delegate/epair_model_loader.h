@@ -30,8 +30,6 @@ using Format = ge::Format;
 /// 由应用在构造第一个 Loader 前调用一次。原样传递 GE 全局选项，设备、Context、流由调用方管理。
 Status Initialize(const Options &global_options);
 /// 等待所有任务完成并释放输出、实例和 Loader 后调用。成功后再清理 ACL。
-/// 析构时若仍有未同步的失败加载，本接口先在原 Context 同步设备，再释放保留的会话。
-/// 同步失败时不会调用 GEFinalizeV2，请保持原 Context 有效，恢复设备后重试。
 Status Finalize();
 
 struct CompiledOutputInfo {
@@ -149,8 +147,9 @@ class EpairModelLoader {
   /// load_options 仅传给本次 LoadGraph，无加载选项时传入 {}。
   /// 首个实例加载已编译的图，后续实例可能触发编译。失败时 out 保持原值。
   /// nullptr 表示未指定加载流。若首次执行换流或使用同步执行，应先同步显式加载流。
-  /// 传入显式流前请先设置其 Context。加载失败时 TD 在该 Context 同步原流。
-  /// 同步失败须保留原流和 Context 供重试或析构。析构仍失败时原 Context 须保持到 Finalize 成功。
+  /// 显式流加载失败时，TD 在调用线程当前的 Context 下同步该流，不读写 Context。
+  /// 须在流所属 Context 下调用本接口。同步失败返回 FAILED，失败的实例由 Loader 持有、不写入 out；
+  /// 切到流所属 Context 后再次创建时重试同步。Loader 析构时仍无法同步则保留会话，不移图。
   /// 重试同步成功后若旧图移除失败，本次创建返回失败，再次创建使用新图 ID。
   /// 替换 out 前调用方需保证原实例已可安全释放。
   Status CreateInstance(const Options &load_options, void *stream, ModelInstancePtr &out);
@@ -161,8 +160,9 @@ class EpairModelLoader {
    * @param stream ACL 流指针，用于异步执行。
    * @return 成功返回 td::SUCCESS，失败返回对应错误码。
    * @note 该方法组合了 Compile 和 Load 两个步骤。
-   *       传入显式流前请先设置其 Context。加载失败后，TD 在该 Context 同步原流。
-   *       同步失败须保留原流和 Context 供重试或析构。析构仍失败时原 Context 须保持到 Finalize 成功。
+   *       显式流加载失败时，TD 在调用线程当前的 Context 下同步该流，不读写 Context。
+   *       须在流所属 Context 下调用。同步失败返回 FAILED，切到流所属 Context 后再次调用时重试同步；
+   *       Loader 析构时仍无法同步则保留会话，不移图。
    */
   Status CompileAndLoad(const std::map<ge::AscendString, ge::AscendString> &options, void *stream);
 

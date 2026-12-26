@@ -9,6 +9,7 @@
  */
 #include "backend/model_instance.h"
 
+#include <mutex>
 #include <utility>
 
 #include <acl/acl_rt.h>
@@ -63,6 +64,14 @@ void ReadOutputShapes(const ge::CompiledGraphSummary &summary, detail::CompiledS
   result.error = nullptr;
 }
 
+// 加载失败且无法同步时保留的会话。有意不释放：进程静态析构阶段 ACL 可能已退出，不能再销毁 GE 会话。
+void RetainSession(std::shared_ptr<ge::GeSession> session) noexcept {
+  static std::mutex mutex;
+  static auto *sessions = new std::vector<std::shared_ptr<ge::GeSession>>();
+  std::lock_guard<std::mutex> lock(mutex);
+  sessions->push_back(std::move(session));
+}
+
 }  // namespace
 
 ModelInstance::Impl::Impl(std::shared_ptr<ge::GeSession> session, uint32_t graph_id,
@@ -74,8 +83,10 @@ ModelInstance::Impl::~Impl() {
     (void)Release();
   }
   if (NeedsLoadSync()) {
-    recovery_->session = std::move(session_);
-    detail::DeferSession(std::move(recovery_));
+    // 调用方未在流所属 Context 下释放，无法确认在飞任务已完成。保留会话，不移除仍在执行的图。
+    TDLOGE("Retaining the GE session: failed load on stream %p was not synchronized before destruction, graph_id=%u",
+           failed_load_stream_, graph_id_);
+    RetainSession(std::move(session_));
   }
 }
 
@@ -144,25 +155,26 @@ detail::CompiledSummary ModelInstance::Impl::ReadSummary() const noexcept {
 }
 
 Status ModelInstance::Impl::DrainFailedLoad() {
-  TD_CHK_STATUS(detail::SynchronizeFailedLoad(*recovery_, failed_load_stream_));
+  // 同步在调用线程当前的 Context 下进行。该 Context 不是流所属 Context 时 ACL 返回错误，
+  // 此时保留流与会话，由调用方切到流所属 Context 后重试。
+  const auto sync_status = aclrtSynchronizeStream(failed_load_stream_);
+  if (sync_status != ACL_SUCCESS) {
+    TDLOGE("Synchronizing failed load returned %d, graph_id=%u. Retry on the stream's Context", sync_status, graph_id_);
+    return FAILED;
+  }
   failed_load_stream_ = nullptr;
-  recovery_.reset();
   return SUCCESS;
 }
 
 Status ModelInstance::Impl::RetryFailedLoadCleanup(bool remove_graph) {
-  // 重试或析构线程可能使用另一 Context。GE 移图也会切换设备，须在移图后恢复。
-  aclrtContext caller = nullptr;
-  TD_CHK_STATUS(detail::GetCallerContext(caller));
   auto result = DrainFailedLoad();
   if (result == SUCCESS && remove_graph) {
     result = RemoveGraph();
   }
-  const auto restore = detail::RestoreContext(caller);
-  return result == SUCCESS ? restore : result;
+  return result;
 }
 
-Status ModelInstance::Impl::Load(const Options &options, const detail::LoadStream &load) {
+Status ModelInstance::Impl::Load(const Options &options, void *stream) {
   if (IsLoaded()) {
     return SUCCESS;
   }
@@ -170,20 +182,15 @@ Status ModelInstance::Impl::Load(const Options &options, const detail::LoadStrea
   if (NeedsLoadSync()) {
     TD_CHK_STATUS(RetryFailedLoadCleanup(false));
   }
-  const auto status = detail::InvokeModelApi("LoadGraph", [&] {
-    if (load.stream != nullptr) {
-      recovery_ = std::make_unique<detail::DeferredSession>(load.context, graph_id_);
-    }
-    return CheckResult(session_->LoadGraph(graph_id_, options, load.stream), "LoadGraph");
-  });
+  const auto status = detail::InvokeModelApi(
+      "LoadGraph", [&] { return CheckResult(session_->LoadGraph(graph_id_, options, stream), "LoadGraph"); });
   if (status != SUCCESS) {
-    if (recovery_ != nullptr) {
-      failed_load_stream_ = load.stream;
+    if (stream != nullptr) {
+      failed_load_stream_ = stream;
       (void)DrainFailedLoad();
     }
     return status;
   }
-  recovery_.reset();
   state_ = GraphState::kLoaded;
   return SUCCESS;
 }

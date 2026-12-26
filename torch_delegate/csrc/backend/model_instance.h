@@ -16,7 +16,6 @@
 
 #include <ge/ge_api_v2.h>
 
-#include "backend/load_context.h"
 #include "backend/model_info.h"
 #include "common/logging/logging.h"
 #include "torch_delegate/epair_model_loader.h"
@@ -56,7 +55,8 @@ class ModelInstance::Impl {
   bool NeedsLoadSync() const {
     return failed_load_stream_ != nullptr;
   }
-  Status Load(const Options &options, const detail::LoadStream &load);
+  // stream 为调用方的显式加载流，可为 nullptr。加载失败时 TD 在调用线程当前的 Context 下同步该流。
+  Status Load(const Options &options, void *stream);
   Status RunModel(const Tensors &inputs, Tensors &outputs);
   Status RunModelWithStreamAsync(void *stream, const Tensors &inputs, Tensors &outputs);
 
@@ -74,8 +74,7 @@ class ModelInstance::Impl {
   const uint32_t graph_id_;
   GraphState state_ = GraphState::kUnregistered;
   Status removal_status_ = SUCCESS;
-  aclrtStream failed_load_stream_ = nullptr;
-  std::unique_ptr<detail::DeferredSession> recovery_;
+  void *failed_load_stream_ = nullptr;
   RunMode run_mode_ = RunMode::kIdle;
 };
 

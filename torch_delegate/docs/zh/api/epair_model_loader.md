@@ -135,8 +135,8 @@ td::Status Prepare(const char *path, void *stream0, void *stream1,
 - 无加载选项时调用 `CreateInstance({}, stream, out)`。首个实例加载已准备的图。追加实例从同一份已打开的归档独立构图，在共享会话内注册、编译或读取缓存并加载。Loader 存活期间请勿原地改写归档。若原子替换路径上的文件，已有 Loader 继续使用原归档。执行内存由后端管理。
 - 同一 Loader 追加实例时复用首次构图时注册的 Fallback 算子。不同 Loader 之间不保证去重。
 - 加载失败时 `out` 保持原值，可以再次调用。多次创建分别生效。示例中第二次创建若失败，调用方仍持有第一个实例。Loader 可以先于实例析构。
-- 执行流须与 GE 模型使用同一 Context。CANN 9.2.0 实测可先调用 `aclrtSetDevice(device_id)`，从当前 Context 创建流，工作线程再切回该 Context。若流属于另建的 Context，即使设备 ID 相同，也可能报 `107004`（模型不在当前 Context）。加载失败时恢复 Context 只用于清理，不会迁移模型或流。
-- 传入显式加载流前，请在调用线程设置该流所属的 ACL Context。TD 在进入 GE 前保存当前 Context，读取失败时返回 `td::FAILED`，不提交新加载。使用 `nullptr` 时无需为新加载保存 Context。
+- 执行流须与 GE 模型使用同一 Context。CANN 9.2.0 实测可先调用 `aclrtSetDevice(device_id)`，从当前 Context 创建流，工作线程再切回该 Context。若流属于另建的 Context，即使设备 ID 相同，也可能报 `107004`（模型不在当前 Context）。
+- TD 不读写线程的 ACL Context。显式流加载失败时，TD 在调用线程当前的 Context 下同步该流，因此传入显式流的 `CreateInstance`、`CompileAndLoad`，以及之后对同一 Loader 的再次调用或 Loader 析构，须在流所属 Context 下进行。传入 `nullptr` 时不涉及流同步。GE 的 `GeSession` 构造与 `RemoveGraph` 可能切换当前设备，TD 不切回原 Context；依赖调用后 Context 不变的调用方须自行保存与恢复。
 - 首次进入后端时确定同步或异步执行方式。后端执行失败后只能用同一方式重试。TD 本地校验失败时仍可重新选择执行方式。这一规则也适用于 `CompileAndLoad` 的默认实例。
 - 显式流加载后，首次执行若要换流或调用同步接口，先同步加载流。同一实例选用同步或异步方式，应用负责当前线程的 Context、访问顺序和跨流依赖。不同实例可以在不同流上异步提交。当前 GE 的同步 `RunGraph` 使用进程级非阻塞锁，即使跨会话并发也可能返回 `GE_SESS_ALREADY_RUNNING`，TD 返回 `FAILED`。
 - 异步执行可传入空的 `td::Tensors outputs` 请求分配。同步后检查本次输出的实际形状、格式和类型，再确定有效字节数。预分配时请单独保存原容量。再次推理前，用原地址和最大形状重建输出描述，或同时恢复 origin shape、storage shape 及 `SetSize`。仅恢复形状可能导致输出空间不足。
@@ -145,12 +145,12 @@ td::Status Prepare(const char *path, void *stream0, void *stream1,
 
 #### 显式流加载失败后的恢复<a id="section_load_recovery"></a>
 
-`CreateInstance` 和 `CompileAndLoad` 在 GE 加载失败后会切回原 Context，同步原加载流，并返回加载错误。若切换 Context 或同步失败，图上可能还有在途任务。
+`CreateInstance` 和 `CompileAndLoad` 在 GE 加载失败后，会在调用线程当前的 Context 下同步原加载流，并返回加载错误。若当前 Context 不是流所属 Context，同步失败，图上可能还有在途任务。
 
-1. 保留原流和 Context，先按应用的异常恢复流程处理。下次创建或重载时，TD 先在原 Context 重试同步。同步成功前不会移图或重新加载。
+1. 保留原流，先按应用的异常恢复流程处理。在流所属 Context 下再次创建或重载时，TD 先重试同步。同步成功前不会移图或重新加载。
 2. 同步成功后，`CompileAndLoad` 可以重新加载原图。`CreateInstance` 会移除旧图。若移图失败，本次调用返回失败并保留 `out`，下次创建使用新图 ID。
-3. Loader 析构时会再次尝试同步。若仍失败，TD 保留 GE 会话，避免最后一个引用析构时提前释放图和设备内存。此时 TD 日志中会记录 `Retaining the GE session`。TD 此后不再访问原流。应用仍须确认任务完成后才能销毁流，原 Context 须保持有效至 `td::Finalize()` 成功。
-4. 退出时由应用停止提交并完成设备恢复，调用 `td::Finalize()`。对于保留的会话，TD 在原 Context 下调用 `aclrtSynchronizeDevice`，成功后才释放该会话。若 Context 切换或同步失败，TD 返回失败且不调用 `GEFinalizeV2`。保持 ACL 有效，排除故障后重试。直接调用 `ge::GEFinalizeV2()` 会绕过这项保护。
+3. Loader 析构时会再次尝试同步。若仍失败，TD 保留 GE 会话，避免提前释放图和设备内存，该会话保留至进程结束。此时 TD 日志中会记录 `Retaining the GE session`。TD 此后不再访问原流，应用仍须确认任务完成后才能销毁流。
+4. 退出时由应用停止提交，调用 `td::Finalize()`。该接口只做 GE 反初始化，不处理保留的会话。
 
 #### 释放实例
 

@@ -227,7 +227,7 @@ int main(int argc, char **argv) {
   }
   // 只有全局初始化成功才清理。此时 RunModel 中的工作线程、输出、实例和 Loader 已释放。
   if (td_ready && !td_example::Finalize()) {
-    // 延迟清理仍需原 Context。示例直接报错退出，服务应先恢复设备再重试。
+    // GE 反初始化失败，示例直接报错退出。
     return 1;
   }
   if (device_ready && aclrtResetDevice(0) != ACL_SUCCESS) {

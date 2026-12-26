@@ -60,12 +60,18 @@ class ModelInstanceTest : public ::testing::Test {
   }
 
   void TearDown() override {
-    EXPECT_EQ(api_.RegisteredGraphCount(), 0U);
+    // 有意保留会话的用例：图随会话保留到进程结束，不参与泄漏检查。
+    if (expect_retained_graph_) {
+      EXPECT_EQ(api_.RegisteredGraphCount(), 1U);
+    } else {
+      EXPECT_EQ(api_.RegisteredGraphCount(), 0U);
+    }
     EXPECT_EQ(cann_stub::LiveStreamCount(), 0U);
     EXPECT_EQ(cann_stub::LiveAllocCount(), 0U);
     api_.Reset();
   }
 
+  bool expect_retained_graph_ = false;
   int context_ = 0;
   stub::GeApiStub &api_ = stub::GeApiStub::Instance();
 };
@@ -711,26 +717,6 @@ TEST_F(ModelInstanceTest, FailedCompileRollsBackOnlyRegisteredGraphs) {
   EXPECT_EQ(loader.Compile({}, {}), SUCCESS);
 }
 
-TEST_F(ModelInstanceTest, MissingLoadContextDoesNotConsumeGraphOrStartLegacySession) {
-  int stream = 0;
-  ModelInstancePtr instance;
-  EpairModelLoader loader(kModel), legacy(kModel);
-  ASSERT_EQ(loader.Compile({}, {}), SUCCESS);
-  cann_stub::SetNextError(5);
-  EXPECT_EQ(loader.CreateInstance({}, &stream, instance), FAILED);
-  EXPECT_EQ(instance, nullptr);
-  EXPECT_TRUE(api_.GetCalls().loaded.empty());
-  EXPECT_TRUE(api_.GetCalls().removed.empty());
-  EXPECT_TRUE(cann_stub::GetSyncCalls().streams.empty());
-  ASSERT_EQ(loader.CreateInstance({}, &stream, instance), SUCCESS);
-  EXPECT_EQ(api_.GetCalls().loaded, std::vector<uint32_t>{0U});
-
-  auto unbound = std::async(std::launch::async, [&] { return legacy.CompileAndLoad({}, &stream); });
-  EXPECT_EQ(unbound.get(), FAILED);
-  EXPECT_EQ(api_.GetCalls().sessions.size(), 1U);
-  EXPECT_EQ(legacy.CompileAndLoad({}, nullptr), SUCCESS);
-}
-
 TEST_F(ModelInstanceTest, FirstLoadFailureUsesNewIdOnRetry) {
   int backend_context = 0;
   EpairModelLoader loader(kModel);
@@ -742,10 +728,11 @@ TEST_F(ModelInstanceTest, FirstLoadFailureUsesNewIdOnRetry) {
   int stream = 0;
   EXPECT_EQ(loader.CreateInstance({}, &stream, instance), FAILED);
   EXPECT_EQ(instance, nullptr);
-  EXPECT_EQ(CurrentContext(), &context_);
+  // TD 不恢复 Context：后端切换到哪个 Context，线程就停留在哪个。
+  EXPECT_EQ(CurrentContext(), &backend_context);
   const auto sync = cann_stub::GetSyncCalls();
   EXPECT_EQ(sync.streams, std::vector<aclrtStream>{&stream});
-  EXPECT_EQ(sync.stream_contexts, std::vector<aclrtContext>{&context_});
+  EXPECT_EQ(sync.stream_contexts, std::vector<aclrtContext>{&backend_context});
   EXPECT_EQ(api_.RegisteredGraphCount(), 0U);
   CompiledOutputInfo info;
   EXPECT_EQ(loader.GetCompiledOutputInfo(info), SUCCESS);
@@ -760,7 +747,7 @@ TEST_F(ModelInstanceTest, FirstLoadFailureUsesNewIdOnRetry) {
   EXPECT_EQ(calls.sessions.size(), 1U);
 }
 
-TEST_F(ModelInstanceTest, FailedContextSwitchDefersSyncUntilRetryOnAnotherThread) {
+TEST_F(ModelInstanceTest, SyncFailureKeepsInstanceUntilRetryOnAnotherThread) {
   int stream = 0, backend_context = 0, retry_context = 0;
   EpairModelLoader loader(kModel);
   ModelInstancePtr out;
@@ -768,10 +755,9 @@ TEST_F(ModelInstanceTest, FailedContextSwitchDefersSyncUntilRetryOnAnotherThread
   api_.SetLoadGraphStatus(ge::FAILED);
   api_.SetLoadGraphHook([&] {
     EXPECT_EQ(aclrtSetCurrentContext(&backend_context), ACL_SUCCESS);
-    cann_stub::SetNextError(5);
+    cann_stub::SetNextSyncError(5);
   });
   EXPECT_EQ(loader.CreateInstance({}, &stream, out), FAILED);
-  EXPECT_TRUE(cann_stub::GetSyncCalls().streams.empty());
   EXPECT_TRUE(api_.GetCalls().removed.empty());
   api_.SetLoadGraphHook({});
   api_.SetLoadGraphStatus(ge::SUCCESS);
@@ -781,32 +767,12 @@ TEST_F(ModelInstanceTest, FailedContextSwitchDefersSyncUntilRetryOnAnotherThread
     EXPECT_EQ(loader.CreateInstance({}, nullptr, out), SUCCESS);
     return CurrentContext();
   });
-  EXPECT_EQ(retry.get(), &retry_context);
+  // TD 不恢复 Context：移图时后端切换到哪个 Context，线程就停留在哪个。
+  EXPECT_EQ(retry.get(), &backend_context);
   api_.SetRemoveGraphHook({});
   const auto sync = cann_stub::GetSyncCalls();
-  EXPECT_EQ(sync.streams, std::vector<aclrtStream>{&stream});
-  EXPECT_EQ(sync.stream_contexts, std::vector<aclrtContext>{&context_});
-  EXPECT_EQ(api_.GetCalls().removed, std::vector<uint32_t>{0U});
-  EXPECT_EQ(api_.GetCalls().loaded, (std::vector<uint32_t>{0U, 1U}));
-}
-
-TEST_F(ModelInstanceTest, RestoreFailureAfterRemovalDoesNotRetryTheCompletedStream) {
-  int stream = 0, retry_context = 0;
-  EpairModelLoader loader(kModel);
-  ModelInstancePtr out;
-  ASSERT_EQ(loader.Compile({}, {}), SUCCESS);
-  api_.SetLoadGraphStatus(ge::FAILED);
-  cann_stub::SetNextSyncError(5);
-  ASSERT_EQ(loader.CreateInstance({}, &stream, out), FAILED);
-  api_.SetLoadGraphStatus(ge::SUCCESS);
-  ASSERT_EQ(aclrtSetCurrentContext(&retry_context), ACL_SUCCESS);
-  api_.SetRemoveGraphHook([] { cann_stub::SetNextError(6); });
-  EXPECT_EQ(loader.CreateInstance({}, nullptr, out), FAILED);
-  EXPECT_EQ(out, nullptr);
-  api_.SetRemoveGraphHook({});
-  ASSERT_EQ(aclrtSetCurrentContext(&retry_context), ACL_SUCCESS);
-  ASSERT_EQ(loader.CreateInstance({}, nullptr, out), SUCCESS);
-  EXPECT_EQ(cann_stub::GetSyncCalls().streams, (std::vector<aclrtStream>{&stream, &stream}));
+  EXPECT_EQ(sync.streams, (std::vector<aclrtStream>{&stream, &stream}));
+  EXPECT_EQ(sync.stream_contexts, (std::vector<aclrtContext>{&backend_context, &retry_context}));
   EXPECT_EQ(api_.GetCalls().removed, std::vector<uint32_t>{0U});
   EXPECT_EQ(api_.GetCalls().loaded, (std::vector<uint32_t>{0U, 1U}));
 }
@@ -883,7 +849,8 @@ TEST_F(ModelInstanceTest, RemoveFailureAfterLoadSyncPreservesOutputAndAllowsNext
   EXPECT_EQ(original->RunModel({}, outputs), SUCCESS);
 }
 
-TEST_F(ModelInstanceTest, RepeatedSyncFailureAtDestructionSkipsRemoveGraph) {
+TEST_F(ModelInstanceTest, RepeatedSyncFailureAtDestructionRetainsSessionAndSkipsRemoveGraph) {
+  expect_retained_graph_ = true;
   ASSERT_EQ(Initialize({}), SUCCESS);
   int other_context = 0;
   {
@@ -897,59 +864,18 @@ TEST_F(ModelInstanceTest, RepeatedSyncFailureAtDestructionSkipsRemoveGraph) {
     ASSERT_EQ(aclrtSetCurrentContext(&other_context), ACL_SUCCESS);
     cann_stub::SetNextSyncError(5);
   }
+  // 析构时仍无法同步：保留会话、不移图，线程 Context 保持调用方设置的值。
   EXPECT_TRUE(api_.GetCalls().removed.empty());
   EXPECT_EQ(api_.RegisteredGraphCount(), 1U);
   EXPECT_EQ(CurrentContext(), &other_context);
-  EXPECT_EQ(cann_stub::GetSyncCalls().stream_contexts, (std::vector<aclrtContext>{&context_, &context_}));
-
-  cann_stub::SetNextSyncError(6);
-  EXPECT_EQ(Finalize(), FAILED);
-  EXPECT_EQ(CurrentContext(), &other_context);
-  EXPECT_EQ(api_.GetCalls().finalize_count, 0U);
-  EXPECT_EQ(api_.RegisteredGraphCount(), 1U);
+  EXPECT_EQ(cann_stub::GetSyncCalls().stream_contexts, (std::vector<aclrtContext>{&context_, &other_context}));
+  // Finalize 只做 GE 反初始化，不再处理保留的会话。
   EXPECT_EQ(Finalize(), SUCCESS);
   EXPECT_EQ(CurrentContext(), &other_context);
   EXPECT_EQ(api_.GetCalls().finalize_count, 1U);
-  EXPECT_EQ(api_.RegisteredGraphCount(), 0U);
-  EXPECT_TRUE(api_.GetCalls().removed.empty());
-  const auto sync = cann_stub::GetSyncCalls();
-  EXPECT_EQ(sync.streams.size(), 2U);
-  EXPECT_EQ(sync.device_contexts, (std::vector<aclrtContext>{&context_, &context_}));
-}
-
-TEST_F(ModelInstanceTest, DeferredSessionsSurviveSiblingReleaseAndIncludeLegacyLoads) {
-  ASSERT_EQ(Initialize({}), SUCCESS);
-  int stream = 0, legacy_stream = 0, legacy_context = 0;
-  ModelInstancePtr sibling, out;
-  {
-    EpairModelLoader loader(kModel);
-    ASSERT_EQ(loader.Compile({}, {}), SUCCESS);
-    ASSERT_EQ(loader.CreateInstance({}, nullptr, sibling), SUCCESS);
-    api_.SetLoadGraphStatus(ge::FAILED);
-    cann_stub::SetNextSyncError(5);
-    EXPECT_EQ(loader.CreateInstance({}, &stream, out), FAILED);
-    cann_stub::SetNextSyncError(5);
-  }
-  EXPECT_EQ(sibling->Release(), SUCCESS);
-  EXPECT_EQ(api_.GetCalls().removed, std::vector<uint32_t>{0U});
   EXPECT_EQ(api_.RegisteredGraphCount(), 1U);
-  {
-    EpairModelLoader legacy(kModel);
-    EXPECT_EQ(aclrtSetCurrentContext(&legacy_context), ACL_SUCCESS);
-    cann_stub::SetNextSyncError(5);
-    EXPECT_EQ(legacy.CompileAndLoad({}, &legacy_stream), FAILED);
-    cann_stub::SetNextSyncError(5);
-  }
-  EXPECT_EQ(api_.RegisteredGraphCount(), 2U);
-  cann_stub::SetNextError(5);
-  EXPECT_EQ(Finalize(), FAILED);
-  EXPECT_EQ(api_.RegisteredGraphCount(), 2U);
-  EXPECT_EQ(api_.GetCalls().finalize_count, 0U);
+  EXPECT_TRUE(api_.GetCalls().removed.empty());
   EXPECT_TRUE(cann_stub::GetSyncCalls().device_contexts.empty());
-  EXPECT_EQ(Finalize(), SUCCESS);
-  EXPECT_EQ(api_.RegisteredGraphCount(), 0U);
-  EXPECT_EQ(api_.GetCalls().finalize_count, 1U);
-  EXPECT_EQ(cann_stub::GetSyncCalls().device_contexts, (std::vector<aclrtContext>{&legacy_context, &context_}));
 }
 
 TEST_F(ModelInstanceTest, DefaultInstanceWaitsForFailedLoadBeforeRetrying) {
@@ -959,7 +885,8 @@ TEST_F(ModelInstanceTest, DefaultInstanceWaitsForFailedLoadBeforeRetrying) {
   api_.SetLoadGraphStatus(ge::FAILED);
   cann_stub::SetNextSyncError(5);
   EXPECT_EQ(loader.CompileAndLoad({}, &stream), FAILED);
-  EXPECT_EQ(CurrentContext(), &context_);
+  // TD 不恢复 Context：建会话时后端切换到哪个 Context，线程就停留在哪个。
+  EXPECT_EQ(CurrentContext(), &session_context);
   ASSERT_EQ(aclrtSetCurrentContext(&retry_context), ACL_SUCCESS);
   api_.SetLoadGraphStatus(ge::SUCCESS);
   cann_stub::SetNextSyncError(5);
@@ -970,7 +897,7 @@ TEST_F(ModelInstanceTest, DefaultInstanceWaitsForFailedLoadBeforeRetrying) {
   EXPECT_EQ(CurrentContext(), &retry_context);
   const auto sync = cann_stub::GetSyncCalls();
   EXPECT_EQ(sync.streams, (std::vector<aclrtStream>{&stream, &stream, &stream}));
-  EXPECT_EQ(sync.stream_contexts, (std::vector<aclrtContext>{&context_, &context_, &context_}));
+  EXPECT_EQ(sync.stream_contexts, (std::vector<aclrtContext>{&session_context, &retry_context, &retry_context}));
   EXPECT_EQ(api_.GetCalls().loaded, (std::vector<uint32_t>{0U, 0U}));
 }
 

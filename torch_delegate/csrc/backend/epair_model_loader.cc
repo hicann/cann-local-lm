@@ -19,7 +19,6 @@
 
 #include "backend/epair_archive.h"
 #include "backend/ge_graph_builder.h"
-#include "backend/load_context.h"
 #include "backend/model_info.h"
 #include "backend/model_instance.h"
 #include "common/logging/assert_macros.h"
@@ -41,7 +40,6 @@ Status Initialize(const Options &global_options) {
 
 Status Finalize() {
   return detail::InvokeModelApi("Finalize", [] {
-    TD_CHK_STATUS(detail::DrainDeferredSessions());
     const auto status = ge::GEFinalizeV2();
     if (status != ge::SUCCESS) {
       TDLOGE("GEFinalizeV2 failed: ge_status=%u", status);
@@ -108,8 +106,6 @@ class EpairModelLoader::Impl {
         TDLOGE("CreateInstance requires a successful Compile");
         return FAILED;
       }
-      detail::LoadStream load;
-      TD_CHK_STATUS(load.Capture(stream));
       if (incomplete_load_ != nullptr) {
         const auto cleanup_status = incomplete_load_->Release();
         // 仅同步未完成时保留旧图。移图失败仍上报给本次调用，下次创建使用新 ID。
@@ -124,12 +120,10 @@ class EpairModelLoader::Impl {
       }
       // 先持有句柄再调用后端。若显式流同步也失败，延迟到下次创建或析构时再尝试回收。
       incomplete_load_.reset(new ModelInstance(std::move(impl)));
-      const auto load_status = incomplete_load_->impl_->Load(options, load);
+      const auto load_status = incomplete_load_->impl_->Load(options, stream);
       if (load_status != SUCCESS) {
         if (!incomplete_load_->impl_->NeedsLoadSync()) {
           incomplete_load_.reset();
-          // 回滚时 GE 的 RemoveGraph 可能再次切换当前设备。
-          (void)detail::RestoreContext(load.context);
         }
         return load_status;
       }
@@ -149,9 +143,6 @@ class EpairModelLoader::Impl {
     if (default_instance_ != nullptr && default_instance_->IsLoaded()) {
       return SUCCESS;
     }
-    // GE 在创建会话时就可能切换当前设备，须在此之前保存显式流所属的 Context。
-    detail::LoadStream load;
-    TD_CHK_STATUS(load.Capture(stream));
     if (default_instance_ == nullptr) {
       // 保留原单实例接口的 AddGraph、参数传递、重复调用和加载重试语义。
       auto session = std::make_shared<ge::GeSession>(options);
@@ -160,7 +151,7 @@ class EpairModelLoader::Impl {
       compiled_ = instance->ReadSummary();
       default_instance_ = std::move(instance);
     }
-    return default_instance_->Load(options, load);
+    return default_instance_->Load(options, stream);
   }
 
   Status RunModelWithStreamAsync(void *stream, const Tensors &inputs, Tensors &outputs) {
@@ -269,7 +260,7 @@ class EpairModelLoader::Impl {
   ModelInfoPtr model_info_;
   std::unique_ptr<ModelInstance::Impl> pending_;
   ModelInstancePtr incomplete_load_;
-  // 析构先放弃 Loader 的会话引用，让失败实例在恢复调用方 Context 之前完成会话清理。
+  // 声明在最后：析构时先放弃 Loader 的会话引用，再释放可能仍在处理失败加载的实例。
   std::shared_ptr<ge::GeSession> session_;
 };
 

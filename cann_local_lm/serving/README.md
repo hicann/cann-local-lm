@@ -34,7 +34,11 @@ cann_local_lm/serving/
     ├── config.py            # ServerConfig：配置项、优先级合并、校验与命令行参数
     ├── service.py           # 后端接入契约：InferenceService 协议、跨边界数据类、错误类型、桩实现
     ├── openai_schemas.py    # OpenAI 请求/响应模型（Pydantic）与不支持参数校验
-    └── server.py            # FastAPI 路由、统一错误映射、SSE 流式/心跳/断连取消、uvicorn 优雅退出
+    ├── server.py            # FastAPI 路由、统一错误映射、SSE 流式/心跳/断连取消、uvicorn 优雅退出
+    ├── backend.py           # 引擎接入契约 EngineBackend（6 个方法）与请求句柄协议
+    ├── chat_template.py     # 对话模板渲染：指定文件 → tokenizer_config.json → 纯文本兜底
+    ├── pool.py              # 单执行位等待队列（队满 429、超时 503）与对话记忆（Context）池
+    └── runtime.py           # OrchestratedInferenceService：排队、Context 选路、超时取消、闲置卸载
 ```
 
 ## 安装
@@ -100,7 +104,24 @@ for chunk in stream:
 
 ## 接入推理后端
 
-实现 `InferenceService` 协议即可接入任意推理后端，框架层不关心后端的排队、缓存等细节：
+推荐方式是实现 `EngineBackend` 的 6 个引擎动作，再交给 `OrchestratedInferenceService`——它已经实现了请求排队（队满 429、排队超时 503）、对话记忆选路与回收、超时取消、闲置卸载与按需重载：
+
+```python
+from cann_local_lm_serving import ServerConfig, run_server
+from cann_local_lm_serving.runtime import OrchestratedInferenceService
+
+class MyEngine:                       # 对接真实引擎时实现这 6 个方法
+    def load(self) -> None: ...
+    def unload(self) -> None: ...
+    def create_context(self) -> int: ...
+    def set_context(self, ctx_id: int) -> None: ...
+    def destroy_context(self, ctx_id: int) -> None: ...
+    def generate_async(self, prompt, sampling, on_token): ...   # 返回带 cancel() / wait() 的请求句柄
+
+run_server(OrchestratedInferenceService(MyEngine(), ServerConfig(model_name="gemma4")), ...)
+```
+
+也可以直接实现 `InferenceService` 协议来自行处理排队等细节，框架层同样不感知：
 
 ```python
 from cann_local_lm_serving import ServerConfig, create_app, run_server
@@ -129,8 +150,8 @@ run_server(MyService(), ServerConfig())   # 或 create_app(MyService(), ServerCo
 # 仅使用标准库即可运行的单元测试
 pytest tests/python/serving
 
-# 安装 fastapi、uvicorn、httpx 后，额外运行端点契约测试
-python -m pip install fastapi uvicorn httpx
+# 安装 fastapi、uvicorn、httpx、jinja2 后，额外运行端点契约与编排（排队/Context/取消/闲置卸载）测试
+python -m pip install fastapi uvicorn httpx jinja2
 pytest tests/python/serving
 ```
 

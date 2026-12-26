@@ -149,13 +149,17 @@ def _imported_modules(tree):
 
 
 def test_package_layout_and_zero_engine_imports():
-    """The package is config/service/openai_schemas/server and never imports the engine package."""
+    """The package never imports the engine package."""
     assert {p.name for p in _SERVER_DIR.glob("*.py")} == {
         "__init__.py",
         "config.py",
         "service.py",
         "openai_schemas.py",
         "server.py",
+        "backend.py",
+        "chat_template.py",
+        "pool.py",
+        "runtime.py",
     }
     for path in _SERVER_DIR.glob("*.py"):
         engine_imports = [

@@ -1025,9 +1025,7 @@ int main(int argc, char **argv) {
   }
 
   int device_id = 0;
-  try {
-    device_id = std::stoi(argv[4]);
-  } catch (const std::exception &) {
+  if (!ParseInt(argv[4], &device_id)) {
     return Fail("device_id must be an integer");
   }
   const std::string method_name = argv[3];

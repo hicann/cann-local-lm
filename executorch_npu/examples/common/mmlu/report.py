@@ -24,6 +24,29 @@ def ratio(correct: int, count: int) -> float:
     return correct / count if count else 0.0
 
 
+def validate_sample_coverage(samples: list[dict], scores: dict) -> None:
+    sample_ids = set()
+    duplicates = set()
+    for sample in samples:
+        sample_id = sample["id"]
+        if type(sample_id) is not int:
+            raise ValueError(f"sample ID must be an integer: {sample_id!r}")
+        if sample_id in sample_ids:
+            duplicates.add(sample_id)
+        sample_ids.add(sample_id)
+    if duplicates:
+        raise ValueError(
+            f"sample file contains duplicate ids: {sorted(duplicates)[:10]}"
+        )
+    if set(scores) != sample_ids:
+        missing = sorted(sample_ids - scores.keys())
+        unexpected = sorted(scores.keys() - sample_ids)
+        raise RuntimeError(
+            f"score coverage mismatch: {len(scores)}/{len(samples)}; "
+            f"missing IDs: {missing[:10]}, unexpected IDs: {unexpected[:10]}"
+        )
+
+
 def read_scores(logs):
     scores = {}
     for log_path in logs:
@@ -102,11 +125,7 @@ def main() -> None:
         raise ValueError("protocol metadata does not match sample benchmark")
     num_fewshot = protocol_metadata.get("num_fewshot", 5)
     scores = read_scores(args.logs)
-    sample_ids = [sample["id"] for sample in samples]
-    if len(set(sample_ids)) != len(sample_ids):
-        raise ValueError("sample file contains duplicate ids")
-    if set(scores) != set(sample_ids):
-        raise RuntimeError(f"score coverage mismatch: {len(scores)}/{len(samples)}")
+    validate_sample_coverage(samples, scores)
     by_subject = defaultdict(lambda: [0, 0])
     by_language = defaultdict(lambda: [0, 0])
     by_language_subject = defaultdict(lambda: defaultdict(lambda: [0, 0]))

@@ -104,7 +104,7 @@ class FileTxtLogger:
         record_file = file_path + ".txt"
         if not file_path[0] == os.path.sep:
             record_file = os.path.join(cls.output_path, file_path + ".txt")
-        os.makedirs(os.path.dirname(record_file), exist_ok=True)
+        os.makedirs(os.path.dirname(record_file) or ".", exist_ok=True)
         cls.loggers[name] = record_file
 
     @classmethod

@@ -29,8 +29,17 @@ inline std::optional<int64_t> ParseJsonIntLike(const OrderedJson &value) {
     return value.get<int64_t>();
   }
   if (value.is_string()) {
+    const std::string text = value.get<std::string>();
+    if (text.empty() || std::isspace(static_cast<unsigned char>(text.front())) != 0) {
+      return std::nullopt;
+    }
     try {
-      return std::stoll(value.get<std::string>());
+      size_t pos = 0;
+      const int64_t parsed = std::stoll(text, &pos);
+      if (pos != text.size()) {
+        return std::nullopt;
+      }
+      return parsed;
     } catch (const std::exception &) {
       return std::nullopt;
     }
@@ -43,8 +52,17 @@ inline std::optional<double> ParseJsonFloatLike(const OrderedJson &value) {
     return value.get<double>();
   }
   if (value.is_string()) {
+    const std::string text = value.get<std::string>();
+    if (text.empty() || std::isspace(static_cast<unsigned char>(text.front())) != 0) {
+      return std::nullopt;
+    }
     try {
-      return std::stod(value.get<std::string>());
+      size_t pos = 0;
+      const double parsed = std::stod(text, &pos);
+      if (pos != text.size()) {
+        return std::nullopt;
+      }
+      return parsed;
     } catch (const std::exception &) {
       return std::nullopt;
     }

@@ -212,12 +212,15 @@ def build_health_response(info: HealthInfo) -> Dict[str, Any]:
 
 
 def build_model_object(info: ModelInfo) -> Dict[str, Any]:
-    return {
+    obj: Dict[str, Any] = {
         "id": info.id,
         "object": "model",
         "created": info.created,
         "owned_by": info.owned_by,
     }
+    if info.max_model_len is not None:
+        obj["max_model_len"] = info.max_model_len
+    return obj
 
 
 def build_model_list_response(models: List[ModelInfo]) -> Dict[str, Any]:

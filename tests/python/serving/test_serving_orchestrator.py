@@ -16,10 +16,11 @@ import json
 import pytest
 
 from fake_engine import FakeEngineBackend
-from cann_local_lm_serving.chat_template import render_messages
+from cann_local_lm_serving.chat_template import render_messages, truncate_messages
 from cann_local_lm_serving.config import ServerConfig
 from cann_local_lm_serving.runtime import OrchestratedInferenceService
 from cann_local_lm_serving.service import (
+    BadRequestError,
     ChatCompletionInput,
     ChatMessage,
     FinishReason,
@@ -31,6 +32,7 @@ from cann_local_lm_serving.service import (
     RequestTimeoutError,
     SamplingOptions,
     ServiceUnavailableError,
+    TextCompletionInput,
 )
 
 
@@ -401,5 +403,88 @@ def test_shutdown_after_an_idle_unload_does_not_unload_twice():
         await asyncio.sleep(0.3)
         await service.shutdown(1)
         assert unloads == [1]
+
+    asyncio.run(main())
+
+
+def test_truncate_messages_and_overflow_policies():
+    history = (
+        ChatMessage("system", "S"),
+        ChatMessage("user", "turn1 " * 10),
+        ChatMessage("assistant", "reply1 " * 10),
+        ChatMessage("user", "turn2 " * 10),
+        ChatMessage("assistant", "reply2 " * 10),
+        ChatMessage("user", "final"),
+    )
+    assert [m.content for m in truncate_messages(history, 2)] == [
+        "S",
+        "turn2 " * 10,
+        "reply2 " * 10,
+        "final",
+    ]
+
+    async def main():
+        # truncate: keeps system + latest turn, shrinks older turns; tail-truncates raw text
+        backend = FakeEngineBackend(max_model_len=80)
+        svc = _service(
+            backend, context_overflow_policy="truncate", context_keep_turns=3
+        )
+        await svc.startup()
+        assert (await svc.get_model("m")).max_model_len == 80
+        out = await svc.chat_complete(
+            ChatCompletionInput("m", history, SamplingOptions(max_tokens=10))
+        )
+        assert out.finish_reason is FinishReason.STOP
+        sent = backend.prompts[-1]
+        assert (
+            "System: S" in sent
+            and "final" in sent
+            and "turn1" not in sent
+            and len(sent) <= 70
+        )
+
+        with pytest.raises(BadRequestError) as exc_info:
+            await svc.chat_complete(
+                ChatCompletionInput(
+                    "m", (ChatMessage("user", "hi"),), SamplingOptions(max_tokens=80)
+                )
+            )
+        assert exc_info.value.code == "context_length_exceeded"
+
+        await svc.text_complete(
+            TextCompletionInput("m", "0123456789" * 10, SamplingOptions(max_tokens=20))
+        )
+        assert len(backend.prompts[-1]) == 60 and backend.prompts[-1].endswith(
+            "0123456789"
+        )
+        # When max_tokens is omitted, at least 1 output token is reserved (80 -> 79).
+        await svc.text_complete(TextCompletionInput("m", "a" * 80, SamplingOptions()))
+        assert len(backend.prompts[-1]) == 79
+        await svc.shutdown(1)
+
+        # When backend exposes default_max_tokens, omitted max_tokens reserves that budget.
+        backend_def = FakeEngineBackend(max_model_len=80, default_max_tokens=30)
+        svc_def = _service(backend_def, context_overflow_policy="truncate")
+        await svc_def.startup()
+        await svc_def.text_complete(
+            TextCompletionInput("m", "b" * 65, SamplingOptions())
+        )
+        assert len(backend_def.prompts[-1]) == 50
+        await svc_def.shutdown(1)
+
+        # error: rejects oversized prompt before opening SSE stream
+        backend2 = FakeEngineBackend(max_model_len=80)
+        svc2 = _service(backend2, context_overflow_policy="error")
+        await svc2.startup()
+        with pytest.raises(BadRequestError) as exc_info2:
+            await svc2.chat_stream(
+                ChatCompletionInput(
+                    "m", history, SamplingOptions(max_tokens=10), stream=True
+                )
+            )
+        assert (
+            exc_info2.value.code == "context_length_exceeded" and backend2.prompts == []
+        )
+        await svc2.shutdown(1)
 
     asyncio.run(main())

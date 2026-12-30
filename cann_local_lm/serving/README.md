@@ -9,8 +9,8 @@ cann-local-lm 的常驻 HTTP 推理服务。基于 FastAPI 提供与 OpenAI API 
 - **严格参数校验**：校验参数类型与取值范围，不支持的参数返回 400 并指明字段名；拒绝非法 JSON 以及 `NaN`、`Infinity` 等非标准数值
 - **统一错误格式**：400 / 404 / 409 / 429 / 500 / 503 / 504 均按 OpenAI 错误体返回
 - **优雅关闭**：收到退出信号后拒收新请求，等待在飞请求完成后再释放资源
-- **后端可插拔**：通过 `InferenceService` 协议接入推理后端；包内附带 `StubInferenceService`，无需引擎即可独立运行和测试
-- **零引擎依赖**：包内代码不导入 `cann_local_lm`，可在没有 NPU 的环境中开发和测试
+- **后端可插拔**：通过 `InferenceService` 与 `EngineBackend` 协议解耦；提供对接 `cann_local_lm.Engine` 的 `CannLmBackend` 与 `cllm serve` 入口，也保留 `StubInferenceService` 用于无引擎独立验证
+- **上下文上限与超限截断**：从模型配置读取 `max_io_tokens` 通过 `/v1/models` 透出 `max_model_len`，超限时默认按轮截断（保留 `system` 消息与最近 `context_keep_turns` 轮），或可配置返回 `400 context_length_exceeded`
 
 ## 接口
 
@@ -36,21 +36,44 @@ cann_local_lm/serving/
     ├── openai_schemas.py    # OpenAI 请求/响应模型（Pydantic）与不支持参数校验
     ├── server.py            # FastAPI 路由、统一错误映射、SSE 流式/心跳/断连取消、uvicorn 优雅退出
     ├── backend.py           # 引擎接入契约 EngineBackend（6 个方法）与请求句柄协议
-    ├── chat_template.py     # 对话模板渲染：指定文件 → tokenizer_config.json → 纯文本兜底
+    ├── chat_template.py     # 对话模板渲染与按轮截断：指定文件 → tokenizer_config.json → 纯文本兜底
     ├── pool.py              # 单执行位等待队列（队满 429、超时 503）与对话记忆（Context）池
-    └── runtime.py           # OrchestratedInferenceService：排队、Context 选路、超时取消、闲置卸载
+    ├── runtime.py           # OrchestratedInferenceService：排队、Context 选路、上下文截断、超时取消、闲置卸载
+    ├── cann_backend.py      # CannLmBackend：对接 cann_local_lm.Engine 的引擎适配器
+    └── serve_cli.py         # `cllm serve` / `cllm-serve` 命令行入口
 ```
 
 ## 安装
 
-运行依赖 `fastapi` 与 `uvicorn`（请求校验使用的 `pydantic` 随 FastAPI 一并安装）。包尚未安装时，将 `cann_local_lm/serving/python` 加入 `PYTHONPATH` 即可使用：
-
 ```bash
-python -m pip install fastapi uvicorn
-export PYTHONPATH=/path/to/cann-local-lm/cann_local_lm/serving/python:$PYTHONPATH
+# 打包独立 wheel（产出 build_out/cann_local_lm_serving-*.whl）
+bash scripts/cann_lm_serving/build_wheel.sh
+
+# 有网安装（离线设备加 --no-deps，再另装 fastapi/uvicorn/jinja2）
+python -m pip install build_out/cann_local_lm_engine-*.whl build_out/cann_local_lm_serving-*.whl
 ```
 
+未安装 wheel 时可将 `cann_local_lm/serving/python` 加入 `PYTHONPATH` 并安装 `fastapi uvicorn jinja2`。
+
+## 前置准备
+
+`cllm serve` 需运行在带 NPU 的设备上，前置环境与 `cllm generate` / `cllm chat` 一致：
+
+1. 已安装 `cann-local-lm-engine` 且可找到 `libcann_lm_engine.so`（详见 [engine Python README](../engine/python/README.md)）。
+2. 模型已导出并编译为 `.om` / `.omc` 与外置权重目录（详见 [QUICKSTART](../../docs/zh/QUICKSTART.md)），在 `testcase.json` 中以**绝对路径**写明 6 个文件/目录位置（可选附带 `server` 段覆盖端口、队列与记忆池参数）；对话模板 `tokenizer_config.json` 默认在 `tokenizer_path` 同级目录自动查找，或用 `--chat-template-file` 指定。
+
 ## 快速开始
+
+### 对接真实引擎启动
+
+```bash
+cllm serve --config testcase.json --show-paths   # 干跑检查路径（不加载 .so）
+cllm serve --config testcase.json                # 启动服务（默认 127.0.0.1:8000；也可用 cllm-serve）
+```
+
+鸿蒙设备调试时在 PC 侧执行 `hdc fport tcp:8000 tcp:8000`，即可从 PC 直接访问 `http://127.0.0.1:8000/v1`。
+
+### 无引擎桩服务验证
 
 以内置的桩服务启动，用于验证服务框架：
 
@@ -97,10 +120,20 @@ for chunk in stream:
 |---|---|---|
 | `host` | `127.0.0.1` | 监听地址 |
 | `port` | `8000` | 监听端口 |
-| `sse_ping_interval` | `20` | 流式请求空闲时发送心跳的间隔（秒） |
+| `model_name` | `local-model` | 对外暴露的模型名（`cllm serve` 默认取配置文件所在目录名） |
+| `chat_template_file` | `None` | 可选对话模板路径（`.json` 或 `.jinja`）；未指定时自动找模型目录 `tokenizer_config.json` |
+| `max_contexts` | `4` | Context 池容量上限（设备侧最多同时缓存的会话数，满时 LRU 淘汰） |
+| `session_ttl` | `300` | 空闲 Context 自动回收时间（秒） |
+| `keep_alive` | `600` | 闲置自动卸载模型时间（秒）；`0` 表示不卸载 |
+| `max_queue_size` | `16` | 等待队列上限，队满返回 429 |
+| `queue_timeout` | `60` | 排队等待超时时间（秒），超时返回 503 |
+| `request_timeout` | `600` | 单次推理执行超时时间（秒），超时取消并返回 504 |
 | `shutdown_timeout` | `10` | 优雅关闭时等待在飞请求的时间（秒） |
+| `sse_ping_interval` | `20` | 流式请求空闲时发送心跳的间隔（秒） |
+| `context_overflow_policy` | `truncate` | 超出 `max_model_len` 时的策略：`truncate`（截断）或 `error`（返回 400） |
+| `context_keep_turns` | `6` | 截断策略下保留的最近对话轮数（`system` 消息始终保留） |
 
-`ServerConfig.from_sources(file_section, cli_overrides)` 按"命令行参数 > 配置文件 `server` 段 > 默认值"的优先级合并配置，`add_server_args()` 可将配置项注册为命令行参数。`ServerConfig` 中还定义了队列、会话与内存回收相关的配置项（如 `max_queue_size`、`session_ttl`、`keep_alive`），供编排层使用，框架层只做校验。
+`ServerConfig.from_sources(file_section, cli_overrides)` 按"命令行参数 > 配置文件 `server` 段 > 默认值"的优先级合并配置；上表所有字段均支持以 `--<kebab-case>` 形式在 `cllm serve` / `cllm-serve` 命令行传入（如 `--max-contexts 2`）。
 
 ## 接入推理后端
 

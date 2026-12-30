@@ -84,6 +84,34 @@ class ChatTemplate:
         )
 
 
+def truncate_messages(
+    messages: Iterable[ChatMessage], keep_turns: int
+) -> tuple[ChatMessage, ...]:
+    """Keep leading system messages and the latest ``keep_turns`` conversation turns."""
+    items = tuple(messages)
+    if keep_turns < 1 or not items:
+        return items
+    system: list[ChatMessage] = []
+    rest: list[ChatMessage] = []
+    for msg in items:
+        if msg.role == "system" and not rest:
+            system.append(msg)
+        else:
+            rest.append(msg)
+    if not rest:
+        return tuple(system)
+
+    turns: list[list[ChatMessage]] = []
+    for msg in rest:
+        if msg.role == "user" or not turns:
+            turns.append([msg])
+        else:
+            turns[-1].append(msg)
+
+    kept = [msg for turn in turns[-keep_turns:] for msg in turn]
+    return tuple(system + kept)
+
+
 def render_messages(
     messages: Iterable[ChatMessage],
     template_file: Optional[str] = None,

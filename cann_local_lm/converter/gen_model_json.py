@@ -127,6 +127,10 @@ def gen_model_json(
     kv_cache_format: str | None = None,
     kv_cache_type: str | None = None,
     sliding_window: int | None = None,
+    embedding_type: str | None = None,
+    embedding_scale_type: str | None = None,
+    token_identity_type: str | None = None,
+    token_identity_scale_type: str | None = None,
 ) -> dict:
     """从 HF config.json 生成 llm_engine model.json 字典。
 
@@ -176,10 +180,11 @@ def gen_model_json(
         "embedding_weights": embedding_weights_path,
         "embedding_quant_mode": _FIXED_EMBEDDING_QUANT_MODE,
         "embedding_load_mode": _FIXED_EMBEDDING_LOAD_MODE,
-        "embedding_type": _FIXED_EMBEDDING_TYPE,
-        "embedding_scale_type": _FIXED_EMBEDDING_SCALE_TYPE,
-        "token_identity_type": _FIXED_TOKEN_IDENTITY_TYPE,
-        "token_identity_scale_type": _FIXED_TOKEN_IDENTITY_SCALE_TYPE,
+        "embedding_type": embedding_type or _FIXED_EMBEDDING_TYPE,
+        "embedding_scale_type": embedding_scale_type or _FIXED_EMBEDDING_SCALE_TYPE,
+        "token_identity_type": token_identity_type or _FIXED_TOKEN_IDENTITY_TYPE,
+        "token_identity_scale_type": token_identity_scale_type
+        or _FIXED_TOKEN_IDENTITY_SCALE_TYPE,
     }
 
     tokenizer_config = {
@@ -212,3 +217,49 @@ def gen_model_json(
         "embedding_config": embedding_config,
         "tokenizer_config": tokenizer_config,
     }
+
+
+def write_export_model_json(
+    hf_config_path: str | Path,
+    output_dir: Path,
+    *,
+    num_layers: int,
+    seq_len: int,
+    kv_cache_max_len: int,
+    target_soc: str,
+    use_embeddings: bool,
+    quant_embeddings: bool,
+) -> Path:
+    """Write ``model.json`` for an exported artifact with matching embedding dtype/path."""
+    from cann_local_lm.converter import is_ascend_datacenter, is_ascend_edge
+
+    use_bf16 = is_ascend_datacenter(target_soc) or is_ascend_edge(target_soc)
+    host_weights = output_dir / "host_weights_0.bin"
+    embed_weights_path = (
+        str(host_weights) if use_embeddings and host_weights.is_file() else ""
+    )
+    embed_kwargs: dict[str, str] = {}
+    if not quant_embeddings:
+        embed_dtype = "bf16" if use_bf16 else "fp16"
+        # text_embedding.cpp ParseIdentitySection only allows "none" for bf16; for fp16,
+        # "fp16" passes validation and is skipped at load time when the graph has no scale slot.
+        embed_kwargs = {
+            "embedding_type": embed_dtype,
+            "embedding_scale_type": "none",
+            "token_identity_type": embed_dtype,
+            "token_identity_scale_type": "none" if use_bf16 else "fp16",
+        }
+    model_json = gen_model_json(
+        str(hf_config_path),
+        num_layers=num_layers,
+        kv_cache_type="bf16" if use_bf16 else None,
+        seq_len=seq_len,
+        kv_cache_max_len=kv_cache_max_len,
+        embedding_weights_path=embed_weights_path,
+        **embed_kwargs,
+    )
+    out_path = output_dir / "model.json"
+    with open(out_path, "w") as f:
+        json.dump(model_json, f, indent=2)
+    print(f"Saved: {out_path}")
+    return out_path

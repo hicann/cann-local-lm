@@ -32,6 +32,8 @@ class FakeEngineBackend:
         prefill_delay: float = 0.0,
         fail_load: bool = False,
         fail_set_context: bool = False,
+        max_model_len: int | None = None,
+        default_max_tokens: int | None = None,
     ) -> None:
         self.tokens, self.token_delay, self.prefill_delay = (
             tokens,
@@ -39,6 +41,8 @@ class FakeEngineBackend:
             prefill_delay,
         )
         self.fail_load, self.fail_set_context = fail_load, fail_set_context
+        self.max_model_len = max_model_len
+        self.default_max_tokens = default_max_tokens
         self.loaded = False
         self.contexts: set[int] = set()
         self.prompts: list[str] = []

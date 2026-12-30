@@ -73,6 +73,7 @@ def test_defaults_match_design():
         10.0,
         20.0,
     )
+    assert (cfg.context_overflow_policy, cfg.context_keep_turns) == ("truncate", 6)
 
 
 def test_sources_merge_cli_over_file_over_default():
@@ -128,6 +129,8 @@ def test_cli_argparse_roundtrip():
         {"queue_timeout": float("inf")},
         {"keep_alive": -1},
         {"sse_ping_interval": float("nan")},
+        {"context_overflow_policy": "summarize"},
+        {"context_keep_turns": 0},
     ],
 )
 def test_invalid_config_raises(kwargs):
@@ -149,8 +152,8 @@ def _imported_modules(tree):
 
 
 def test_package_layout_and_zero_engine_imports():
-    """The package never imports the engine package."""
-    assert {p.name for p in _SERVER_DIR.glob("*.py")} == {
+    """Core HTTP/orchestration modules never import the engine package; only Stage 3 adapters do."""
+    core_modules = {
         "__init__.py",
         "config.py",
         "service.py",
@@ -161,7 +164,12 @@ def test_package_layout_and_zero_engine_imports():
         "pool.py",
         "runtime.py",
     }
-    for path in _SERVER_DIR.glob("*.py"):
+    adapter_modules = {"cann_backend.py", "serve_cli.py"}
+    assert {p.name for p in _SERVER_DIR.glob("*.py")} == (
+        core_modules | adapter_modules
+    )
+    for name in core_modules:
+        path = _SERVER_DIR / name
         engine_imports = [
             m
             for m in _imported_modules(ast.parse(path.read_text(encoding="utf-8")))
@@ -320,6 +328,15 @@ def test_conflicting_max_tokens_text_request_and_response_envelopes():
         "gemma4", output, request_id="cmpl-1", created=100
     )
     assert text["object"] == "text_completion" and text["choices"][0]["text"] == "hello"
+    from cann_local_lm_serving.service import ModelInfo
+
+    assert "max_model_len" not in schemas.build_model_object(ModelInfo("gemma4", 100))
+    assert (
+        schemas.build_model_object(ModelInfo("gemma4", 100, max_model_len=4096))[
+            "max_model_len"
+        ]
+        == 4096
+    )
 
 
 # ────────────────────────── SSE encoding ──────────────────────────

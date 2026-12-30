@@ -74,12 +74,26 @@ _CLI_FIELDS = (
         float,
         "SSE heartbeat interval in seconds during idle waits (default: 20)",
     ),
+    (
+        "context_overflow_policy",
+        "--context-overflow-policy",
+        str,
+        "Action when prompt + max_tokens exceeds max_model_len: truncate or error (default: truncate)",
+    ),
+    (
+        "context_keep_turns",
+        "--context-keep-turns",
+        int,
+        "Recent conversation turns kept when truncating overflowed chat history (default: 6)",
+    ),
 )
 _INT_RANGES = (
     ("port", 1, 65535),
     ("max_contexts", 1, None),
     ("max_queue_size", 0, None),
+    ("context_keep_turns", 1, None),
 )
+_OVERFLOW_POLICIES = ("truncate", "error")
 _POSITIVE_FLOATS = (
     "session_ttl",
     "queue_timeout",
@@ -105,6 +119,8 @@ class ServerConfig:
     request_timeout: float = 600.0
     shutdown_timeout: float = 10.0
     sse_ping_interval: float = 20.0
+    context_overflow_policy: str = "truncate"
+    context_keep_turns: int = 6
 
     def __post_init__(self) -> None:
         self.validate()
@@ -135,6 +151,11 @@ class ServerConfig:
         for name in _POSITIVE_FLOATS:
             self._require_finite(name, lambda v: v <= 0, "> 0")
         self._require_finite("keep_alive", lambda v: v < 0, ">= 0")
+        if self.context_overflow_policy not in _OVERFLOW_POLICIES:
+            allowed = ", ".join(_OVERFLOW_POLICIES)
+            raise ValueError(
+                f"server.context_overflow_policy must be one of: {allowed}"
+            )
 
     def _require_finite(self, name: str, invalid: Any, bound: str) -> None:
         value = getattr(self, name)

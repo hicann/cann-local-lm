@@ -100,6 +100,7 @@ class ModelInfo:
     id: str
     created: int
     owned_by: str = "cann-local-lm"
+    max_model_len: int | None = None
 
 
 @dataclass(frozen=True)

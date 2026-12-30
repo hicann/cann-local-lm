@@ -6,10 +6,13 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
-"""cann-local-lm HTTP Server component (OpenAI-compatible HTTP framework layer).
+"""cann-local-lm HTTP Server component (OpenAI-compatible HTTP serving layer).
 
-The package does not import the engine package ``cann_local_lm``; backends plug in through ``InferenceService``.
+Core HTTP and orchestration modules do not import ``cann_local_lm``; engine
+integration lives exclusively in ``cann_backend.py`` and ``serve_cli.py``.
 """
+
+__version__ = "0.1.0"
 
 from .config import ServerConfig
 from .service import (

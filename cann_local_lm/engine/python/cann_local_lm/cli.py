@@ -25,10 +25,39 @@ from cann_local_lm import generate as _generate  # the generate subcommand handl
 from cann_local_lm import chat as _chat  # the chat subcommand handler
 
 
+def _load_serve_cli():
+    serving_root = os.path.normpath(
+        os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            "..",
+            "..",
+            "..",
+            "serving",
+            "python",
+        )
+    )
+    if os.path.isdir(serving_root) and serving_root not in sys.path:
+        sys.path.insert(0, serving_root)
+    try:
+        from cann_local_lm_serving import serve_cli
+
+        return serve_cli
+    except ImportError:
+        return None
+
+
+def _missing_serve(_args):
+    print(
+        "cann_local_lm serve requires cann-local-lm-serving (pip install cann-local-lm-serving)",
+        file=sys.stderr,
+    )
+    return 2
+
+
 def build_parser():
     ap = argparse.ArgumentParser(
         prog="cann_local_lm",
-        description="CANN-LM CLI. Subcommands: generate, chat (more to come).",
+        description="CANN-LM CLI. Subcommands: generate, chat, serve.",
     )
     sub = ap.add_subparsers(dest="command", required=True, metavar="<command>")
 
@@ -42,12 +71,23 @@ def build_parser():
     _chat.add_args(c)
     c.set_defaults(func=_chat.run)
 
+    # serve (optional cann-local-lm-serving package)
+    s = sub.add_parser("serve", help="start an OpenAI-compatible HTTP server")
+    serve_cli = _load_serve_cli()
+    if serve_cli is not None:
+        serve_cli.add_args(s)
+        s.set_defaults(func=serve_cli.run)
+    else:
+        s.set_defaults(func=_missing_serve)
+
     return ap
 
 
 def main(argv=None):
     ap = build_parser()
-    args = ap.parse_args(argv)
+    args, unknown = ap.parse_known_args(argv)
+    if unknown and args.func is not _missing_serve:
+        ap.parse_args(argv)
     return args.func(args)
 
 

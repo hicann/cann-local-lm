@@ -1,0 +1,32 @@
+# Copyright (c) 2026 Huawei Technologies Co., Ltd.
+# This program is free software; you can redistribute it and/or modify it under the terms and conditions of
+# CANN Open Software License Agreement Version 2.0 (the "License").
+# Please refer to the License for details. You may not use this file except in compliance with the License.
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+# INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+# See LICENSE in the root of the software repository for the full text of the License.
+
+[build-system]
+requires = ["setuptools>=61", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cann-local-lm-serving"
+version = "0.1.0"
+description = "OpenAI-compatible HTTP serving layer for cann-local-lm"
+requires-python = ">=3.8"
+# cann-local-lm-engine is distributed as a separate local/signed wheel (not on PyPI),
+# so it is kept out of hard install dependencies to allow standalone stub/dev installs
+# and arbitrary installation order of the two wheels.
+dependencies = [
+    "fastapi",
+    "uvicorn",
+    "jinja2",
+]
+
+[project.scripts]
+cllm-serve = "cann_local_lm_serving.serve_cli:main"
+
+[tool.setuptools]
+packages = ["cann_local_lm_serving"]
+package-dir = {"cann_local_lm_serving" = "../../cann_local_lm/serving/python/cann_local_lm_serving"}

@@ -40,6 +40,8 @@ class BackendRequestHandle(Protocol):
 class EngineBackend(Protocol):
     """Minimal engine contract: one active generation at a time on the active context."""
 
+    max_model_len: int | None
+
     def load(self) -> None: ...
 
     def unload(self) -> None: ...

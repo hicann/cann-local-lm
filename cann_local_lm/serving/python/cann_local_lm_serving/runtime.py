@@ -21,10 +21,11 @@ from .backend import (
     EngineBackend,
     TokenCallback,
 )
-from .chat_template import ChatTemplate
+from .chat_template import ChatTemplate, truncate_messages
 from .config import ServerConfig
 from .pool import Context, ContextPool, ExecutionQueue
 from .service import (
+    BadRequestError,
     ChatCompletionInput,
     CompletionOutput,
     FinishReason,
@@ -126,21 +127,90 @@ class OrchestratedInferenceService:
     async def get_model(self, model_id: str) -> ModelInfo:
         if model_id != self._config.model_name:
             raise NotFoundError(f"Model '{model_id}' not found", param="model")
-        return ModelInfo(id=model_id, created=int(time.time()))
+        return ModelInfo(
+            id=model_id,
+            created=int(time.time()),
+            max_model_len=getattr(self._backend, "max_model_len", None),
+        )
 
     # ── inference ──
 
     async def chat_complete(self, req: ChatCompletionInput) -> CompletionOutput:
-        return await self._complete(req, self._template.render(req.messages))
+        self._check_admissible(req)
+        return await self._complete(req, self._fit_prompt(req))
 
     async def text_complete(self, req: TextCompletionInput) -> CompletionOutput:
-        return await self._complete(req, req.prompt)
+        self._check_admissible(req)
+        return await self._complete(req, self._fit_prompt(req))
 
     async def chat_stream(self, req: ChatCompletionInput) -> AsyncIterator[StreamDelta]:
-        return await self._stream(req, self._template.render(req.messages))
+        self._check_admissible(req)
+        return await self._stream(req, self._fit_prompt(req))
 
     async def text_stream(self, req: TextCompletionInput) -> AsyncIterator[StreamDelta]:
-        return await self._stream(req, req.prompt)
+        self._check_admissible(req)
+        return await self._stream(req, self._fit_prompt(req))
+
+    def _check_admissible(self, req: Request) -> None:
+        if self._shutting_down:
+            raise ServiceUnavailableError("Server is shutting down")
+        if req.model != self._config.model_name:
+            raise NotFoundError(f"Model '{req.model}' not found", param="model")
+
+    def _count_tokens(self, text: str) -> int:
+        counter = getattr(self._backend, "count_tokens", None)
+        return int(counter(text)) if callable(counter) else len(text)
+
+    def _fit_prompt(self, req: Request) -> str:
+        is_chat = isinstance(req, ChatCompletionInput)
+        prompt = self._template.render(req.messages) if is_chat else req.prompt
+        limit = getattr(self._backend, "max_model_len", None)
+        if not limit or limit <= 0:
+            return prompt
+        if req.sampling.max_tokens is not None:
+            reserve = req.sampling.max_tokens
+        else:
+            default_max = getattr(self._backend, "default_max_tokens", None) or 0
+            reserve = default_max if default_max > 0 else 0
+        # Always reserve at least 1 output token so a full-limit prompt still leaves generation budget.
+        budget = limit - max(reserve, 1)
+        if budget <= 0:
+            raise BadRequestError(
+                f"max_tokens ({reserve}) exceeds max_model_len ({limit})",
+                param="max_tokens",
+                code="context_length_exceeded",
+            )
+        if self._count_tokens(prompt) <= budget:
+            return prompt
+        param = "messages" if is_chat else "prompt"
+        if self._config.context_overflow_policy == "error":
+            raise BadRequestError(
+                f"Prompt exceeds context budget ({budget} of {limit})",
+                param=param,
+                code="context_length_exceeded",
+            )
+        if is_chat:
+            for turns in range(self._config.context_keep_turns, 0, -1):
+                candidate = self._template.render(
+                    truncate_messages(req.messages, turns)
+                )
+                if self._count_tokens(candidate) <= budget:
+                    return candidate
+        else:
+            low, high = 0, len(prompt)
+            while low < high:
+                mid = (low + high) // 2
+                if self._count_tokens(prompt[mid:]) <= budget:
+                    high = mid
+                else:
+                    low = mid + 1
+            if prompt[low:]:
+                return prompt[low:]
+        raise BadRequestError(
+            f"Prompt still exceeds context budget ({budget} of {limit})",
+            param=param,
+            code="context_length_exceeded",
+        )
 
     async def _complete(self, req: Request, prompt: str) -> CompletionOutput:
         # Non-streaming is the streaming path collected to the end, so timeouts, cancellation and error handling
@@ -163,7 +233,10 @@ class OrchestratedInferenceService:
         if result.finish_reason is FinishReason.CANCELLED:
             raise RequestCancelledError("Generation was cancelled")
         return CompletionOutput(
-            result.text, result.finish_reason, len(prompt), len(result.token_ids)
+            result.text,
+            result.finish_reason,
+            self._count_tokens(prompt),
+            len(result.token_ids),
         )
 
     async def _stream(self, req: Request, prompt: str) -> AsyncIterator[StreamDelta]:
@@ -173,10 +246,7 @@ class OrchestratedInferenceService:
         return _StreamIterator(self._iterate(lease, prompt, req.sampling), lease, self)
 
     async def _admit(self, req: Request) -> _Lease:
-        if self._shutting_down:
-            raise ServiceUnavailableError("Server is shutting down")
-        if req.model != self._config.model_name:
-            raise NotFoundError(f"Model '{req.model}' not found", param="model")
+        self._check_admissible(req)
         await self._queue.enter()
         if (
             self._shutting_down

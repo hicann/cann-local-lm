@@ -169,20 +169,16 @@ def save_epair(
         use_embeddings=use_embeddings,
         quant_embeddings=quant_embeddings,
     )
-    from cann_local_lm.converter.gen_model_json import gen_model_json as _gen_model_json
-
-    _model_json = _gen_model_json(
-        str(Path(artifact.hf_path) / "config.json"),
+    _write_model_json(
+        artifact,
+        output_dir,
         num_layers=num_layers,
-        kv_cache_type="bf16"
-        if (is_ascend_datacenter(target_soc) or is_ascend_edge(target_soc))
-        else None,
         seq_len=seq_len,
         kv_cache_max_len=kv_cache_max_len,
+        target_soc=target_soc,
+        use_embeddings=use_embeddings,
+        quant_embeddings=quant_embeddings,
     )
-    with open(output_dir / "model.json", "w") as f:
-        json.dump(_model_json, f, indent=2)
-    print(f"Saved: {output_dir / 'model.json'}")
 
 
 def save_epair_prefill_decode(
@@ -309,20 +305,41 @@ def save_epair_prefill_decode(
         use_embeddings=use_embeddings,
         quant_embeddings=quant_embeddings,
     )
-    from cann_local_lm.converter.gen_model_json import gen_model_json as _gen_model_json
-
-    _model_json = _gen_model_json(
-        str(Path(artifact.hf_path) / "config.json"),
+    _write_model_json(
+        artifact,
+        output_dir,
         num_layers=num_layers,
-        kv_cache_type="bf16"
-        if (is_ascend_datacenter(target_soc) or is_ascend_edge(target_soc))
-        else None,
         seq_len=seq_len,
         kv_cache_max_len=kv_cache_max_len,
+        target_soc=target_soc,
+        use_embeddings=use_embeddings,
+        quant_embeddings=quant_embeddings,
     )
-    with open(output_dir / "model.json", "w") as f:
-        json.dump(_model_json, f, indent=2)
-    print(f"Saved: {output_dir / 'model.json'}")
+
+
+def _write_model_json(
+    artifact: ModelArtifact,
+    output_dir: Path,
+    *,
+    num_layers: int,
+    seq_len: int,
+    kv_cache_max_len: int,
+    target_soc: str,
+    use_embeddings: bool,
+    quant_embeddings: bool,
+) -> None:
+    from cann_local_lm.converter.gen_model_json import write_export_model_json
+
+    write_export_model_json(
+        Path(artifact.hf_path) / "config.json",
+        output_dir,
+        num_layers=num_layers,
+        seq_len=seq_len,
+        kv_cache_max_len=kv_cache_max_len,
+        target_soc=target_soc,
+        use_embeddings=use_embeddings,
+        quant_embeddings=quant_embeddings,
+    )
 
 
 def save_model_config(

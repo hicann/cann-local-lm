@@ -457,3 +457,81 @@ def test_qwen_without_bos_uses_text_head_dim_and_matching_eos(tmp_path):
     assert cfg["tokenizer_config"]["add_bos"] is False
     assert cfg["tokenizer_config"]["eos_token"] == "<|endoftext|>"
     assert cfg["tokenizer_config"]["special_tokens"] == {}
+
+
+def test_gen_model_json_embedding_type_overrides(tmp_path):
+    path = _write_config(tmp_path, _make_hf_config())
+    ec = gen_model_json(
+        path,
+        embedding_weights_path="/out/host_weights_0.bin",
+        embedding_type="bf16",
+        embedding_scale_type="none",
+        token_identity_type="bf16",
+        token_identity_scale_type="none",
+    )["embedding_config"]
+    assert ec["embedding_weights"] == "/out/host_weights_0.bin"
+    assert ec["embedding_type"] == "bf16"
+    assert ec["embedding_scale_type"] == "none"
+    assert ec["token_identity_type"] == "bf16"
+    assert ec["token_identity_scale_type"] == "none"
+
+
+def test_write_export_model_json_fills_float_and_quant_embedding_config(tmp_path):
+    from cann_local_lm.converter.gen_model_json import write_export_model_json
+
+    hf_dir = tmp_path / "hf"
+    hf_dir.mkdir()
+    hf_cfg = _write_config(hf_dir, _make_hf_config())
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    host_bin = out_dir / "host_weights_0.bin"
+    host_bin.write_bytes(b"\x00" * 16)
+
+    write_export_model_json(
+        hf_cfg,
+        out_dir,
+        num_layers=4,
+        seq_len=64,
+        kv_cache_max_len=2048,
+        target_soc="Ascend910_9362",
+        use_embeddings=True,
+        quant_embeddings=False,
+    )
+    ec = json.loads((out_dir / "model.json").read_text())["embedding_config"]
+    assert ec["embedding_weights"] == str(host_bin)
+    assert ec["embedding_type"] == "bf16"
+    assert ec["embedding_scale_type"] == "none"
+    assert ec["token_identity_type"] == "bf16"
+    assert ec["token_identity_scale_type"] == "none"
+
+    write_export_model_json(
+        hf_cfg,
+        out_dir,
+        num_layers=4,
+        seq_len=64,
+        kv_cache_max_len=2048,
+        target_soc="KirinX90",
+        use_embeddings=True,
+        quant_embeddings=False,
+    )
+    ec_kirin_fp = json.loads((out_dir / "model.json").read_text())["embedding_config"]
+    assert ec_kirin_fp["embedding_weights"] == str(host_bin)
+    assert ec_kirin_fp["embedding_type"] == "fp16"
+    assert ec_kirin_fp["embedding_scale_type"] == "none"
+    assert ec_kirin_fp["token_identity_type"] == "fp16"
+    assert ec_kirin_fp["token_identity_scale_type"] == "fp16"
+
+    write_export_model_json(
+        hf_cfg,
+        out_dir,
+        num_layers=4,
+        seq_len=64,
+        kv_cache_max_len=2048,
+        target_soc="KirinX90",
+        use_embeddings=True,
+        quant_embeddings=True,
+    )
+    ec_quant = json.loads((out_dir / "model.json").read_text())["embedding_config"]
+    assert ec_quant["embedding_weights"] == str(host_bin)
+    assert ec_quant["embedding_type"] == "int8"
+    assert ec_quant["embedding_scale_type"] == "fp32"

@@ -1399,3 +1399,56 @@ def test_linear_decomposition_validates_without_global_matmul_exception(monkeypa
         partitioner=[AscendPartitioner(options.to_compile_specs())],
         compile_config=config,
     )
+
+
+def test_edge_copy_ops_at_graph_output_keep_signature_consistent() -> None:
+    class OutputCopies(torch.nn.Module):
+        def forward(self, value):
+            reshaped = torch.ops.aten.view_copy.default(value, [2, 3])
+            squeezed = torch.ops.aten.squeeze_copy.dims(value.unsqueeze(0), [0])
+            return reshaped, squeezed
+
+    exported = torch.export.export(OutputCopies(), (torch.randn(1, 6),))
+    example = torch.arange(6, dtype=torch.float32).view(1, 6)
+    expected = exported.module()(example)
+
+    lower_edge_copy_ops(exported)
+    exported.validate()
+
+    output_nodes = next(
+        node for node in exported.graph_module.graph.nodes if node.op == "output"
+    ).args[0]
+    expected_names = [node.name for node in output_nodes]
+    assert [spec.arg.name for spec in exported.graph_signature.output_specs] == (
+        expected_names
+    )
+    io, _ = build_io_contract(exported)
+    assert [binding.ascend_name for binding in io.outputs] == expected_names
+    assert all(node.target is torch.ops.aten.clone.default for node in output_nodes)
+    actual = exported.module()(example)
+    for left, right in zip(expected, actual, strict=True):
+        torch.testing.assert_close(left, right)
+
+
+def test_static_split_followed_by_edge_copy_keeps_signature_consistent() -> None:
+    class Split(torch.nn.Module):
+        def forward(self, value):
+            first, second = torch.ops.aten.split_with_sizes_copy.default(
+                value, [2, 4], -1
+            )
+            return first, second
+
+    exported = torch.export.export(Split(), (torch.randn(1, 6),))
+    lower_static_split_with_sizes_copy(exported)
+    lower_edge_copy_ops(exported)
+    exported.validate()
+
+    output_nodes = next(
+        node for node in exported.graph_module.graph.nodes if node.op == "output"
+    ).args[0]
+    expected_names = [node.name for node in output_nodes]
+    assert [spec.arg.name for spec in exported.graph_signature.output_specs] == (
+        expected_names
+    )
+    io, _ = build_io_contract(exported)
+    assert [binding.ascend_name for binding in io.outputs] == expected_names

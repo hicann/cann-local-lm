@@ -10,6 +10,8 @@ from __future__ import annotations
 import torch
 from torch.export import ExportedProgram
 
+from .static_split_pass import _resync_output_signature
+
 
 def lower_edge_copy_ops(exported_program: ExportedProgram) -> None:
     """Lower unsupported copy overloads without exposing view aliases.
@@ -78,6 +80,7 @@ def lower_edge_copy_ops(exported_program: ExportedProgram) -> None:
             for user in users:
                 user.replace_input_with(node, clone)
     exported_program.graph_module.recompile()
+    _resync_output_signature(exported_program)
 
 
 def _is_dim_order_clone(node: torch.fx.Node) -> bool:

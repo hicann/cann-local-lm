@@ -63,11 +63,27 @@ def test_search_module_scale_beats_no_scaling():
     assert scale.shape == (16,)
     assert torch.isfinite(scale).all()
     assert (scale > 0).all()
-    # ratio=0 (恒等缩放) 在网格内, 搜索误差必不劣于不缩放
+    # ratio=0 (恒等缩放) 在网格内, 折叠后真实输出误差必不劣于不缩放
     q_none, _, _ = _clip_quantize(w, 4, 8, True, 1.0)
     q_scaled, _, _ = _clip_quantize(w * scale.view(1, -1), 4, 8, True, 1.0)
     err_none = _quant_error(w, q_none, x_mean, "mix").item()
-    err_scaled = _quant_error(w * scale.view(1, -1), q_scaled, x_mean, "mix").item()
+    err_scaled = _quant_error(w, q_scaled / scale.view(1, -1), x_mean, "mix").item()
+    assert err_scaled <= err_none + 1e-6
+
+
+def test_search_module_scale_evaluates_post_fold_output_error():
+    """Verify scale search minimizes ||(W - Q(W*s)/s) * x_mean||^2 rather than ||(W*s - Q(W*s)) * x_mean||^2."""
+    torch.manual_seed(0)
+    w = torch.randn(16, 8)
+    w[:, 0] = 0.0
+    w[:, 4] = 2.0
+    x_mean = torch.tensor([1000.0, 1.0, 1.0, 1.0, 20.0, 5.0, 5.0, 5.0])
+
+    scale = search_module_scale([w], x_mean, bit=4, group_size=4, n_grid=20)
+    q_none, _, _ = _clip_quantize(w, 4, 4, True, 1.0)
+    q_scaled, _, _ = _clip_quantize(w * scale.view(1, -1), 4, 4, True, 1.0)
+    err_none = _quant_error(w, q_none, x_mean, "mix").item()
+    err_scaled = _quant_error(w, q_scaled / scale.view(1, -1), x_mean, "mix").item()
     assert err_scaled <= err_none + 1e-6
 
 

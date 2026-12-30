@@ -115,7 +115,7 @@ def search_module_scale(
         for w in weights:
             ws = w * scale.view(1, -1)
             q, _, _ = _clip_quantize(ws, bit, group_size, sym, 1.0)
-            err += _quant_error(ws, q, x_mean, metric)
+            err += _quant_error(w, q / scale.view(1, -1), x_mean, metric)
         scales.append(scale)
         errs.append(err)
     if not errs:

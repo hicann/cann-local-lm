@@ -371,6 +371,7 @@ def awq_sequential(model, dataloader, dev):
                     name: m for name, m in layer.named_modules() if is_norm_module(m)
                 }
                 groups = collector.foldable_groups(set(subset), norm_modules, full)
+                folded_scales = {}
                 for norm_name, consumer_names in groups.items():
                     x_means = [
                         collector.x_mean(name)
@@ -408,6 +409,8 @@ def awq_sequential(model, dataloader, dev):
                         [subset[name] for name in consumer_names],
                         scale,
                     )
+                    for name in consumer_names:
+                        folded_scales[name] = scale
                     Logger.info(
                         f"layer {layer_idx}: awq scale folded into {norm_name} "
                         f"for {sorted(consumer_names)}"
@@ -419,9 +422,12 @@ def awq_sequential(model, dataloader, dev):
                     weight_config = _get_weight_config(
                         args.quant_config, layer_name_full
                     )
+                    x_mean = collector.x_mean(name)
+                    if x_mean is not None and name in folded_scales:
+                        x_mean = x_mean / folded_scales[name]
                     quantizers[layer_name_full] = quantize_linear(
                         subset[name],
-                        collector.x_mean(name),
+                        x_mean,
                         weight_config,
                         layer_name_full,
                     )

@@ -183,6 +183,59 @@ bool MakeTensor(const TdAotTensorDesc &desc, gert::Tensor &out) {
   return true;
 }
 
+void ClearOutputs(RunnerHandle &state) noexcept {
+  state.output_tensors.clear();
+  state.output_dims.clear();
+  state.output_dtype_names.clear();
+}
+
+struct OutputResetGuard {
+  RunnerHandle *state = nullptr;
+  ~OutputResetGuard() {
+    if (state != nullptr) {
+      ClearOutputs(*state);
+    }
+  }
+  void Dismiss() noexcept {
+    state = nullptr;
+  }
+};
+
+td::Status PublishOutputs(RunnerHandle &state, const TdAotRunnerRunConfig &config) {
+  const size_t output_count = state.output_tensors.size();
+  std::vector<std::vector<int64_t>> next_dims(output_count);
+  std::vector<std::string> next_dtype_names(output_count);
+  for (size_t i = 0; i < output_count; ++i) {
+    const gert::Tensor &tensor = state.output_tensors[i];
+    const char *dtype_name = DtypeName(tensor.GetDataType());
+    if (dtype_name == nullptr) {
+      SetLastError("Run failed: runner output dtype is not supported by the Python bridge", td::UNIMPLEMENTED);
+      return td::UNIMPLEMENTED;
+    }
+    next_dtype_names[i] = dtype_name;
+    const size_t dim_num = tensor.GetShape().GetOriginShape().GetDimNum();
+    next_dims[i].reserve(dim_num);
+    for (size_t d = 0; d < dim_num; ++d) {
+      next_dims[i].push_back(tensor.GetShape().GetOriginShape().GetDim(d));
+    }
+  }
+  // 全部校验与内存分配完成后再一次性提交，避免局部失败在 config->outputs 留下悬空指针或破坏 last_stream。
+  state.output_dims = std::move(next_dims);
+  state.output_dtype_names = std::move(next_dtype_names);
+  state.last_stream = config.stream;
+  for (size_t i = 0; i < output_count; ++i) {
+    const gert::Tensor &tensor = state.output_tensors[i];
+    const std::vector<int64_t> &dims = state.output_dims[i];
+    config.outputs[i].struct_size = sizeof(TdAotTensorDesc);
+    config.outputs[i].addr = tensor.GetAddr();
+    config.outputs[i].size = tensor.GetSize();
+    config.outputs[i].dtype_name = state.output_dtype_names[i].c_str();
+    config.outputs[i].dim_count = dims.size();
+    config.outputs[i].dims = dims.empty() ? nullptr : dims.data();
+  }
+  return td::SUCCESS;
+}
+
 }  // namespace
 
 int64_t TdAotRunnerLoad(const char *deployable_epair_path, TdAotRunnerHandle **handle) {
@@ -216,6 +269,9 @@ int64_t TdAotRunnerGetInfo(TdAotRunnerHandle *handle, TdAotRunnerInfo *info) {
       return td::INVALID_PARAM;
     }
     std::lock_guard<std::mutex> lock(state->mutex);
+    if (!EnsureNotUnloaded(*state, "GetInfo")) {
+      return td::INVALID_PARAM;
+    }
     td::aot::RunnerInfo runner_info{};
     const td::Status status = td::aot::GetInfo(state->runner, &runner_info);
     if (status != td::SUCCESS) {
@@ -252,6 +308,10 @@ int64_t TdAotRunnerRun(TdAotRunnerHandle *handle, const TdAotRunnerRunConfig *co
       SetLastError("Run failed: GetInfo", info_status);
       return info_status;
     }
+    if (config->input_count != runner_info.input_count) {
+      SetLastError("Run failed: input count mismatch", td::INVALID_PARAM);
+      return td::INVALID_PARAM;
+    }
     // 0 输入 / 0 输出模型：对应数组指针允许为空，只在数量大于 0 时校验。
     if ((config->input_count > 0 && config->inputs == nullptr) ||
         (runner_info.output_count > 0 && config->outputs == nullptr)) {
@@ -273,6 +333,7 @@ int64_t TdAotRunnerRun(TdAotRunnerHandle *handle, const TdAotRunnerRunConfig *co
     }
     state->output_tensors.clear();
     state->output_tensors.resize(static_cast<size_t>(runner_info.output_count));
+    OutputResetGuard output_guard{state.get()};
     td::aot::RunArgs args{};
     args.stream = config->stream;
     args.inputs = state->input_tensors.empty() ? nullptr : state->input_tensors.data();
@@ -280,34 +341,15 @@ int64_t TdAotRunnerRun(TdAotRunnerHandle *handle, const TdAotRunnerRunConfig *co
     args.outputs = state->output_tensors.empty() ? nullptr : state->output_tensors.data();
     args.output_capacity = state->output_tensors.size();
     const td::Status status = td::aot::Run(state->runner, args);
-    state->last_stream = config->stream;
     if (status != td::SUCCESS) {
       SetLastError("Run failed", status);
       return status;
     }
-    state->output_dims.resize(state->output_tensors.size());
-    state->output_dtype_names.resize(state->output_tensors.size());
-    for (size_t i = 0; i < state->output_tensors.size(); ++i) {
-      const gert::Tensor &tensor = state->output_tensors[i];
-      std::vector<int64_t> &dims = state->output_dims[i];
-      dims.clear();
-      const size_t dim_num = tensor.GetShape().GetOriginShape().GetDimNum();
-      for (size_t d = 0; d < dim_num; ++d) {
-        dims.push_back(tensor.GetShape().GetOriginShape().GetDim(d));
-      }
-      const char *dtype_name = DtypeName(tensor.GetDataType());
-      if (dtype_name == nullptr) {
-        SetLastError("Run failed: runner output dtype is not supported by the Python bridge", td::UNIMPLEMENTED);
-        return td::UNIMPLEMENTED;
-      }
-      state->output_dtype_names[i] = dtype_name;
-      config->outputs[i].struct_size = sizeof(TdAotTensorDesc);
-      config->outputs[i].addr = tensor.GetAddr();
-      config->outputs[i].size = tensor.GetSize();
-      config->outputs[i].dtype_name = state->output_dtype_names[i].c_str();
-      config->outputs[i].dim_count = dims.size();
-      config->outputs[i].dims = dims.empty() ? nullptr : dims.data();
+    const td::Status publish_status = PublishOutputs(*state, *config);
+    if (publish_status != td::SUCCESS) {
+      return publish_status;
     }
+    output_guard.Dismiss();
     return td::SUCCESS;
   });
 }
@@ -392,7 +434,7 @@ int64_t TdAotRunnerUnload(TdAotRunnerHandle *handle) {
     td::aot::Unload(state->runner);
     state->runner = nullptr;
     // 输出张量记录的是 runner 拥有的设备地址，随 Unload 已失效：立即丢弃，避免任何后续拷贝读到已释放显存。
-    state->output_tensors.clear();
+    ClearOutputs(*state);
     state->unloaded = true;
     return td::SUCCESS;
   });

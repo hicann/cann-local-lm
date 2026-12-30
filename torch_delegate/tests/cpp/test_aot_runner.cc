@@ -7,12 +7,14 @@
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
  * See LICENSE in the root of the software repository for the full text of the License.
  */
+#include <atomic>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <memory>
-#include <atomic>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -22,6 +24,7 @@
 #include "codegen/runner_compiler.h"
 #include "common/epair_archive_constants.h"
 #include "common/epair_archive_writer.h"
+#include "runtime/aot_runner_c.h"
 #include "torch_delegate/epair_runner.h"
 
 #ifndef FIXTURES_DIR
@@ -117,6 +120,46 @@ const char kRunnerFixtureLegacyExceptionCode[] = R"CPP(
 
   int32_t TdAotModelRun(void *, const TdAotModelRunConfig *, TdAotModelRunOutput *) {
     return 4;
+  }
+
+  int32_t TdAotModelDestroy(void *) {
+    return 0;
+  }
+  }
+)CPP";
+
+// 2 输出 runner：第 0 个输出合法（DT_FLOAT），第 1 个输出为未支持 dtype（DT_UNDEFINED），
+// 用于验证 C-API 桥在局部失败时不向 config->outputs 写入悬空指针且清空已缓存输出。
+const char kRunnerFixturePartialUnsupportedOutput[] = R"CPP(
+#include <cstdint>
+#include <utility>
+#include <exe_graph/runtime/tensor.h>
+#include "torch_delegate/td_runner_api.h"
+
+  extern "C" {
+
+  int32_t TdAotModelCreate(const TdAotModelCreateConfig *, void **handle, TdAotModelInfo *info) {
+    info->struct_size = sizeof(*info);
+    info->input_count = 1;
+    info->output_count = 2;
+    info->backend = "ge_aot";
+    info->model_format = "om";
+    *handle = reinterpret_cast<void *>(1);
+    return 0;
+  }
+
+  int32_t TdAotModelRun(void *, const TdAotModelRunConfig *cfg, TdAotModelRunOutput *) {
+    static float val = 3.5f;
+    gert::StorageShape shape;
+    shape.MutableOriginShape().AppendDim(1);
+    shape.MutableStorageShape().AppendDim(1);
+    cfg->outputs[0]->GetShape() = shape;
+    cfg->outputs[0]->SetDataType(ge::DT_FLOAT);
+    cfg->outputs[0]->MutableFormat() = gert::StorageFormat(ge::FORMAT_ND, ge::FORMAT_ND, {});
+    gert::TensorData data(&val, nullptr, sizeof(val), gert::kOnDeviceHbm);
+    cfg->outputs[0]->SetData(std::move(data));
+    cfg->outputs[1]->SetDataType(ge::DT_UNDEFINED);
+    return 0;
   }
 
   int32_t TdAotModelDestroy(void *) {
@@ -409,4 +452,157 @@ TEST(AotRunnerTest, ConcurrentRunAndUnloadAreSafe) {
   EXPECT_EQ(ok_count.load() + rejected.load() > 0, true);
   EXPECT_EQ(td::aot::Run(handle, args), td::INVALID_PARAM);
   std::filesystem::remove(epair);
+}
+
+TEST(AotRunnerTest, RejectsInvalidCompileManifestFieldTypes) {
+  const std::vector<std::pair<std::string, nlohmann::json>> cases = {
+      {"runtime_api_string", {{"runner_entry", "runner.so"}, {"runtime_api_version", "99"}}},
+      {"runtime_api_float", {{"runner_entry", "runner.so"}, {"runtime_api_version", 2.5}}},
+      {"runtime_api_negative", {{"runner_entry", "runner.so"}, {"runtime_api_version", -1}}},
+      {"cpu_segment_string", {{"runner_entry", "runner.so"}, {"has_cpu_segment", "true"}}},
+      {"runner_entry_int", {{"runner_entry", 123}}},
+      {"input_count_string", {{"runner_entry", "runner.so"}, {"input_count", "1"}}},
+      {"input_count_negative", {{"runner_entry", "runner.so"}, {"input_count", -1}, {"output_count", 1}}},
+  };
+  for (const auto &item : cases) {
+    const std::string epair = BuildDeployableWithManifest(item.first, item.second);
+    ASSERT_FALSE(epair.empty()) << item.first;
+    td::aot::RunnerHandle handle = nullptr;
+    EXPECT_EQ(td::aot::LoadEpair(epair.c_str(), &handle), td::INVALID_PARAM) << item.first;
+    EXPECT_EQ(handle, nullptr) << item.first;
+    std::filesystem::remove(epair);
+  }
+}
+
+TEST(AotRunnerTest, RejectsSingleMismatchedManifestIoCount) {
+  const std::string bad_input_only =
+      BuildDeployableWithManifest("input_count_only", {{"runner_entry", "runner.so"}, {"input_count", 9}});
+  ASSERT_FALSE(bad_input_only.empty());
+  td::aot::RunnerHandle handle = nullptr;
+  EXPECT_EQ(td::aot::LoadEpair(bad_input_only.c_str(), &handle), td::FAILED);
+  EXPECT_EQ(handle, nullptr);
+
+  const std::string bad_output_only =
+      BuildDeployableWithManifest("output_count_only", {{"runner_entry", "runner.so"}, {"output_count", 9}});
+  ASSERT_FALSE(bad_output_only.empty());
+  EXPECT_EQ(td::aot::LoadEpair(bad_output_only.c_str(), &handle), td::FAILED);
+  EXPECT_EQ(handle, nullptr);
+
+  std::filesystem::remove(bad_input_only);
+  std::filesystem::remove(bad_output_only);
+}
+
+TEST(AotRunnerTest, ConcurrentSynchronizeAndUnloadAreSafe) {
+  const std::string epair = BuildDeployable("sync_concurrent");
+  ASSERT_FALSE(epair.empty());
+  td::aot::RunnerHandle handle = nullptr;
+  ASSERT_EQ(td::aot::LoadEpair(epair.c_str(), &handle), td::SUCCESS);
+
+  std::atomic<bool> started{false};
+  std::atomic<bool> stop{false};
+  std::atomic<size_t> ok_count{0};
+  std::atomic<size_t> rejected{0};
+  std::thread syncer([&]() {
+    started.store(true);
+    while (!stop.load()) {
+      const td::Status status = td::aot::Synchronize(handle, nullptr);
+      if (status == td::SUCCESS) {
+        ++ok_count;
+      } else if (status == td::INVALID_PARAM) {
+        ++rejected;
+      }
+    }
+  });
+  while (!started.load() || ok_count.load() == 0) {
+    std::this_thread::yield();
+  }
+  for (int i = 0; i < 200; ++i) {
+    EXPECT_EQ(td::aot::Synchronize(handle, nullptr), td::SUCCESS);
+  }
+  td::aot::Unload(handle);
+  td::aot::Unload(handle);
+  stop.store(true);
+  syncer.join();
+  EXPECT_GT(ok_count.load(), 0U);
+  EXPECT_EQ(td::aot::Synchronize(handle, nullptr), td::INVALID_PARAM);
+  std::filesystem::remove(epair);
+}
+
+TEST(AotRunnerTest, CApiRunValidatesInputCountAndClearsOutputsOnFailure) {
+  const std::string epair = BuildDeployable("c_api_bounds");
+  ASSERT_FALSE(epair.empty());
+  TdAotRunnerHandle *handle = nullptr;
+  ASSERT_EQ(TdAotRunnerLoad(epair.c_str(), &handle), td::SUCCESS);
+  ASSERT_NE(handle, nullptr);
+
+  TdAotRunnerInfo info{};
+  ASSERT_EQ(TdAotRunnerGetInfo(handle, &info), td::SUCCESS);
+  EXPECT_EQ(info.input_count, 1U);
+  EXPECT_EQ(info.output_count, 1U);
+
+  float input_buf = 1.0f;
+  int64_t dims[1] = {1};
+  TdAotTensorDesc input{};
+  input.struct_size = sizeof(input);
+  input.addr = &input_buf;
+  input.size = sizeof(input_buf);
+  input.dtype_name = "torch.float32";
+  input.dim_count = 1;
+  input.dims = dims;
+  TdAotTensorDesc output{};
+
+  TdAotRunnerRunConfig mismatched{};
+  mismatched.struct_size = sizeof(mismatched);
+  mismatched.input_count = 2;
+  mismatched.inputs = &input;
+  mismatched.output_capacity = 1;
+  mismatched.outputs = &output;
+  EXPECT_EQ(TdAotRunnerRun(handle, &mismatched), td::INVALID_PARAM);
+
+  mismatched.input_count = uint64_t{1} << 40;
+  EXPECT_EQ(TdAotRunnerRun(handle, &mismatched), td::INVALID_PARAM);
+
+  ASSERT_EQ(TdAotRunnerUnload(handle), td::SUCCESS);
+  EXPECT_EQ(TdAotRunnerGetInfo(handle, &info), td::INVALID_PARAM);
+  std::filesystem::remove(epair);
+
+  const std::string failing_epair = BuildDeployableWithManifest(
+      "c_api_run_fail", {{"runner_entry", "runner.so"}, {"build_id", "deadbeef"}}, kRunnerFixtureWithBuildId);
+  ASSERT_FALSE(failing_epair.empty());
+  handle = nullptr;
+  ASSERT_EQ(TdAotRunnerLoad(failing_epair.c_str(), &handle), td::SUCCESS);
+
+  TdAotRunnerRunConfig valid{};
+  valid.struct_size = sizeof(valid);
+  valid.input_count = 1;
+  valid.inputs = &input;
+  valid.output_capacity = 1;
+  valid.outputs = &output;
+  EXPECT_EQ(TdAotRunnerRun(handle, &valid), td::INTERNAL_ERROR);
+
+  float dst = 0.0f;
+  EXPECT_EQ(TdAotRunnerCopyOutput(handle, 0, &dst, sizeof(dst)), td::INVALID_PARAM);
+  ASSERT_EQ(TdAotRunnerUnload(handle), td::SUCCESS);
+  std::filesystem::remove(failing_epair);
+
+  const std::string partial_epair =
+      BuildDeployableWithManifest("c_api_partial_dtype", {{"runner_entry", "runner.so"}, {"runtime_api_version", 1}},
+                                  kRunnerFixturePartialUnsupportedOutput);
+  ASSERT_FALSE(partial_epair.empty());
+  handle = nullptr;
+  ASSERT_EQ(TdAotRunnerLoad(partial_epair.c_str(), &handle), td::SUCCESS);
+
+  TdAotTensorDesc outputs[2] = {};
+  TdAotRunnerRunConfig partial_cfg{};
+  partial_cfg.struct_size = sizeof(partial_cfg);
+  partial_cfg.input_count = 1;
+  partial_cfg.inputs = &input;
+  partial_cfg.output_capacity = 2;
+  partial_cfg.outputs = outputs;
+  EXPECT_EQ(TdAotRunnerRun(handle, &partial_cfg), td::UNIMPLEMENTED);
+  EXPECT_EQ(outputs[0].dtype_name, nullptr);
+  EXPECT_EQ(outputs[0].dims, nullptr);
+  EXPECT_EQ(TdAotRunnerCopyOutput(handle, 0, &dst, sizeof(dst)), td::INVALID_PARAM);
+  ASSERT_EQ(TdAotRunnerUnload(handle), td::SUCCESS);
+  std::filesystem::remove(partial_epair);
 }

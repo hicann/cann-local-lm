@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -52,10 +53,54 @@ struct CompileManifest {
   bool has_layout_version = false;
   bool has_cpu_segment = false;
   bool inherits_weights = false;
-  bool has_output_counts = false;
+  bool has_input_count = false;
+  bool has_output_count = false;
   uint64_t input_count = 0;
   uint64_t output_count = 0;
 };
+
+Status ReadOptionalString(const nlohmann::json &compile, const char *key, std::string &dst) {
+  if (!compile.contains(key)) {
+    return SUCCESS;
+  }
+  if (!compile[key].is_string()) {
+    TDLOGE("LoadEpair failed: manifest.compile.%s must be a string", key);
+    return INVALID_PARAM;
+  }
+  dst = compile[key].get<std::string>();
+  return SUCCESS;
+}
+
+Status ReadOptionalUint64(const nlohmann::json &compile, const char *key, uint64_t &dst, bool *present = nullptr) {
+  if (!compile.contains(key)) {
+    return SUCCESS;
+  }
+  const auto &value = compile[key];
+  if (value.is_number_unsigned()) {
+    dst = value.get<uint64_t>();
+  } else if (value.is_number_integer() && value.get<int64_t>() >= 0) {
+    dst = static_cast<uint64_t>(value.get<int64_t>());
+  } else {
+    TDLOGE("LoadEpair failed: manifest.compile.%s must be a non-negative integer", key);
+    return INVALID_PARAM;
+  }
+  if (present != nullptr) {
+    *present = true;
+  }
+  return SUCCESS;
+}
+
+Status ReadOptionalBool(const nlohmann::json &compile, const char *key, bool &dst) {
+  if (!compile.contains(key)) {
+    return SUCCESS;
+  }
+  if (!compile[key].is_boolean()) {
+    TDLOGE("LoadEpair failed: manifest.compile.%s must be a boolean", key);
+    return INVALID_PARAM;
+  }
+  dst = compile[key].get<bool>();
+  return SUCCESS;
+}
 
 constexpr uint64_t kLayoutVersionV1 = 1;
 
@@ -65,8 +110,13 @@ using DestroyFn = int32_t (*)(void *);
 
 struct Runner {
   ~Runner() {
-    // Unload 或加载中途失败（如 io 数量校验不通过）时 Create 可能已成功：先 Destroy 再关闭库，
-    // 顺序为 Destroy -> dlclose -> 删除临时目录；libtorch 探测句柄随 runner 一起释放。
+    ReleaseResources();
+  }
+
+  // Unload 或加载中途失败（如 io 数量校验不通过）时 Create 可能已成功：先 Destroy 再关闭库，
+  // 顺序为 Destroy -> dlclose -> 删除临时目录；libtorch 探测句柄随 runner 一起释放。
+  // 幂等，可由 Unload 在独占锁下同步执行，确保清理不延后到其他线程或设备复位之后。
+  void ReleaseResources() {
     if (model_handle != nullptr && destroy != nullptr) {
       (void)destroy(model_handle);
       model_handle = nullptr;
@@ -74,9 +124,11 @@ struct Runner {
     library.Close();
     if (libtorch_probe != nullptr) {
       (void)dlclose(libtorch_probe);
+      libtorch_probe = nullptr;
     }
     if (acl_runtime_handle != nullptr) {
       (void)dlclose(acl_runtime_handle);
+      acl_runtime_handle = nullptr;
     }
     temp_dir.Reset();
   }
@@ -90,7 +142,10 @@ struct Runner {
   void *libtorch_probe = nullptr;      // 含 CPU 段时持有的 libtorch_cpu 探测句柄
   void *acl_runtime_handle = nullptr;  // 保证 libascendcl.so 处于全局作用域的句柄
   RunnerInfo info;
-  std::mutex run_mutex;  // 同一实例的 Run / Destroy 串行化
+  // 在 lifecycle_mutex 下由 Unload 置位，拦截获锁后已卸载的并发调用。
+  bool unloaded = false;
+  std::shared_mutex lifecycle_mutex;  // Run / Synchronize / GetInfo 持共享锁，Unload 持独占锁等待在途调用结束
+  std::mutex run_mutex;               // 同一实例的 Run / Destroy 串行化
 };
 
 // 句柄注册表：shared_ptr 让并发 Unload 与进行中的 Run 互不踩踏——Run 持有引用期间实例不会被析构，
@@ -150,41 +205,18 @@ Status ParseCompileManifest(const EpairArchive &archive, CompileManifest &out) {
         return INVALID_PARAM;
       }
     }
-    auto read_str = [&compile](const char *key, std::string &dst) {
-      if (compile.contains(key) && compile[key].is_string()) {
-        dst = compile[key].get<std::string>();
-      }
-    };
-    read_str("backend", out.backend);
-    read_str("model_format", out.model_format);
-    read_str("runner_entry", out.runner_entry);
-    read_str("build_id", out.build_id);
-    read_str("cann_build_version", out.cann_build_version);
-    read_str("soc_version", out.soc_version);
-    if (compile.contains("runtime_api_version") && compile["runtime_api_version"].is_number_integer()) {
-      out.runtime_api_version = compile["runtime_api_version"].get<uint64_t>();
-    }
-    if (compile.contains("layout_version")) {
-      // 版本号必须是整数：字符串 / 布尔 / 负数不能静默回退为 v1 放行。
-      if (!compile["layout_version"].is_number_unsigned()) {
-        TDLOGE("LoadEpair failed: manifest.compile.layout_version must be a non-negative integer");
-        return INVALID_PARAM;
-      }
-      out.has_layout_version = true;
-      out.layout_version = compile["layout_version"].get<uint64_t>();
-    }
-    if (compile.contains("has_cpu_segment") && compile["has_cpu_segment"].is_boolean()) {
-      out.has_cpu_segment = compile["has_cpu_segment"].get<bool>();
-    }
-    if (compile.contains("inherits_weights") && compile["inherits_weights"].is_boolean()) {
-      out.inherits_weights = compile["inherits_weights"].get<bool>();
-    }
-    if (compile.contains("input_count") && compile["input_count"].is_number_integer() &&
-        compile.contains("output_count") && compile["output_count"].is_number_integer()) {
-      out.has_output_counts = true;
-      out.input_count = compile["input_count"].get<uint64_t>();
-      out.output_count = compile["output_count"].get<uint64_t>();
-    }
+    TD_CHK_STATUS(ReadOptionalString(compile, "backend", out.backend));
+    TD_CHK_STATUS(ReadOptionalString(compile, "model_format", out.model_format));
+    TD_CHK_STATUS(ReadOptionalString(compile, "runner_entry", out.runner_entry));
+    TD_CHK_STATUS(ReadOptionalString(compile, "build_id", out.build_id));
+    TD_CHK_STATUS(ReadOptionalString(compile, "cann_build_version", out.cann_build_version));
+    TD_CHK_STATUS(ReadOptionalString(compile, "soc_version", out.soc_version));
+    TD_CHK_STATUS(ReadOptionalUint64(compile, "runtime_api_version", out.runtime_api_version));
+    TD_CHK_STATUS(ReadOptionalUint64(compile, "layout_version", out.layout_version, &out.has_layout_version));
+    TD_CHK_STATUS(ReadOptionalBool(compile, "has_cpu_segment", out.has_cpu_segment));
+    TD_CHK_STATUS(ReadOptionalBool(compile, "inherits_weights", out.inherits_weights));
+    TD_CHK_STATUS(ReadOptionalUint64(compile, "input_count", out.input_count, &out.has_input_count));
+    TD_CHK_STATUS(ReadOptionalUint64(compile, "output_count", out.output_count, &out.has_output_count));
     return SUCCESS;
   } catch (const std::exception &error) {
     TDLOGE("LoadEpair failed: manifest parse error=%s", error.what());
@@ -233,8 +265,8 @@ Status ExtractArchive(const std::string &archive_path, const CompileManifest &ma
       }
       // 0 字节条目（空权重文件等）不能把空指针传给 fwrite。
       const size_t written = record.size == 0 ? 0 : std::fwrite(record.data.get(), 1, record.size, file);
-      std::fclose(file);
-      if (written != record.size) {
+      const int close_rc = std::fclose(file);
+      if (written != record.size || close_rc != 0) {
         TDLOGE("LoadEpair failed: short write %s", destination.c_str());
         return FAILED;
       }
@@ -386,12 +418,14 @@ Status LoadEpair(const char *deployable_epair_path, RunnerHandle *out_runner) {
   if (info.model_format != nullptr) {
     std::snprintf(runner->info.model_format, sizeof(runner->info.model_format), "%s", info.model_format);
   }
-  if (manifest.has_output_counts &&
-      (manifest.input_count != info.input_count || manifest.output_count != info.output_count)) {
-    TDLOGE("LoadEpair failed: manifest io counts (%llu,%llu) mismatch runner (%llu,%llu)",
-           static_cast<unsigned long long>(manifest.input_count),
-           static_cast<unsigned long long>(manifest.output_count), static_cast<unsigned long long>(info.input_count),
-           static_cast<unsigned long long>(info.output_count));
+  if (manifest.has_input_count && manifest.input_count != info.input_count) {
+    TDLOGE("LoadEpair failed: manifest input_count (%llu) mismatch runner (%llu)",
+           static_cast<unsigned long long>(manifest.input_count), static_cast<unsigned long long>(info.input_count));
+    return FAILED;
+  }
+  if (manifest.has_output_count && manifest.output_count != info.output_count) {
+    TDLOGE("LoadEpair failed: manifest output_count (%llu) mismatch runner (%llu)",
+           static_cast<unsigned long long>(manifest.output_count), static_cast<unsigned long long>(info.output_count));
     return FAILED;
   }
 
@@ -412,6 +446,10 @@ Status GetInfo(RunnerHandle runner, RunnerInfo *out_info) {
   if (state == nullptr) {
     return INVALID_PARAM;
   }
+  std::shared_lock<std::shared_mutex> life_lock(state->lifecycle_mutex);
+  if (state->unloaded) {
+    return INVALID_PARAM;
+  }
   *out_info = state->info;
   return SUCCESS;
 }
@@ -421,9 +459,14 @@ Status Run(RunnerHandle runner, const RunArgs &args) {
     TDLOGE("td::aot::Run failed: invalid handle");
     return INVALID_PARAM;
   }
-  // 持有引用直到本次 Run 结束：并发 Unload 不会在本调用返回前析构实例。
+  // 持有引用与共享锁直到本次 Run 结束：并发 Unload 不会在本调用返回前销毁模型或卸载 runner.so。
   const std::shared_ptr<Runner> state = Acquire(runner);
   if (state == nullptr) {
+    TDLOGE("td::aot::Run failed: runner is not live (already unloaded?)");
+    return INVALID_PARAM;
+  }
+  std::shared_lock<std::shared_mutex> life_lock(state->lifecycle_mutex);
+  if (state->unloaded) {
     TDLOGE("td::aot::Run failed: runner is not live (already unloaded?)");
     return INVALID_PARAM;
   }
@@ -468,7 +511,16 @@ Status Run(RunnerHandle runner, const RunArgs &args) {
 }
 
 Status Synchronize(RunnerHandle runner, void *stream) {
-  if (runner == nullptr || Acquire(runner) == nullptr) {
+  if (runner == nullptr) {
+    return INVALID_PARAM;
+  }
+  // 持有引用与共享锁直到流同步结束：并发 Unload 必须等待本次同步完成后才能销毁模型或卸载 runner.so。
+  const std::shared_ptr<Runner> state = Acquire(runner);
+  if (state == nullptr) {
+    return INVALID_PARAM;
+  }
+  std::shared_lock<std::shared_mutex> life_lock(state->lifecycle_mutex);
+  if (state->unloaded) {
     return INVALID_PARAM;
   }
   return aclrtSynchronizeStream(static_cast<aclrtStream>(stream)) == ACL_SUCCESS ? SUCCESS : FAILED;
@@ -483,8 +535,13 @@ void Unload(RunnerHandle runner) {
   if (state == nullptr) {
     return;
   }
-  // 与进行中的 Run 互斥后再析构；析构中按 Destroy -> dlclose -> 递归删除临时目录的顺序完成清理。
-  { std::lock_guard<std::mutex> run_lock(state->run_mutex); }
+  // 独占锁等待全部在途 Run / Synchronize 结束后，在 Unload 线程内同步完成 Destroy -> dlclose -> 删临时目录。
+  {
+    std::unique_lock<std::shared_mutex> life_lock(state->lifecycle_mutex);
+    std::lock_guard<std::mutex> run_lock(state->run_mutex);
+    state->unloaded = true;
+    state->ReleaseResources();
+  }
   TDLOGI("td::aot::Unload: handle=%p released", runner);
 }
 

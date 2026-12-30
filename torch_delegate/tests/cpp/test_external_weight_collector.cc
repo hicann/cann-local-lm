@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -56,6 +57,31 @@ TEST_F(ExternalWeightCollectorTest, CollectsFilesSkipsMetaAndClearsDirectory) {
     total += entry.data.size();
   }
   EXPECT_EQ(total, 6u);
+  EXPECT_TRUE(std::filesystem::is_empty(dir_));
+}
+
+// CANN 9.3.0 会在 ge.externalWeightDir 同时写入 0 字节宿主侧簿记文件 meta.lock；
+// 仅跳过保留簿记文件名，不能误伤同后缀的真实权重文件。
+TEST_F(ExternalWeightCollectorTest, SkipsMetaLockAndKeepsSameExtensionWeights) {
+  Drop("weight_0", "W0");
+  Drop("opaque_weight.json", "JSON");
+  Drop("opaque_weight.lock", "LOCK");
+  Drop("meta.json", "{}");
+  Drop("meta.lock", "");
+
+  td::ArtifactEntries entries;
+  ASSERT_EQ(td::CollectExternalWeights(dir_.string(), "npu/subgraph_0/", entries), td::SUCCESS);
+
+  std::set<std::string> names;
+  for (const td::ArtifactEntry &entry : entries) {
+    names.insert(entry.logical_name);
+  }
+  const std::set<std::string> expected = {
+      "npu/subgraph_0/weight_0",
+      "npu/subgraph_0/opaque_weight.json",
+      "npu/subgraph_0/opaque_weight.lock",
+  };
+  EXPECT_EQ(names, expected);
   EXPECT_TRUE(std::filesystem::is_empty(dir_));
 }
 

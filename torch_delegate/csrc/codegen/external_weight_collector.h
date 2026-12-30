@@ -21,7 +21,7 @@ namespace td {
 Status EnsureEmptyDirectory(const std::string &dir);
 
 // 把 dir 下（递归）本次构建落盘的权重文件收集为 kExternalWeight 条目，prefix 为归档内前缀；
-// 跳过 GE 的宿主侧记账文件 meta.json；收集后清空目录，避免失败构建残留污染下一子图。
+// 跳过 GE 的宿主侧记账文件 meta.json 与 meta.lock；收集后清空目录，避免失败构建残留污染下一子图。
 // 编排层（HeteroCodegen）与 output_format="om" 桥共用。
 Status CollectExternalWeights(const std::string &dir, const std::string &prefix, ArtifactEntries &out);
 

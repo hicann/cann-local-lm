@@ -23,7 +23,9 @@ namespace {
 
 namespace fs = std::filesystem;
 
-constexpr const char *kGeBookkeepingFile = "meta.json";
+bool IsGeBookkeepingFile(const std::string &filename) {
+  return filename == "meta.json" || filename == "meta.lock";
+}
 
 bool ReadAllBytes(const fs::path &path, std::vector<uint8_t> &out) {
   std::ifstream stream(path, std::ios::binary | std::ios::ate);
@@ -130,7 +132,7 @@ Status CollectExternalWeights(const std::string &dir, const std::string &prefix,
   std::vector<fs::path> dirs;
   TD_CHK_STATUS(WalkDirectory(dir, files, dirs));
   for (const fs::path &path : files) {
-    if (path.filename().string() == kGeBookkeepingFile) {
+    if (IsGeBookkeepingFile(path.filename().string())) {
       continue;
     }
     ArtifactEntry entry;

@@ -7,6 +7,7 @@
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
  * See LICENSE in the root of the software repository for the full text of the License.
  */
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -69,6 +70,9 @@ int main(int argc, char **argv) {
   executorch::runtime::runtime_init();
   int device_id = 0;
   try {
+    if (argv[5][0] == '\0' || std::isspace(static_cast<unsigned char>(argv[5][0])) != 0) {
+      return Fail("DEVICE_ID must be an integer");
+    }
     size_t consumed = 0;
     device_id = std::stoi(argv[5], &consumed);
     if (argv[5][consumed] != '\0') {
@@ -117,6 +121,9 @@ int main(int argc, char **argv) {
   if (argc == 8) {
     int64_t requested_batch = 0;
     try {
+      if (argv[7][0] == '\0' || std::isspace(static_cast<unsigned char>(argv[7][0])) != 0) {
+        return Fail("invalid batch size override");
+      }
       size_t consumed = 0;
       requested_batch = std::stoll(argv[7], &consumed);
       if (argv[7][consumed] != '\0') {

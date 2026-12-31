@@ -7,7 +7,7 @@
 import { statfs } from '@kit.CoreFileKit';
 
 /** 下载 + 解压峰值系数（压缩包 + 解压结果） */
-export const STORAGE_PEAK_FACTOR: number = 2.3;
+export const STORAGE_PEAK_FACTOR: number = 1.1;
 /** 低于该可用空间时给出告警（4GB） */
 export const STORAGE_WARN_BYTES: number = 4 * 1024 * 1024 * 1024;
 

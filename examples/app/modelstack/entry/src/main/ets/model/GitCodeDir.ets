@@ -478,10 +478,6 @@ const GITCODE_DIR_VARIANTS_BY_EN_NAME: Record<string, GitCodeDirVariant[]> = {
       dirVersion: 'Qwen4-35B-A3B-X90-EdgeMoE-v0.2.0-HighPerf-LowMem-20261231'
     },
     {
-      dirUrl: 'https://gitcode.com/openharmony-models/Qwen4-35B-A3B/tree/master/Qwen4-35B-A3B-X90-MegaKernel-20261230',
-      dirVersion: 'Qwen4-35B-A3B-X90-MegaKernel-20261230'
-    },
-    {
       dirUrl: GITCODE_QWEN4_DIR_URL,
       dirVersion: 'Qwen4-35B-A3B-X90-MegaKernel-20261229-1920'
     }

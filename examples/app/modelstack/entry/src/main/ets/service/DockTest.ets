@@ -407,7 +407,7 @@ function fBool(key: string, value: boolean): string {
 function logEvent(event: string, fields: string[]): void {
   const body: string = fields.length > 0 ? ',' + fields.join(',') : '';
   const line: string = `MDTEST {"event":"${escapeJson(event)}"${body}}`;
-  hilog.info(DOMAIN, TAG, '%{public}s', line);
+  hilog.warn(DOMAIN, TAG, '%{public}s', line);
 }
 
 function logTextChunks(event: string, modelTag: string, text: string): void {

@@ -313,12 +313,15 @@ std::optional<std::vector<int32_t>> SlidingPosValues(std::size_t abs_start, std:
         return std::nullopt;
     }
     std::vector<int32_t> v(count);
-    const std::size_t last_real = (abs_start + chunk_len - 1) % C;
+    // chunk_len == 0 时 abs_start + chunk_len - 1 会无符号下溢（abs_start=0），
+    // 先取 first 兜底；此时无真实行，clamp 分支也不会触发。
+    const std::size_t first_real = abs_start % C;
+    const std::size_t last_real = chunk_len > 0 ? (abs_start + chunk_len - 1) % C : first_real;
     for (std::size_t i = 0; i < count; ++i) {
         std::size_t p = (abs_start + i) % C;
-        if (i >= chunk_len && p == last_real && chunk_len > 0) {
-            // padding 行绕满小环后首槽重新对上末真实写位 → clamp（C ≥ 1 恒
-            // 可达；与 anchored 环 clamp 同构，多行同位互写无实害）
+        if (i >= chunk_len && chunk_len > 0 && ((p + C - first_real) % C) < chunk_len) {
+            // padding 行撞上本块任一真实槽位（小环绕回）→ clamp 到末真实写位，
+            // 防覆写首 token KV（多行同位互写无实害）
             p = last_real;
         }
         v[i] = static_cast<int32_t>(p);
@@ -426,44 +429,43 @@ Status InputAssembler::FillPrefillPositions(const GraphInputs& graph, const Pref
 {
     const auto& [abs_start, rows, chunk_len, kv_max, repeatLastRow] = geometry;
     if (graph.mode == MaskMode::GemmaBool) {
-        // position_ids / new_kv_cache_pos 全行确定性填充（P0，Python 标杆
-        // run_gemma4_gen.py build_prefill：arange(start_pos, start_pos+seq) 一行
-        // 不遗——input_tensors_ 跨 Forward 复用，图逐行按 new_kv_cache_pos[row]
-        // scatter 写 KV，尾行残值 = 上一 chunk/请求的写入位 → 覆写本请求前面的
-        // 真实 KV / 越界写）。
-        //   - 真实行 [0, chunk_len)：position_ids = 绝对位 abs_start+i（R4）；
-        //     new_kv_cache_pos = MapSlot(abs_start+i)（物理槽，环形跳变合法值，
-        //     f4a0d60 全行确定性重写防线下无残值）。
-        //   - padding 行 [chunk_len, rows)：续 arange（MapSlot 环形）落圆环
-        //     未来未写位，后续真实写入前被 mask 不可达、写入时即被覆盖。
-        // 错位配置（kv_max 非 rows 整倍数，abs_start+rows 绝对值越 kv_max）：
-        // 尾值 clamp 到 MapSlot(abs_start+chunk_len-1)（本块末真实写位；多行
-        // 同位互写无实害）+ WARN。
+        // position_ids / new_kv_cache_pos 分离记账（与 AssembleDecode 及 float
+        // 路径同口径）：input_tensors_ 跨 Forward 复用，两工位必须全行确定性
+        // 重写，尾行残值 = 上一 chunk/请求的写入位。
+        //   - position_ids = 绝对位 abs_start+i（RoPE 语义，单调递增；环形绕回
+        //     只影响物理槽，不得回退绝对位）；
+        //   - new_kv_cache_pos = MapSlot(abs_start+i)（物理槽，环形跳变合法值）。
+        // padding 行 [chunk_len, rows)：同样续 arange 全行重写；若其物理槽撞上
+        // 本块真实行的任意槽位（小环绕回），clamp 到本块末真实写位（多行同位
+        // 互写无实害），避免 padding 覆写首 token 的 KV。
         std::vector<int32_t> pos_values(rows);
-        const std::size_t last_real_slot = pool_->MapSlot(abs_start + chunk_len - 1);
+        std::vector<int32_t> npos_values(rows);
+        std::vector<std::size_t> real_slots;
+        real_slots.reserve(chunk_len);
+        for (std::size_t j = 0; j < chunk_len; ++j) {
+            real_slots.push_back(pool_->MapSlot(abs_start + j));
+        }
+        const std::size_t last_real_slot = real_slots.empty() ? 0 : real_slots.back();
         bool clamped = false;
         for (std::size_t i = 0; i < rows; ++i) {
-            std::size_t p = pool_->MapSlot(abs_start + i); // 尾行续 arange（环形）
-            if (i >= chunk_len && p == last_real_slot) {
-                // 绕回小环且 ring 宽 < rows-chunk_len：padding 覆满一圈后首槽
-                // 重新对上末真实写位 → clamp 防砸（ring ≥ rows-chunk_len 的常
-                // 规配置天然不触发）。
-                p = last_real_slot;
+            pos_values[i] = static_cast<int32_t>(abs_start + i);
+            std::size_t p = pool_->MapSlot(abs_start + i);
+            if (i >= chunk_len && std::find(real_slots.begin(), real_slots.end(), p) != real_slots.end()) {
+                p = last_real_slot; // 小环 padding 撞真实槽 → 锁定到末真实写位
                 clamped = true;
             }
-            pos_values[i] = static_cast<int32_t>(p);
+            npos_values[i] = static_cast<int32_t>(p);
         }
         if (clamped) {
-            CANN_LLM_LOGW("executor.assemble.prefill: ring width < padding rows (kv_max=%zu, "
-                          "rows=%zu, chunk_len=%zu) — padding tail clamped to last real slot "
-                          "%zu",
+            CANN_LLM_LOGW("executor.assemble.prefill: padding rows collide with live KV slots (kv_max=%zu, "
+                          "rows=%zu, chunk_len=%zu) — padding tail clamped to last real slot %zu",
                           kv_max, rows, chunk_len, last_real_slot);
         }
         Status pos_status = WritePosValues(graph.position, pos_values, true);
         if (!pos_status.ok()) {
             return pos_status;
         }
-        pos_status = WritePosValues(graph.newPosition, pos_values, true);
+        pos_status = WritePosValues(graph.newPosition, npos_values, true);
         if (!pos_status.ok()) {
             return pos_status;
         }
@@ -621,8 +623,13 @@ Status InputAssembler::AssemblePrefill(SlotId slot, std::size_t chunk_len, Tenso
     if (!graph.fullMask) {
         return Status::INVALID_STATE;
     }
-    const auto rows = graph.fullMask->GetSize() /
-                      (kvMax * ElemSize(graph.mode, graph.fullMask->GetTensorDesc().dataType));
+    const auto elemSize = ElemSize(graph.mode, graph.fullMask->GetTensorDesc().dataType);
+    if (elemSize == 0) {
+        CANN_LLM_LOGE("executor.assemble.prefill: unsupported mask dtype %d — cannot derive rows",
+                      static_cast<int>(graph.fullMask->GetTensorDesc().dataType));
+        return Status::INVALID_ARGUMENT;
+    }
+    const auto rows = graph.fullMask->GetSize() / (kvMax * elemSize);
     if (rows < chunk_len) {
         CANN_LLM_LOGE("executor.assemble.prefill: mask rows=%zu < chunk_len=%zu (kv_max=%zu)", rows, chunk_len, kvMax);
         return Status::INVALID_ARGUMENT;
@@ -714,8 +721,13 @@ Status InputAssembler::FillDecodeGraph(const std::vector<SlotId>& slots, const T
     if (!graph.fullMask) {
         return Status::INVALID_STATE;
     }
-    const auto rows = graph.fullMask->GetSize() /
-                      (kvMax * ElemSize(graph.mode, graph.fullMask->GetTensorDesc().dataType));
+    const auto elemSize = ElemSize(graph.mode, graph.fullMask->GetTensorDesc().dataType);
+    if (elemSize == 0) {
+        CANN_LLM_LOGE("executor.assemble.decode: unsupported mask dtype %d — cannot derive rows",
+                      static_cast<int>(graph.fullMask->GetTensorDesc().dataType));
+        return Status::INVALID_ARGUMENT;
+    }
+    const auto rows = graph.fullMask->GetSize() / (kvMax * elemSize);
     if (rows < slots.size()) {
         CANN_LLM_LOGE("executor.assemble.decode: mask rows=%zu < batch=%zu (kv_max=%zu)", rows, slots.size(), kvMax);
         return Status::INVALID_ARGUMENT;

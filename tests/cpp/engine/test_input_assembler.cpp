@@ -1471,10 +1471,10 @@ TEST(GemmaMaskTest, PrefillSecondChunkPosOverwritesStaleRows)
     EXPECT_EQ(f.pool->NextPosition(slot), 9u);
 }
 
-// A3: 错位续 arange 环形绕回：光标=12、rows=6、kv_max=16 → padding 行续
-// arange 越过 kv_max 绕回圆环区头部（环形化改造后语义，spec REQ-9 /
-// design §4.3——旧"错位截尾 clamp kv_max-1"作废；padding 落位属已覆盖待
-// 重算段，合法覆写）：pos 全 6 行 = [12,13,14,15,0,1]
+// A3: 错位续 arange 环形绕回：光标=12、rows=6、kv_max=16 → 真实行绝对位
+// [12,13,14]，padding 行续 arange 绝对位 [15,16,17]；new_kv_cache_pos 为
+// 物理槽 MapSlot(abs)（padding 行绕回 15,0,1 不与本块真实槽 12..14 相撞）。
+// 分离记账（R4）：position_ids 单调绝对位，不随物理槽绕回回退。
 TEST(GemmaMaskTest, PrefillPosMisalignedTailClampedToKvMax)
 {
     UT_NEED_BACKEND();
@@ -1485,18 +1485,18 @@ TEST(GemmaMaskTest, PrefillPosMisalignedTailClampedToKvMax)
     auto inputs = GemmaInputSet::Make(1, 6, 16);
     ASSERT_TRUE(f.asm_->AssemblePrefill(slot, 3, inputs.tensors, inputs.name_index).ok());
 
-    const int32_t expect[6] = {12, 13, 14, 15, 0, 1};
+    const int32_t expect_pos[6] = {12, 13, 14, 15, 16, 17};
+    const int32_t expect_npos[6] = {12, 13, 14, 15, 0, 1};
     for (int i = 0; i < 6; ++i) {
-        EXPECT_EQ(ReadI32(inputs.at("position_ids"), i), expect[i]) << "row=" << i;
-        EXPECT_EQ(ReadI32(inputs.at("new_kv_cache_pos"), i), expect[i]) << "row=" << i;
+        EXPECT_EQ(ReadI32(inputs.at("position_ids"), i), expect_pos[i]) << "row=" << i;
+        EXPECT_EQ(ReadI32(inputs.at("new_kv_cache_pos"), i), expect_npos[i]) << "row=" << i;
     }
     EXPECT_EQ(f.pool->NextPosition(slot), 15u);
 }
 
 // A4: 恰满短块合法：光标=12、chunk=4（12+4==16==kv_max）且 rows=6>4 →
-// SUCCESS（环形化改造后语义，spec REQ-9 / design §4.3——"恰满短块拒绝"
-// P0 红线作废：padding 行尾值续 arange 绕回落圆环区头部，属已覆盖待重算
-// 段合法覆写）：pos 6 行 = [12,13,14,15,0,1]，Advance 到 16 → Next=MapSlot(16)=0
+// SUCCESS（环形化改造后语义，spec REQ-9 / design §4.3）。position_ids 绝对位
+// [12..17]，new_kv_cache_pos 物理槽 [12,13,14,15,0,1]；Advance 到 16 → Next=MapSlot(16)=0
 TEST(GemmaMaskTest, PrefillPosExactFillShortChunkRejected)
 {
     UT_NEED_BACKEND();
@@ -1506,10 +1506,11 @@ TEST(GemmaMaskTest, PrefillPosExactFillShortChunkRejected)
     ASSERT_TRUE(f.pool->Advance(slot, 12).ok());
     auto inputs = GemmaInputSet::Make(1, 6, 16);
     ASSERT_TRUE(f.asm_->AssemblePrefill(slot, 4, inputs.tensors, inputs.name_index).ok());
-    const int32_t expect[6] = {12, 13, 14, 15, 0, 1};
+    const int32_t expect_pos[6] = {12, 13, 14, 15, 16, 17};
+    const int32_t expect_npos[6] = {12, 13, 14, 15, 0, 1};
     for (int i = 0; i < 6; ++i) {
-        EXPECT_EQ(ReadI32(inputs.at("position_ids"), i), expect[i]) << "row=" << i;
-        EXPECT_EQ(ReadI32(inputs.at("new_kv_cache_pos"), i), expect[i]) << "row=" << i;
+        EXPECT_EQ(ReadI32(inputs.at("position_ids"), i), expect_pos[i]) << "row=" << i;
+        EXPECT_EQ(ReadI32(inputs.at("new_kv_cache_pos"), i), expect_npos[i]) << "row=" << i;
     }
     EXPECT_EQ(f.pool->TotalWritten(slot), 16u) << "恰满推进到 kv_max";
     EXPECT_EQ(f.pool->NextPosition(slot), 0u) << "物理槽 MapSlot(16)=0 绕回";
@@ -1517,10 +1518,9 @@ TEST(GemmaMaskTest, PrefillPosExactFillShortChunkRejected)
 
 // A5（环形化翻转，spec REQ-9 / design §4.3）：容量约束上移 max_io_tokens
 // 预算闸后，真实块超 kv_max 绕回合法——光标=12、chunk=5（12+5=17>16）→
-// SUCCESS。bool 路径 f4a0d60 口径：position_ids/new_kv_cache_pos 双工位同填
-// 物理槽序列 MapSlot(12+i)=[12,13,14,15,0,1]（padding 行 5 落 MapSlot(17)=1，
-// clamp 环宽 16 ≥ padding 1 不触发）；Advance 17 → TotalWritten=17、
-// 物理位 MapSlot(17)=1 绕回。
+// SUCCESS。分离记账（R4）：position_ids 绝对位 [12..17]；new_kv_cache_pos
+// 物理槽 MapSlot(12+i)=[12,13,14,15,0,1]（真实行含 abs16→槽 0 绕回合法，
+// padding 行 5 落 MapSlot(17)=1）。Advance 17 → TotalWritten=17、物理位 1 绕回。
 TEST(GemmaMaskTest, PrefillChunkWraparoundAcrossKvMaxAllowed_A5)
 {
     UT_NEED_BACKEND();
@@ -1531,10 +1531,11 @@ TEST(GemmaMaskTest, PrefillChunkWraparoundAcrossKvMaxAllowed_A5)
     auto inputs = GemmaInputSet::Make(1, 6, 16);
     ASSERT_TRUE(f.asm_->AssemblePrefill(slot, 5, inputs.tensors, inputs.name_index).ok());
 
-    const int32_t slot_seq[6] = {12, 13, 14, 15, 0, 1};
+    const int32_t expect_pos[6] = {12, 13, 14, 15, 16, 17};
+    const int32_t expect_npos[6] = {12, 13, 14, 15, 0, 1};
     for (int i = 0; i < 6; ++i) {
-        EXPECT_EQ(ReadI32(inputs.at("position_ids"), i), slot_seq[i]) << "row=" << i;
-        EXPECT_EQ(ReadI32(inputs.at("new_kv_cache_pos"), i), slot_seq[i]) << "row=" << i;
+        EXPECT_EQ(ReadI32(inputs.at("position_ids"), i), expect_pos[i]) << "row=" << i;
+        EXPECT_EQ(ReadI32(inputs.at("new_kv_cache_pos"), i), expect_npos[i]) << "row=" << i;
     }
     EXPECT_EQ(f.pool->TotalWritten(slot), 17u);
     EXPECT_EQ(f.pool->NextPosition(slot), 1u) << "MapSlot(17)=1 绕回";
@@ -1919,11 +1920,9 @@ TEST(SlidingPosTest, PrefillSlidingRingIndependentWrap)
 // 撞位最小例：光标=4、rows=6、chunk=1 → 末真实写位 (4+0)%8=4；
 // padding 行 i=1..5 abs 5..9 → spos [5,6,7,0,1]，行 i=4 abs=8%8=0、
 // 行 i=5 abs=9%8=1 均非 4，不触发——真实触发需 padding 抗 arange 跨整环：
-// 光标=0、rows=10、chunk=2（ring C=8 < padding 8 行）→ 末真实写位 1；
-// padding 行 i=2..9 abs 2..9 mod 8 = [2,3,4,5,6,7,0,1]，i=9 abs=9%8=1 撞
-// 末位 → clamp 后仍 1（clamp 语义自反幂等；断言点=值连续性而非位异）——
-// 本例退而断言非撞位 full-range 覆写（残值全清）+ 真实行语义，clamp 分支
-// 语义同 pos 族既有 A5/WARN 口径，不单测重复。
+// 光标=0、rows=10、chunk=2（ring C=8 < padding 8 行）→ 真实槽 {0,1}、末真实
+// 写位 1；padding 行 i=2..7 abs 2..7 → [2..7] 不撞；i=8 abs=8%8=0 撞真实槽 0、
+// i=9 abs=9%8=1 撞真实槽 1 → 均 clamp 到末真实写位 1，避免覆写首 token KV。
 TEST(SlidingPosTest, PrefillPaddingTailArange)
 {
     UT_NEED_BACKEND();
@@ -1935,8 +1934,9 @@ TEST(SlidingPosTest, PrefillPaddingTailArange)
     ASSERT_TRUE(f.asm_->AssemblePrefill(slot, 2, inputs.tensors, inputs.name_index).ok());
 
     for (int i = 0; i < 10; ++i) {
-        // 全行续 arange (0+i)%8：padding 残值 0x7F7F7F7F 必被覆写
-        EXPECT_EQ(ReadI32(inputs.at("sliding_kv_pos"), i), i % 8) << "row=" << i;
+        // 真实行 0/1；padding 行续 arange，撞真实槽的两行 clamp 到末真实写位 1
+        const int32_t expect = i < 8 ? i % 8 : 1;
+        EXPECT_EQ(ReadI32(inputs.at("sliding_kv_pos"), i), expect) << "row=" << i;
     }
 }
 

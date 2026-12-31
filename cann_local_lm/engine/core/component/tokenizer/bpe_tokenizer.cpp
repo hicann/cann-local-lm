@@ -127,6 +127,7 @@ BPETokenizer::BPETokenizer(const TokenizerConfig& cfg, Status* status)
     for (size_t i = 0; i < vocab_.merges().size(); ++i) {
         merge_ranks_.emplace(vocab_.merges()[i], static_cast<int>(i));
     }
+    vocab_.ReleaseMerges();
     if (status) {
         *status = Status::SUCCESS;
     }

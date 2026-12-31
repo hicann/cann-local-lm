@@ -1,0 +1,327 @@
+{
+  "transfer": "basic",
+  "objects": [
+    {
+      "oid": "f032e82e03c16559999c0b1b4e1f1c28747dde99e7f7fbcf0ee2ffc52798e9ef",
+      "size": 635,
+      "error": {
+        "code": 404,
+        "message": "not lfs"
+      }
+    },
+    {
+      "oid": "aa83c57f5ff971847671d2e89fc7f90516081ed68054167bbcef68b804a464a2",
+      "size": 1155,
+      "error": {
+        "code": 404,
+        "message": "not lfs"
+      }
+    },
+    {
+      "oid": "a55c1f58b949eded18bca267803c0db5cbc6a527f3c710d267f850abc4396b64",
+      "size": 16384,
+      "actions": {
+        "download": {
+          "href": "https://lfs-ai-cdn.gitcode.com/lfs-objects/a5/5c1f58b949eded18bca267803c0db5cbc6a527f3c710d267f850abc4396b64?auth_key=REDACTED",
+          "expires_in": 600
+        }
+      }
+    },
+    {
+      "oid": "329804469bdd16148955f2173dd7e81ea050cd86722fc1c7200335f08a522cdf",
+      "size": 53593,
+      "error": {
+        "code": 404,
+        "message": "not lfs"
+      }
+    },
+    {
+      "oid": "6d7dc695fdb0eb44c94cf7eee9dbec1385dcdd0e515250bfa335b62c8db2e24d",
+      "size": 301753,
+      "error": {
+        "code": 404,
+        "message": "not lfs"
+      }
+    },
+    {
+      "oid": "a3ca8d2c7ae645efa48e3e66e578ac0a626363383dae82eb4c79fc63e001c571",
+      "size": 877823,
+      "error": {
+        "code": 404,
+        "message": "not lfs"
+      }
+    },
+    {
+      "oid": "76ae7ee596971c7f8a18e90c0a267d6366e12f201d2cefd0f4344148a289c92b",
+      "size": 1017118720,
+      "actions": {
+        "download": {
+          "href": "https://lfs-ai-cdn.gitcode.com/lfs-objects/76/ae7ee596971c7f8a18e90c0a267d6366e12f201d2cefd0f4344148a289c92b?auth_key=REDACTED",
+          "expires_in": 600
+        }
+      }
+    },
+    {
+      "oid": "12190105f5a0069bd515b8034c7294cd93ace5f44544042395373e10644826a8",
+      "size": 150,
+      "error": {
+        "code": 404,
+        "message": "not lfs"
+      }
+    },
+    {
+      "oid": "5e972b0ce8b76f25824ce8502695ad6e484b35fbe571a5868ba811a99d91d078",
+      "size": 1047207936,
+      "actions": {
+        "download": {
+          "href": "https://lfs-ai-cdn.gitcode.com/lfs-objects/5e/972b0ce8b76f25824ce8502695ad6e484b35fbe571a5868ba811a99d91d078?auth_key=REDACTED",
+          "expires_in": 600
+        }
+      }
+    },
+    {
+      "oid": "c67ca57f3f396144507fa5260334dcb68fa228735f1164c0f2ba85513cad9b8c",
+      "size": 860311552,
+      "actions": {
+        "download": {
+          "href": "https://lfs-ai-cdn.gitcode.com/lfs-objects/c6/7ca57f3f396144507fa5260334dcb68fa228735f1164c0f2ba85513cad9b8c?auth_key=REDACTED",
+          "expires_in": 600
+        }
+      }
+    },
+    {
+      "oid": "ffcad02ba0de90ccf040756737c837c7675e96aaa55cab4f6d59a0b42fe27aff",
+      "size": 451376,
+      "error": {
+        "code": 404,
+        "message": "not lfs"
+      }
+    },
+    {
+      "oid": "c54cdbd1a1b74bb1d97e820ee26793c5205009a229bc6e795051a11a6cb62e8e",
+      "size": 1972,
+      "error": {
+        "code": 404,
+        "message": "not lfs"
+      }
+    },
+    {
+      "oid": "c6596a1f29ff940504167f07b192f65f6e657ca702412632953f018df11a5ed3",
+      "size": 629,
+      "error": {
+        "code": 404,
+        "message": "not lfs"
+      }
+    },
+    {
+      "oid": "4a0b44c99ac5e78492c048cf48ecf7019266687a9bd197001af6dddce8ca067f",
+      "size": 484837,
+      "error": {
+        "code": 404,
+        "message": "not lfs"
+      }
+    },
+    {
+      "oid": "7047f83f2665d8741205ae7cb4b7c8d6b2c29a2b8ae07575ee7927710d66c9c2",
+      "size": 198656,
+      "actions": {
+        "download": {
+          "href": "https://lfs-ai-cdn.gitcode.com/lfs-objects/70/47f83f2665d8741205ae7cb4b7c8d6b2c29a2b8ae07575ee7927710d66c9c2?auth_key=REDACTED",
+          "expires_in": 600
+        }
+      }
+    },
+    {
+      "oid": "c7fc1c3c47ca02e4a06bc930bec3c8f46b26f74ddcce4e4ce62698d1346273f2",
+      "size": 20480458752,
+      "actions": {
+        "download": {
+          "href": "https://lfs-ai-cdn.gitcode.com/lfs-objects/c7/fc1c3c47ca02e4a06bc930bec3c8f46b26f74ddcce4e4ce62698d1346273f2?auth_key=REDACTED",
+          "expires_in": 600
+        }
+      }
+    },
+    {
+      "oid": "082f9948b87e480799cfca55d221a74497b4b1c0e90e4ae2d41365ee6c311c35",
+      "size": 862,
+      "error": {
+        "code": 404,
+        "message": "not lfs"
+      }
+    },
+    {
+      "oid": "943cd700271116581e0fff4dcddaba21f7b9fea35c9e2d0b8757385b9291067e",
+      "size": 5989641,
+      "error": {
+        "code": 404,
+        "message": "not lfs"
+      }
+    },
+    {
+      "oid": "5d5da2c25fe7398c8b67d2aad247791d96b51b6dd9e18b584be8c71e035068e5",
+      "size": 5955961,
+      "error": {
+        "code": 404,
+        "message": "not lfs"
+      }
+    },
+    {
+      "oid": "4c8320ba8e96ae9a95bd86fb775978c6425e2640392585b75e9c29f4923ecf7a",
+      "size": 287,
+      "error": {
+        "code": 404,
+        "message": "not lfs"
+      }
+    },
+    {
+      "oid": "dd3f1ea303b0514583eae334b310de17bd564589d986eda06222088b3dc6956d",
+      "size": 67108864,
+      "actions": {
+        "download": {
+          "href": "https://lfs-ai-cdn.gitcode.com/lfs-objects/dd/3f1ea303b0514583eae334b310de17bd564589d986eda06222088b3dc6956d?auth_key=REDACTED",
+          "expires_in": 600
+        }
+      }
+    },
+    {
+      "oid": "8c33551654f15b22541de2719b663d1fab269b172c70a6103d72481b9b7400d2",
+      "size": 1508,
+      "error": {
+        "code": 404,
+        "message": "not lfs"
+      }
+    },
+    {
+      "oid": "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e",
+      "size": 13305274,
+      "actions": {
+        "download": {
+          "href": "https://lfs-ai-cdn.gitcode.com/lfs-objects/ac/fb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e?auth_key=REDACTED",
+          "expires_in": 600
+        }
+      }
+    },
+    {
+      "oid": "928a8554483e9c1fd46fe99e54b1668e25ffef4fe616507be96403acf1d569ce",
+      "size": 8440,
+      "error": {
+        "code": 404,
+        "message": "not lfs"
+      }
+    },
+    {
+      "oid": "611c052f2a201285a3ea50e9626b99048cc4021f60b1688f56b757c980735274",
+      "size": 5470169,
+      "error": {
+        "code": 404,
+        "message": "not lfs"
+      }
+    },
+    {
+      "oid": "250a01372dc946bc8e2e1d6b1a4fcdec0683d2c6dd2baf988b04c082fd3e65c6",
+      "size": 0,
+      "actions": {
+        "download": {
+          "href": "https://lfs-ai-cdn.gitcode.com/lfs-objects/25/0a01372dc946bc8e2e1d6b1a4fcdec0683d2c6dd2baf988b04c082fd3e65c6?auth_key=REDACTED",
+          "expires_in": 600
+        }
+      }
+    },
+    {
+      "oid": "d14b44bc057395b0354052d8e908e9c112b4d4e0c632d0e915ad31ee86d0edac",
+      "size": 1388745,
+      "error": {
+        "code": 404,
+        "message": "not lfs"
+      }
+    },
+    {
+      "oid": "5f33f0748efff955009decd9198f22de51a5403dafe8831464d2603bb68acb98",
+      "size": 529,
+      "error": {
+        "code": 404,
+        "message": "not lfs"
+      }
+    },
+    {
+      "oid": "ad7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7",
+      "size": 0,
+      "actions": {
+        "download": {
+          "href": "https://lfs-ai-cdn.gitcode.com/lfs-objects/ad/7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7?auth_key=REDACTED",
+          "expires_in": 600
+        }
+      }
+    },
+    {
+      "oid": "53a6e99eaa3bfd83cbfddd63ada92ae389fe7bf44333eda2db9aa50d68854ff0",
+      "size": 0,
+      "actions": {
+        "download": {
+          "href": "https://lfs-ai-cdn.gitcode.com/lfs-objects/53/a6e99eaa3bfd83cbfddd63ada92ae389fe7bf44333eda2db9aa50d68854ff0?auth_key=REDACTED",
+          "expires_in": 600
+        }
+      }
+    },
+    {
+      "oid": "ad7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7",
+      "size": 0,
+      "actions": {
+        "download": {
+          "href": "https://lfs-ai-cdn.gitcode.com/lfs-objects/ad/7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7?auth_key=REDACTED",
+          "expires_in": 600
+        }
+      }
+    },
+    {
+      "oid": "ad7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7",
+      "size": 0,
+      "actions": {
+        "download": {
+          "href": "https://lfs-ai-cdn.gitcode.com/lfs-objects/ad/7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7?auth_key=REDACTED",
+          "expires_in": 600
+        }
+      }
+    },
+    {
+      "oid": "ad7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7",
+      "size": 0,
+      "actions": {
+        "download": {
+          "href": "https://lfs-ai-cdn.gitcode.com/lfs-objects/ad/7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7?auth_key=REDACTED",
+          "expires_in": 600
+        }
+      }
+    },
+    {
+      "oid": "ad7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7",
+      "size": 0,
+      "actions": {
+        "download": {
+          "href": "https://lfs-ai-cdn.gitcode.com/lfs-objects/ad/7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7?auth_key=REDACTED",
+          "expires_in": 600
+        }
+      }
+    },
+    {
+      "oid": "ad7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7",
+      "size": 0,
+      "actions": {
+        "download": {
+          "href": "https://lfs-ai-cdn.gitcode.com/lfs-objects/ad/7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7?auth_key=REDACTED",
+          "expires_in": 600
+        }
+      }
+    },
+    {
+      "oid": "404852ecd3270964c02f6b4ed938191381f472ecc82d8d260b6eb6f485cb8d67",
+      "size": 0,
+      "actions": {
+        "download": {
+          "href": "https://lfs-ai-cdn.gitcode.com/lfs-objects/40/4852ecd3270964c02f6b4ed938191381f472ecc82d8d260b6eb6f485cb8d67?auth_key=REDACTED",
+          "expires_in": 600
+        }
+      }
+    }
+  ]
+}

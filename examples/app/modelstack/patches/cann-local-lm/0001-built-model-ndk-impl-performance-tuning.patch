@@ -1,0 +1,36 @@
+--- a/backend/impl/built_model/built_model_ndk_impl.cpp
++++ b/backend/impl/built_model/built_model_ndk_impl.cpp
+@@ -14,6 +14,7 @@
+ #include "model_manager/general_model_manager/ndk/hiai_ndk/hiai_ndk_align.h"
+ #include "model_manager/general_model_manager/ndk/hiai_ndk/hiai_ndk_nncore.h"
+ #include "model_manager/general_model_manager/ndk/hiai_ndk/hiai_ndk_options.h"
++#include "model_manager/general_model_manager/ndk/hiai_ndk/ndk_proxy.h"
+ #include "model_manager/executor_container.h"
+ // inc
+ #include "infra/securestl.h"
+@@ -69,6 +70,25 @@
+     if (isCompiled_) {
+         return SUCCESS;
+     }
++    // ── 本地适配（未上库）：对齐官方 codelab（cannkit_codelab_optimization_cpp）的构图序列。
++    //    codelab 在 Build 之前还会调用 SetPerformanceMode(HIGH) 与
++    //    SetTuningStrategy(ON_DEVICE_TUNING)；实测缺这两步时，大内存模型在 Build 阶段
++    //    会被 NNRT 鉴权路径拒绝（Authentication failed, input model cannot run by npu），
++    //    补上后同模型 Build 成功（探针 buildBufferRc=0 / executorOk=true）。
++    {
++        using SetPerfFn = OH_NN_ReturnCode (*)(OH_NNCompilation*, OH_NN_PerformanceMode);
++        auto setPerf = reinterpret_cast<SetPerfFn>(NDKProxy::GetSymbol("OH_NNCompilation_SetPerformanceMode"));
++        if (setPerf != nullptr) {
++            const auto perfRc = setPerf(nnCompilation_.get(), OH_NN_PERFORMANCE_HIGH);
++            CANN_LLM_LOGI("codelab_align: SetPerformanceMode rc=%d", static_cast<int>(perfRc));
++        }
++        using SetTuningFn = OH_NN_ReturnCode (*)(OH_NNCompilation*, HiAI_TuningStrategy);
++        auto setTuning = reinterpret_cast<SetTuningFn>(NDKProxy::GetSymbol("HMS_HiAIOptions_SetTuningStrategy"));
++        if (setTuning != nullptr) {
++            const auto tuningRc = setTuning(nnCompilation_.get(), HIAI_TUNING_STRATEGY_ON_DEVICE_TUNING);
++            CANN_LLM_LOGI("codelab_align: SetTuningStrategy rc=%d", static_cast<int>(tuningRc));
++        }
++    }
+     if (HIAI_NDK_NNCompilation_Build(nnCompilation_.get()) != SUCCESS) {
+         CANN_LLM_LOGE("HIAI_NDK_NNCompilation_Build failed");
+         return FAILURE;

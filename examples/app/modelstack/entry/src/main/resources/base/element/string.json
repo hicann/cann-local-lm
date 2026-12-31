@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "infiniLLM推理器 · 本地大模型 · 无限推理"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "在本机运行本地模型，对话并接入其他应用"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "infiniLLM推理器"
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "modelVersion": "6.1.0",
+  "description": "infiniLLM推理器 — 本地大模型 · 无限推理",
+  "dependencies": {},
+  "devDependencies": {
+    "@ohos/hypium": "1.0.25",
+    "@ohos/hamock": "1.0.0"
+  }
+}

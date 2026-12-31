@@ -31,7 +31,7 @@
 //     取 chunk 末位置而非 slot 0 对应首位置，中间 chunk 不应采样——当前 host 前向桩
 //     不可达（外审 M-1 登记，届时在 RunLoop/接入层二选一处理）。
 //
-// 已知限制：logits 支持 FLOAT32、FLOAT16 和 BFLOAT16。
+// 已知限制：logits 支持 FLOAT32、FLOAT16 和 BFLOAT16。另支持单列 INT32 预计算贪心结果。
 #pragma once
 
 #include "core/tensor_manager.h" // ITensorBuffer / TensorDesc / DataType（ModelConfig 已迁 model_executor.h，D-06）
@@ -93,15 +93,37 @@ public:
     // ── 引擎接入层：batched logits 按 slot 取行 → 映射 SamplingParams → 算法层。──
     // generated_ids：本请求已生成 token（rep penalty 输入；首步为空）。不含 prompt 历史。
     // 成功时 *out 为采样 token。失败码：
-    //   INVALID_ARGUMENT —— !out / slot<0 / dtype 非 FLOAT32/FLOAT16/BFLOAT16 / 字节非元素对齐 /
+    //   INVALID_ARGUMENT —— !out / slot<0 / dtype 不支持 / 字节非元素对齐 /
     //                       size==0 / dims 异常 / slot 越界 / 配置词表大于物理行宽；
     //   FAILURE          —— GetData()==nullptr（logits 缺失）/ dims 缺失且 slot>0
     //                       （无法安全推导行宽）。
     Status Sample(ITensorBuffer& batch_logits, int slot, const SamplingParams& params,
                   const std::vector<TokenId>& generated_ids, TokenId* out);
+    struct RequestState {
+        const std::vector<TokenId>& generated_ids;
+        RandomState& random;
+    };
+
+    struct ShardRows {
+        const void* const * data;
+        const std::size_t* widths;
+        std::size_t count;
+    };
+
     // The caller owns one state per request and reuses it across generation steps.
-    Status Sample(ITensorBuffer& batch_logits, int slot, const SamplingParams& params,
-                  const std::vector<TokenId>& generated_ids, TokenId* out, RandomState& random);
+    Status Sample(ITensorBuffer& batch_logits, int slot, const SamplingParams& params, const RequestState& request,
+                  TokenId* out);
+
+    /// Multi-shard lm_head sampling (e.g. logits_part0/logits_part1/logits_part2).
+    /// Preserves exact strict '>' greedy tie-break, padded-vocab truncation, and 6-step sampling semantics.
+    Status SampleSharded(const std::vector<ITensorBuffer*>& shards, int slot, const SamplingParams& params,
+                         const std::vector<TokenId>& generated_ids, TokenId* out);
+    Status SampleSharded(const std::vector<ITensorBuffer*>& shards, int slot, const SamplingParams& params,
+                         const RequestState& request, TokenId* out);
+
+    /// Zero-allocation greedy argmax across raw FP16/BF16/FP32 shard rows (optional `vocab_limit` truncates padding).
+    static Status SampleShardedGreedyRowData(const ShardRows& shards, DataType dtype, TokenId* out,
+                                             std::size_t vocab_limit = 0);
 
     // ── 算法层（对外唯一入口 + 6 步纯函数；公开以供独立单测。均不改输入语义：
     //    返回新 vector，入参按值 move）──

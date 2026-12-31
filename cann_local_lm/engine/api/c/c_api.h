@@ -143,7 +143,7 @@ typedef struct {
     int max_tokens;                              ///< 0/负 = 默认上限 1024
     const CANN_LMEngine_TokenId* stop_token_ids; ///< NULL = 无
     size_t stop_token_ids_count;
-    const char* const* stop_strings; ///< NULL = 无
+    const char* const * stop_strings; ///< NULL = 无
     size_t stop_strings_count;
 } CANN_LMEngine_RequestOptions;
 
@@ -174,9 +174,59 @@ CANN_LMEngine_Status CANN_LMEngine_ExecutorCreate(const CANN_LMEngine_ModelArtif
 
 void CANN_LMEngine_ExecutorDestroy(CANN_LMEngine_Executor* executor);
 
+typedef struct {
+    bool enabled;
+    const char* verify_omc_path;
+    const char* verify_weight;
+    const char* draft_omc_path;
+    const char* draft_weight;
+    const char* context_omc_path;
+    const char* context_weight;
+    const char* context_prefill_omc_path;
+    const char* markov_w1_path;
+    const char* markov_w2_path;
+    const char* config_json_path;
+    int verify_len;
+    int spec_max_prompt;
+    int ngram_n;
+} CANN_LMEngine_SpeculativeArtifact;
+
+CANN_LMEngine_Status CANN_LMEngine_ExecutorCreateWithSpeculative(const CANN_LMEngine_ModelArtifact* artifact,
+                                                                 const CANN_LMEngine_EngineOptions* options,
+                                                                 const CANN_LMEngine_SpeculativeArtifact* speculative,
+                                                                 CANN_LMEngine_Executor** out);
+
+// Highest safe prompt-state reuse level for this loaded executor. Independent
+// of per-context policy, cache occupancy and the visual feature cache.
+typedef enum {
+    CANN_LM_ENGINE_CACHE_CAPABILITY_NONE = 0,        // Full prefill.
+    CANN_LM_ENGINE_CACHE_CAPABILITY_APPEND_ONLY = 1, // Continue at the current cursor only.
+    CANN_LM_ENGINE_CACHE_CAPABILITY_CHECKPOINT = 2,  // Restore a saved prefix, replay the suffix.
+    CANN_LM_ENGINE_CACHE_CAPABILITY_TRIMMABLE = 3    // Trim within the retained KV range.
+} CANN_LMEngine_CacheCapability;
+
+// No context required. SUCCESS with NONE is a valid result, not an API error.
+// A cache hit and zero prefill are never guaranteed.
+CANN_LMEngine_Status CANN_LMEngine_ExecutorGetCacheCapability(const CANN_LMEngine_Executor* executor,
+                                                              CANN_LMEngine_CacheCapability* out);
+
 // ────────────────────────── Context Management ──────────────────────────
 
 CANN_LMEngine_Status CANN_LMEngine_ContextCreate(CANN_LMEngine_Executor* executor, CANN_LMEngine_ContextId* out);
+// Default preserves ordinary KV reuse without opting into recurrent snapshots.
+// Disabled turns off prompt history.
+// Explicit Natural/ImageAware require supported linear-state checkpoints.
+// Adaptive is reserved (INVALID_ARGUMENT). Visual embedding caching is separate.
+typedef enum {
+    CANN_LM_ENGINE_CACHE_DEFAULT = 0,
+    CANN_LM_ENGINE_CACHE_DISABLED = 1,
+    CANN_LM_ENGINE_CACHE_NATURAL = 2,
+    CANN_LM_ENGINE_CACHE_IMAGE_AWARE = 3,
+    CANN_LM_ENGINE_CACHE_ADAPTIVE = 4
+} CANN_LMEngine_CachePolicy;
+CANN_LMEngine_Status CANN_LMEngine_ContextCreateWithCachePolicy(CANN_LMEngine_Executor* executor,
+                                                                CANN_LMEngine_CachePolicy policy,
+                                                                CANN_LMEngine_ContextId* out);
 
 CANN_LMEngine_Status CANN_LMEngine_ContextDestroy(CANN_LMEngine_Executor* executor, CANN_LMEngine_ContextId context_id);
 
@@ -195,6 +245,106 @@ CANN_LMEngine_Status CANN_LMEngine_ExecutorGenerate(CANN_LMEngine_Executor* exec
                                                     const CANN_LMEngine_SamplingParams* params,
                                                     const CANN_LMEngine_RequestOptions* options, ///< NULL = 全默认
                                                     CANN_LMEngine_Result* out);
+
+typedef struct CANN_LMEngine_Vision CANN_LMEngine_Vision;
+
+typedef struct {
+    const char* omc_path;
+    const char* weight_dir;
+} CANN_LMEngine_VisionArtifact;
+
+typedef struct {
+    CANN_LMEngine_Buffer tensors;
+    uint32_t feature_rows;
+} CANN_LMEngine_VisionCrop;
+
+/// Open an NPU-only vision graph. The artifact strings are borrowed until return.
+CANN_LMEngine_Status CANN_LMEngine_VisionCreate(const CANN_LMEngine_VisionArtifact* artifact,
+                                                CANN_LMEngine_Vision** out);
+
+/// Report the required byte count for one crop's preprocessed tensors.
+CANN_LMEngine_Status CANN_LMEngine_VisionGetInputBytes(const CANN_LMEngine_Vision* vision, size_t* out);
+
+/// The preprocessed tensor bytes follow ascending OMC input name order.
+/// Write feature_rows rows of 1024 FP16 values into caller-owned storage.
+CANN_LMEngine_Status CANN_LMEngine_VisionEncode(CANN_LMEngine_Vision* vision, const CANN_LMEngine_VisionCrop* crop,
+                                                void* features, size_t capacity);
+
+void CANN_LMEngine_VisionDestroy(CANN_LMEngine_Vision* vision);
+
+typedef enum {
+    CANN_LM_ENGINE_MODALITY_IMAGE = 0,
+    CANN_LM_ENGINE_MODALITY_AUDIO = 1,
+    CANN_LM_ENGINE_MODALITY_VIDEO = 2
+} CANN_LMEngine_ModalityTag;
+
+typedef enum { CANN_LM_ENGINE_EMBEDDING_FP32 = 0, CANN_LM_ENGINE_EMBEDDING_FP16 = 1 } CANN_LMEngine_EmbeddingDType;
+
+typedef enum {
+    CANN_LM_ENGINE_TENSOR_FP16 = 0,
+    CANN_LM_ENGINE_TENSOR_INT32 = 1,
+    CANN_LM_ENGINE_TENSOR_UINT32 = 2,
+    CANN_LM_ENGINE_TENSOR_BOOL = 3
+} CANN_LMEngine_TensorDType;
+
+typedef struct {
+    const char* name;
+    CANN_LMEngine_TensorDType dtype;
+    const int32_t* dimensions;
+    size_t rank;
+    CANN_LMEngine_Buffer data;
+} CANN_LMEngine_Tensor;
+
+typedef struct {
+    CANN_LMEngine_ModalityTag tag;
+    CANN_LMEngine_EmbeddingDType dtype;
+    CANN_LMEngine_Buffer embedding;
+} CANN_LMEngine_ModalityEmbedding;
+
+/// Whole-file identity computed by the trusted caller before decoding.
+typedef struct {
+    uint8_t sha256[32];
+    uint64_t file_size;
+} CANN_LMEngine_ImageKey;
+
+typedef struct {
+    const char* text;
+    const CANN_LMEngine_ModalityEmbedding* embeddings;
+    size_t embeddings_count;
+    /// Reserved for ABI compatibility; must be NULL / 0.
+    const void* reserved_images;
+    size_t reserved_images_count;
+    /// One UINT32 control tensor: rank-1 position_ids or rank-2 image_layout.
+    /// position_ids contains one value per token followed by the first decode position.
+    /// image_layout has shape [images, 6], in prompt order.
+    /// Rows contain thumbnail rows/cols, slice grid rows/cols, and tile rows/cols.
+    /// The last four values are zero for an unsliced image. Dimensions are in feature rows/cols.
+    /// The engine builds M-RoPE positions from its tokenized prompt and these dimensions.
+    const CANN_LMEngine_Tensor* graph_inputs;
+    size_t graph_inputs_count;
+    /// Optional source image identities in prompt order. Leave NULL/0 to use conservative reuse.
+    const CANN_LMEngine_ImageKey* image_keys;
+    size_t image_keys_count;
+} CANN_LMEngine_Prompt;
+
+/// Synchronous request using the active context. Input buffers are borrowed until return.
+/// Serialize operations on this executor, including context changes.
+CANN_LMEngine_Status CANN_LMEngine_ExecutorGenerateMultiModal(CANN_LMEngine_Executor* executor,
+                                                              const CANN_LMEngine_Prompt* prompt,
+                                                              const CANN_LMEngine_SamplingParams* params,
+                                                              const CANN_LMEngine_RequestOptions* options,
+                                                              CANN_LMEngine_Result* out);
+
+typedef struct {
+    CANN_LMEngine_StreamCallback callback;
+    void* user_data;
+} CANN_LMEngine_StreamOptions;
+
+/// Wait for generation and invoke the stream callback on emitted tokens.
+CANN_LMEngine_Status CANN_LMEngine_ExecutorGenerateTextStream(CANN_LMEngine_Executor* executor, const char* text,
+                                                              const CANN_LMEngine_RequestOptions* options,
+                                                              const CANN_LMEngine_StreamOptions* stream,
+                                                              CANN_LMEngine_Result* out);
 
 CANN_LMEngine_Status CANN_LMEngine_ExecutorGenerateAsync(CANN_LMEngine_Executor* executor, const char* prompt_text,
                                                          const CANN_LMEngine_SamplingParams* params,

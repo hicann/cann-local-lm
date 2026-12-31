@@ -1115,8 +1115,32 @@ TEST(OutputPosTest, PrefillInt32)
     EXPECT_EQ(f.pool->NextPosition(slot), 5u);
 }
 
-// 第二 chunk prefill: output_pos 仍 == chunk_len-1，不随光标平移
 // position_ids 随光标平移但 output_pos 保持 chunk 相对行号
+TEST(OutputPosTest, InternalPrefillMaskAllowsAbsentKvPositionOnlyWhenRequested)
+{
+    ASSERT_NE(MakeTensor({1}, DataType::INT32), nullptr);
+    GemmaFixture fixture;
+    SlotId slot = -1;
+    ASSERT_TRUE(fixture.pool->AllocKvSlot(&slot).ok());
+    std::vector<std::shared_ptr<ITensorBuffer>> tensors{
+        MakeTensor({4}, DataType::INT32),
+        MakeTensor({1}, DataType::INT32),
+        nullptr,
+    };
+    std::unordered_map<std::string, std::size_t> index{{"position_ids", 0}, {"output_pos", 1}};
+    EXPECT_EQ(fixture.asm_->AssemblePrefill(slot, 2, tensors, index).code, Status::INVALID_ARGUMENT);
+    index["new_kv_cache_pos"] = 2;
+    EXPECT_EQ(fixture.asm_->AssemblePrefill(slot, 2, tensors, index, {true, false}).code, Status::INVALID_ARGUMENT);
+    EXPECT_EQ(fixture.pool->TotalWritten(slot), 0u);
+
+    index.erase("new_kv_cache_pos");
+    ASSERT_TRUE(fixture.asm_->AssemblePrefill(slot, 2, tensors, index, {true, false}).ok());
+    EXPECT_EQ(ReadI32(tensors[0], 1), 1);
+    EXPECT_EQ(ReadOutputPosScalar(tensors[1], sizeof(int32_t)), 1);
+    EXPECT_EQ(fixture.pool->TotalWritten(slot), 2u);
+}
+
+// 第二 chunk prefill: output_pos 仍 == chunk_len-1，不随光标平移
 TEST(OutputPosTest, PrefillSecondChunkRelative)
 {
     UT_NEED_BACKEND();
@@ -2059,6 +2083,74 @@ TEST(SlidingPosTest, SecondChunkOverwritesStaleRows)
     const int32_t expect[6] = {6, 7, 0, 1, 2, 3}; // (6+i)%8
     for (int i = 0; i < 6; ++i)
         EXPECT_EQ(ReadI32(inputs.at("sliding_kv_pos"), i), expect[i]) << "row=" << i;
+}
+
+// Wave 4B: Incremental linear mask cache (width >= 1024) matches exact full causal mask across
+// monotonic advances and rollbacks, and >200K positions (up to 262144) assemble without int32 overflow.
+TEST(InputAssemblerTest, IncrementalLinearMaskMatchesFullFillAnd256kPositions)
+{
+    UT_NEED_BACKEND();
+    // Part A: incremental linear mask cache with width=1024, rows=4 (FLOAT32) across advance + rollback.
+    {
+        auto pool = std::make_shared<KvCachePool>(1, 1024, 1, 2, 64);
+        InputAssembler assem(pool, 1);
+        SlotId slot = -1;
+        ASSERT_TRUE(pool->AllocKvSlot(&slot).ok());
+
+        auto pos = MakeTensor({1, 4}, DataType::INT32);
+        auto npos = MakeTensor({4}, DataType::INT32);
+        auto mask = MakeTensor({1, 1, 4, 1024}, DataType::FLOAT32);
+        std::vector<std::shared_ptr<ITensorBuffer>> tensors = {pos, npos, mask};
+        const std::unordered_map<std::string, std::size_t> idx = {
+            {"position_ids", 0}, {"new_kv_cache_pos", 1}, {"attention_mask", 2}};
+
+        auto verify_mask = [&](std::size_t base_pos, std::size_t chunk_len) {
+            const auto* m = static_cast<const float*>(mask->GetData());
+            for (std::size_t r = 0; r < 4u; ++r) {
+                for (std::size_t c = 0; c < 1024u; ++c) {
+                    const bool attend = (r < chunk_len) && (c <= base_pos + r);
+                    if (attend) {
+                        ASSERT_EQ(m[r * 1024u + c], 0.0f) << "base=" << base_pos << " r=" << r << " c=" << c;
+                    } else {
+                        ASSERT_LT(m[r * 1024u + c], -1e20f) << "base=" << base_pos << " r=" << r << " c=" << c;
+                    }
+                }
+            }
+        };
+
+        // Step 1 (cold fill), Step 2 (incremental advance), Step 3 (rollback + shorter chunk), Step 4 (re-advance).
+        ASSERT_TRUE(assem.AssemblePrefill(slot, 4, tensors, idx).ok());
+        verify_mask(0, 4);
+        ASSERT_TRUE(assem.AssemblePrefill(slot, 4, tensors, idx).ok());
+        verify_mask(4, 4);
+        ASSERT_TRUE(pool->RollbackTo(slot, 2).ok());
+        ASSERT_TRUE(assem.AssemblePrefill(slot, 2, tensors, idx).ok());
+        verify_mask(2, 2);
+        ASSERT_TRUE(assem.AssemblePrefill(slot, 4, tensors, idx).ok());
+        verify_mask(4, 4);
+    }
+
+    // Part B: 256K (>200K) maskless internal-mask assembly at abs_start=210000 and near 262144 boundary.
+    {
+        auto pool = std::make_shared<KvCachePool>(1, 262144, 1, 2, 256);
+        InputAssembler assem(pool, 1);
+        SlotId slot = -1;
+        ASSERT_TRUE(pool->AllocKvSlot(&slot).ok());
+        ASSERT_TRUE(pool->Advance(slot, 210000).ok());
+
+        auto pos = MakeTensor({1, 4}, DataType::INT32);
+        auto npos = MakeTensor({4}, DataType::INT32);
+        auto out_pos = MakeTensor({1}, DataType::INT32);
+        std::vector<std::shared_ptr<ITensorBuffer>> tensors = {pos, npos, out_pos};
+        const std::unordered_map<std::string, std::size_t> idx = {
+            {"position_ids", 0}, {"new_kv_cache_pos", 1}, {"output_pos", 2}};
+        ASSERT_TRUE(assem.AssemblePrefill(slot, 4, tensors, idx, {false, /*skip_mask=*/true}).ok());
+        for (int i = 0; i < 4; ++i) {
+            EXPECT_EQ(ReadI32(pos, i), 210000 + i);
+            EXPECT_EQ(ReadI32(npos, i), 210000 + i);
+        }
+        EXPECT_EQ(ReadI32(out_pos, 0), 3);
+    }
 }
 
 } // namespace

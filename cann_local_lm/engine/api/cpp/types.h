@@ -13,6 +13,7 @@
 // ═══════════════════════════════════════════════════════════════════════════
 #pragma once
 
+#include <array>
 #include "tensor/nd_tensor_buffer.h" // ITensorBuffer（v0.12：替代旧 Tensor）
 
 #include <cstddef>
@@ -23,6 +24,12 @@
 #include <vector>
 
 namespace cann_local_lm::engine {
+// Ordered by supported prompt-history operations, independent of the context policy.
+enum class CacheCapability : uint32_t { None = 0, AppendOnly = 1, Checkpoint = 2, Trimmable = 3 };
+
+// Default keeps ordinary KV reuse. Recurrent snapshots require Natural or ImageAware.
+// The policy is fixed for the context lifetime. Adaptive is reserved and rejected.
+enum class CachePolicyMode : uint32_t { Default, Disabled, Natural, ImageAware, Adaptive };
 
 // ────────────────── 标量与别名（对外 API）──────────────────
 
@@ -35,6 +42,7 @@ enum class ModalityTag {
     Image,
     Audio,
     Video,
+    RotaryPositions, ///< Optional uint32_t positions, then the first Decode position.
     // 可扩展（不列 Unknown，未识别模态在加载期返回 Status::FAILURE 拒绝）
 };
 
@@ -54,10 +62,31 @@ struct ModalityEmbedding {
     Buffer embedding; ///< 非所有权数据视图，调用方须保证数据在 Prompt 使用期间存活
 };
 
+struct ImageGrid {
+    uint32_t rows = 0;
+    uint32_t cols = 0;
+};
+
+struct ImageLayout {
+    ImageGrid thumbnail;
+    ImageGrid slices;
+    ImageGrid tile;
+};
+
+struct ImageIdentity {
+    uint64_t size;
+    std::array<uint8_t, 32> digest;
+};
+
 /// 输入 Prompt。单段文本 + 零或多个多模态 embedding（需求 #1）。对外 API。
 struct Prompt {
-    std::string text;                          ///< 单段文本，不含多轮 chat
-    std::vector<ModalityEmbedding> embeddings; ///< 可空，纯文本时为空
+    std::string text;                                     ///< 单段文本，不含多轮 chat
+    std::vector<ModalityEmbedding> embeddings;            ///< 可空，纯文本时为空
+    std::vector<ImageLayout> image_layout{};              ///< One geometry entry per image, in prompt order.
+    std::vector<ImageIdentity> image_keys{};              ///< Optional source image keys, in the same order.
+    std::vector<std::array<int32_t, 3>> mrope_grid_thw{}; ///< Optional Qwen4 M-RoPE per-image (T, H, W).
+    std::vector<int32_t> mrope_position_ids{};            ///< Optional precomputed 3D M-RoPE [3, S] flat.
+    std::size_t mrope_position_cols = 0;                  ///< Column count S for mrope_position_ids.
 };
 
 // ────────────────── 采样参数（对外 API）──────────────────
@@ -123,6 +152,23 @@ struct ArtifactSource {
 /// 权重路径 prefill/decode 对称拆分（docs/separate_pd_weights.md §4.1）：
 /// 共用 = 两字段填同一路径；空 = 图权重不分离（逐图独立判定，
 /// 一空一非空 = 混合形态）。
+struct SpeculativeArtifact {
+    bool enabled = false;            ///< Opt-in gate; false = 100% standard autoregressive decode
+    ArtifactSource verify_omc;       ///< Single-graph parallel verify model (S=verify_len, shares KvCachePool)
+    std::string verify_weight;       ///< Verify weight dir (empty = shared/embedded)
+    std::string draft_omc;           ///< Optional DSpark draft .omc
+    std::string draft_weight;        ///< Optional DSpark draft weight dir
+    std::string context_omc;         ///< Optional DSpark context-update .omc
+    std::string context_weight;      ///< Optional DSpark context weight dir
+    std::string context_prefill_omc; ///< Optional larger-batch context prefill .omc
+    std::string markov_w1;           ///< Optional rank-256 Markov W1 FP16 table
+    std::string markov_w2;           ///< Optional rank-256 Markov W2 FP16 table
+    std::string dspark_config_json;  ///< Optional dspark_config.json path
+    int verify_len = 8;              ///< Parallel verify window S (default 8 => 7 drafts)
+    int spec_max_prompt = 0;         ///< >0: bypass speculative decode when prompt_len > spec_max_prompt
+    int ngram_n = 0;                 ///< >0: enable N-gram suffix draft lookup
+};
+
 struct ModelArtifact {
     ArtifactSource prefill_omc; ///< prefill 图位
     ArtifactSource decode_omc;  ///< decode 图位
@@ -133,6 +179,8 @@ struct ModelArtifact {
     /// false = 未配置：decode 侧 share_weights_model_id 保持 0（不绑定）；
     /// true = prefill ModelId() 绑定给 decode（docs/separate_pd_weights.md §4.2）。
     bool isEnableSharedWeight = false;
+    /// Optional native single-graph DSpark speculative decoding artifacts (disabled by default).
+    SpeculativeArtifact speculative;
 };
 
 // ────────────────── 流式回调（对外 API）──────────────────

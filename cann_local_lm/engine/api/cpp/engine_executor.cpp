@@ -25,12 +25,19 @@ public:
     /// 构造期初始化结果（init_pipeline 落笔；pipeline 级加载失败码原样透传）
     Status init_status_;
 
-    Status CreateContext(Context* out)
+    CacheCapability GetCacheCapability() const noexcept
+    {
+        return pipeline_ ? pipeline_->GetCacheCapability() : CacheCapability::None;
+    }
+    int HiddenSize() const noexcept { return pipeline_ ? pipeline_->HiddenSize() : 0; }
+    std::string ModelType() const { return pipeline_ ? pipeline_->ModelType() : std::string{}; }
+
+    Status CreateContext(Context* out, CachePolicyMode mode = CachePolicyMode::Default)
     {
         if (!pipeline_) {
             return Status::FAILURE;
         }
-        return pipeline_->CreateContext(out);
+        return pipeline_->CreateContextWithCachePolicy(out, mode);
     }
     Status DestroyContext(ContextId cid)
     {
@@ -99,11 +106,24 @@ EngineExecutor::EngineExecutor(const ModelArtifact& artifact, const EngineOption
 
 Status EngineExecutor::InitStatus() const { return impl_->init_status_; }
 
+CacheCapability EngineExecutor::GetCacheCapability() const noexcept
+{
+    return impl_ ? impl_->GetCacheCapability() : CacheCapability::None;
+}
+
+int EngineExecutor::HiddenSize() const noexcept { return impl_ ? impl_->HiddenSize() : 0; }
+
+std::string EngineExecutor::ModelType() const { return impl_ ? impl_->ModelType() : std::string{}; }
+
 EngineExecutor::~EngineExecutor() = default;
 EngineExecutor::EngineExecutor(EngineExecutor&&) noexcept = default;
 EngineExecutor& EngineExecutor::operator=(EngineExecutor&&) noexcept = default;
 
 Status EngineExecutor::CreateContext(Context* out) { return impl_->CreateContext(out); }
+Status EngineExecutor::CreateContextWithCachePolicy(Context* out, CachePolicyMode mode)
+{
+    return impl_->CreateContext(out, mode);
+}
 Status EngineExecutor::DestroyContext(ContextId cid) { return impl_->DestroyContext(cid); }
 Status EngineExecutor::SetContext(ContextId cid) { return impl_->SetContext(cid); }
 Status EngineExecutor::ConfigureContext(ContextId cid, const ContextOptions& o)

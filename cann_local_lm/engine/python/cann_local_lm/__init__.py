@@ -35,6 +35,15 @@ libcann_lm_engine.so whose architecture matches the running Python, e.g.:
 __path__ = __import__("pkgutil").extend_path(__path__, __name__)  # noqa: E501
 
 from ._enums import FinishReason, RequestStatus, Status
+from .chat_template import (
+    DEFAULT_REASONING_EFFORT,
+    SUPPORTED_REASONING_EFFORTS,
+    normalize_thinking_controls,
+    extract_tool_param_types,
+    parse_qwen4_assistant_text,
+    parse_qwen4_tool_calls,
+    render_qwen4_chat_prompt,
+)
 from ._ffi import get_library, is_library_available
 from .engine import (
     Context,
@@ -72,6 +81,14 @@ __all__ = [
     # library
     "get_library",
     "is_library_available",
+    # chat template / thinking controls
+    "DEFAULT_REASONING_EFFORT",
+    "SUPPORTED_REASONING_EFFORTS",
+    "normalize_thinking_controls",
+    "extract_tool_param_types",
+    "parse_qwen4_assistant_text",
+    "parse_qwen4_tool_calls",
+    "render_qwen4_chat_prompt",
 ]
 import os
 

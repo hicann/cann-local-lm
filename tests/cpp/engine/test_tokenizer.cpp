@@ -18,9 +18,11 @@
 // B 层真实产物测试见 ut_tokenizer_realdata.cpp（CMake 检测 tmp/ 存在才注册）。
 
 #include "core/component/tokenizer/tokenizer.h"
+#include "core/component/tokenizer/tokenizer_detail.h"
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
@@ -29,9 +31,31 @@
 #include <thread>
 #include <utility>
 #include <vector>
+#include <unistd.h>
 
 namespace cann_local_lm::engine {
 namespace {
+
+TEST(AddedTokenTest, KeepsLeftmostLongestAndPlainByteSpans)
+{
+    const std::vector<std::pair<std::string, int>> added = {{"", 0},    {"<a", 1}, {"<abc>", 2},
+                                                            {"<b>", 3}, {"词", 4}, {"词表", 5}};
+    std::vector<tokenizer_detail::AddedSegment> output;
+    const std::string text = std::string(8192, 'p') + "<abc><b>中文词表xy<a<ab";
+    tokenizer_detail::ExtractAddedTokens(text, added, &output);
+    ASSERT_EQ(output.size(), 9u);
+    EXPECT_EQ(output[0].text, std::string(8192, 'p'));
+    EXPECT_EQ(output[1].added_id, 2);
+    EXPECT_EQ(output[2].added_id, 3);
+    EXPECT_EQ(output[3].text, "中文");
+    EXPECT_EQ(output[4].added_id, 5);
+    EXPECT_EQ(output[5].text, "xy");
+    EXPECT_EQ(output[6].added_id, 1);
+    EXPECT_EQ(output[7].added_id, 1);
+    EXPECT_EQ(output[8].text, "b");
+    tokenizer_detail::ExtractAddedTokens("", added, &output);
+    EXPECT_TRUE(output.empty());
+}
 
 #ifndef TOKENIZER_FIXTURE_DIR
 #define TOKENIZER_FIXTURE_DIR "tests/fixtures/tokenizer"
@@ -50,7 +74,7 @@ TokenizerConfig PathParams(const std::string& rel)
 std::string WriteTempVocab(const std::string& content)
 {
     static int seq = 0;
-    const std::string path = "/tmp/ut_tok_vocab_" + std::to_string(++seq) + ".json";
+    const std::string path = "/tmp/ut_tok_vocab_" + std::to_string(::getpid()) + "_" + std::to_string(++seq) + ".json";
     std::ofstream f(path, std::ios::binary);
     f << content;
     return path;
@@ -76,18 +100,11 @@ std::unique_ptr<TokenizerBase> CreateOrThrow(Algorithm algo, const TokenizerConf
 
 // ── 工厂 / 自注册 / SPM 占位 ────────────────────────────────────────────────
 
-TEST(TokenizerFactoryTest, ListRegisteredContainsBpeQwenSpm)
+TEST(TokenizerFactoryTest, ListsBuiltinAlgorithms)
 {
-    // TC_004：注册集 = {BPE, Qwen, SPM}（SPM 为占位桩，同样注册）
-    auto algos = TokenizerFactory::list_registered();
-    ASSERT_EQ(algos.size(), 3u);
-    bool has_bpe = false, has_qwen = false, has_spm = false;
-    for (const auto a : algos) {
-        has_bpe = has_bpe || a == Algorithm::BPE;
-        has_qwen = has_qwen || a == Algorithm::Qwen;
-        has_spm = has_spm || a == Algorithm::SPM;
-    }
-    EXPECT_TRUE(has_bpe && has_qwen && has_spm);
+    const auto algos = TokenizerFactory::list_registered();
+    const std::vector<Algorithm> expected = {Algorithm::BPE, Algorithm::Qwen, Algorithm::MiniCPM, Algorithm::SPM};
+    EXPECT_TRUE(std::is_permutation(algos.begin(), algos.end(), expected.begin(), expected.end()));
 }
 
 TEST(TokenizerFactoryTest, CreateUnknownAlgorithmReturnsInvalidArgument)
@@ -232,6 +249,20 @@ TEST(QwenTokenizerTest, GoldenIdsMatchOracleFixture)
 TEST(BPETokenizerTest, GoldenIdsMatchOracleFixture)
 {
     RunGoldenComparison(Algorithm::BPE, "bpe_fixture_tokenizer.json", "bpe_fixture_golden.json");
+}
+
+TEST(MiniCPMTokenizerTest, MultilingualTextRoundTrips)
+{
+    auto tok = CreateOrThrow(Algorithm::MiniCPM, PathParams("qwen_fixture_tokenizer.json"));
+    ASSERT_NE(tok, nullptr);
+    const std::string text = "We're at 123456. 中文\r\nمرحبا!";
+    EncodeOptions options;
+    options.add_special_tokens = false;
+    std::vector<int> ids;
+    ASSERT_TRUE(tok->encode(text, options, &ids).ok());
+    std::string decoded;
+    ASSERT_TRUE(tok->decode(ids, DecodeOptions{}, &decoded).ok());
+    EXPECT_EQ(decoded, text);
 }
 
 TEST(QwenTokenizerTest, AddedTokenExtractedBeforePretokenize)
@@ -582,6 +613,28 @@ TEST(QwenTokenizerTest, OutOfVocabMapsToConfiguredUnk)
     EXPECT_FALSE(ids.empty());
 }
 
+TEST(QwenTokenizerTest, RepeatedPiecesPreserveIdsAcrossAddedTokens)
+{
+    auto tok = CreateOrThrow(Algorithm::Qwen, PathParams("qwen_fixture_tokenizer.json"));
+    EncodeOptions opts;
+    opts.add_special_tokens = false;
+    std::string text = "Hello";
+    std::vector<int> expected{329};
+    for (int i = 0; i < 256; ++i) {
+        text += " world";
+        expected.push_back(309);
+    }
+    text += "<|endoftext|>";
+    expected.push_back(420);
+    for (int i = 0; i < 128; ++i) {
+        text += "你好世界";
+        expected.insert(expected.end(), {419, 234});
+    }
+    std::vector<int> ids;
+    ASSERT_TRUE(tok->encode(text, opts, &ids).ok());
+    EXPECT_EQ(ids, expected);
+}
+
 // ── TC_301：同实例多线程并发只读 encode（结果与串行一致）────────────────────
 
 TEST(QwenTokenizerTest, ConcurrentEncodeMatchesSerial)
@@ -744,6 +797,37 @@ TEST(QwenTokenizerTest, MetaSpecialTokensSymmetricRoundTrip)
     std::string stripped; // 默认 skip：900 剥离
     ASSERT_TRUE(tok->decode(ids, DecodeOptions{}, &stripped).ok());
     EXPECT_EQ(stripped, "hello");
+}
+
+TEST(QwenTokenizerTest, HandWrittenPretokEdgeCasesRoundTripExact)
+{
+    class ExposedQwenTokenizer final : public QwenTokenizer {
+    public:
+        using QwenTokenizer::Pretokenize;
+        using QwenTokenizer::QwenTokenizer;
+    };
+    Status st = Status::SUCCESS;
+    ExposedQwenTokenizer tok(PathParams("qwen_fixture_tokenizer.json"), &st);
+    ASSERT_TRUE(st.ok());
+
+    EXPECT_EQ(
+        tok.Pretokenize("it's we're I've I'm he'll she'd isn't x'something x'S 'something"),
+        (std::vector<std::string>{"it", "'s",   " we", "'re", " I", "'ve",      " I", "'m", " he", "'ll",      " she",
+                                  "'d", " isn", "'t",  " x",  "'s", "omething", " x", "'S", " '",  "something"}));
+    EXPECT_EQ(tok.Pretokenize("a\xC3\xBC ba\xC3\xBC  a\xC3\xBC"),
+              (std::vector<std::string>{"a\xC3\xBC", " ba", "\xC3\xBC", " ", " a", "\xC3\xBC"}));
+    EXPECT_EQ(tok.Pretokenize("  \n\r  \n   x   123\t4\r\n !! \r\n\r\n  "),
+              (std::vector<std::string>{"  \n\r  \n", "  ", " x", "  ", " ", "1", "2", "3", "\t", "4", "\r\n", " !!",
+                                        " \r\n\r\n", "  "}));
+
+    EncodeOptions opts;
+    opts.add_special_tokens = false;
+    const std::string long_zh = std::string("你好世界！测试长段落。") + std::string(120, 'a') + "  \r\n  12345";
+    std::vector<int> ids;
+    ASSERT_TRUE(tok.encode(long_zh, opts, &ids).ok());
+    std::string decoded;
+    ASSERT_TRUE(tok.decode(ids, DecodeOptions{}, &decoded).ok());
+    EXPECT_EQ(decoded, long_zh);
 }
 
 } // namespace

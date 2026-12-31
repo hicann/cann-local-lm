@@ -19,6 +19,7 @@
 #include "utils/data_type_utils.h" // DataTypeName（gemma4 mask/output_pos dtype 校验日志）
 
 #include <algorithm>
+#include <array>
 #include <cfloat>
 #include <cstdint>
 #include <cstring>
@@ -53,8 +54,8 @@ void write_i32(const std::shared_ptr<ITensorBuffer>& t, const std::vector<int32_
 /// dtype 防线 + 显式容量校验，禁止 min 截断——om 图逐行按 new_kv_cache_pos[row]
 /// scatter 写 KV（input tensors 跨 Forward 复用），截断 = 尾行保残值被当 KV 写入位，
 /// 带病运行必覆写真实 KV / 越界写。宁拒勿错（与 WriteBoolMask 同拒绝口径）。
-Status WritePosValues(const std::shared_ptr<ITensorBuffer>& t, const std::vector<int32_t>& values,
-                      bool requireFullBuffer = false)
+Status WritePosValuesRaw(const std::shared_ptr<ITensorBuffer>& t, const int32_t* data, std::size_t count,
+                         bool requireFullBuffer = false)
 {
     if (!t || !t->GetData()) {
         return Status::INVALID_STATE;
@@ -64,16 +65,22 @@ Status WritePosValues(const std::shared_ptr<ITensorBuffer>& t, const std::vector
         CANN_LLM_LOGE("assembler.pos: pos slot dtype must be INT32, got %s", DataTypeName(dt));
         return Status::INVALID_ARGUMENT;
     }
-    const std::size_t need = values.size() * sizeof(int32_t);
+    const std::size_t need = count * sizeof(int32_t);
     if (t->GetSize() < need || (requireFullBuffer && t->GetSize() != need)) {
         CANN_LLM_LOGE("assembler.pos: pos slot capacity %zu bytes does not fit %zu values (%zu bytes)", t->GetSize(),
-                      values.size(), need);
+                      count, need);
         return Status::INVALID_ARGUMENT;
     }
-    if (need != 0 && memcpy_s(t->GetData(), t->GetSize(), values.data(), need) != EOK) {
+    if (need != 0 && memcpy_s(t->GetData(), t->GetSize(), data, need) != EOK) {
         return Status::FAILURE;
     }
     return Status::SUCCESS;
+}
+
+Status WritePosValues(const std::shared_ptr<ITensorBuffer>& t, const std::vector<int32_t>& values,
+                      bool requireFullBuffer = false)
+{
+    return WritePosValuesRaw(t, values.data(), values.size(), requireFullBuffer);
 }
 
 /// bool mask 写入映射环（sliding_kv_seq_dim_rebind D5）：
@@ -131,51 +138,64 @@ struct MaskGeometry {
 };
 
 template <typename T>
+void FillMaskRowTyped(T* row, int32_t q, const MaskGeometry& geometry, const KvCachePool* pool)
+{
+    const auto width = geometry.width;
+    const bool banded = (geometry.window > 0) && (static_cast<std::size_t>(geometry.window) <= width);
+    const T block_val = MaskTraits<T>::Block();
+    const T attend_val = MaskTraits<T>::Attend();
+    if (q < 0) {
+        std::fill(row, row + width, block_val);
+        return;
+    }
+    const std::size_t q_pos = static_cast<std::size_t>(q);
+    if (!banded && q_pos >= width - 1) {
+        std::fill(row, row + width, attend_val);
+        return;
+    }
+    if (!banded && geometry.ring == MaskRing::Anchored &&
+        (!pool || (pool->MapSlot(0) == 0 && pool->MapSlot(q_pos) == q_pos))) {
+        std::fill(row, row + q_pos + 1, attend_val);
+        std::fill(row + q_pos + 1, row + width, block_val);
+        return;
+    }
+    std::fill(row, row + width, block_val);
+    const int32_t lo = banded ? std::max<int32_t>(0, q - geometry.window + 1) : 0;
+    for (int32_t j = lo; j <= q; ++j) {
+        const std::size_t slot = (geometry.ring == MaskRing::Sliding) ?
+                                     static_cast<std::size_t>(j) % width :
+                                     (pool ? pool->MapSlot(static_cast<std::size_t>(j)) : static_cast<std::size_t>(j));
+        row[slot] = attend_val;
+    }
+}
+
+template <typename T>
 Status WriteMaskTyped(const std::shared_ptr<ITensorBuffer>& t, const std::vector<int32_t>& q_abs,
                       const MaskGeometry& geometry, const KvCachePool* pool)
 {
     const auto& [rows, width, window, ring] = geometry;
+    static_cast<void>(window);
+    static_cast<void>(ring);
     if (!t || !t->GetData() || width == 0) {
         return Status::INVALID_STATE;
     }
     constexpr std::size_t ELEM = MaskTraits<T>::ELEM;
     const std::size_t expect = rows * width * ELEM;
     if (t->GetSize() != expect) {
-        CANN_LLM_LOGE("assembler.mask: size mismatch "
-                      "(rows=%zu × width=%zu × %zu bytes = %zu, got %zu)",
-                      rows, width, ELEM, expect, t->GetSize());
+        CANN_LLM_LOGE("assembler.mask: size mismatch (rows=%zu x width=%zu x %zu bytes = %zu, got %zu)", rows, width,
+                      ELEM, expect, t->GetSize());
         return Status::INVALID_ARGUMENT;
     }
     if (q_abs.size() > rows) {
         CANN_LLM_LOGE("assembler.mask: valid rows %zu > slot rows %zu", q_abs.size(), rows);
         return Status::INVALID_ARGUMENT;
     }
-    // 防御复验：分带窗口须不超列宽（新契 width=C=W+P 恒 > window=W、旧契
-    // width=kv_max 承载 window=W——sliding_kv_seq_dim_rebind D5）。window >
-    // width 照抄旧退化口径（banded=false 全因果），不静默错窗。
-    const bool banded = (window > 0) && (static_cast<std::size_t>(window) <= width);
     auto* base = static_cast<T*>(t->GetData());
-    const T block_val = MaskTraits<T>::Block();
-    const T attend_val = MaskTraits<T>::Attend();
-    std::fill(base, base + rows * width, block_val); // 屏蔽；padding 行由此保持
+    if (q_abs.size() < rows) {
+        std::fill(base + q_abs.size() * width, base + rows * width, MaskTraits<T>::Block());
+    }
     for (std::size_t r = 0; r < q_abs.size(); ++r) {
-        const int32_t q = q_abs[r];
-        if (q < 0) {
-            continue; // 防御：负绝对位（不可达）不 attend
-        }
-        T* row = base + r * width;
-        if (!banded && static_cast<std::size_t>(q) >= width - 1) {
-            // 逻辑位集覆盖全环（绕回满圈 / 全因果长序列）：整行全 attend，短路
-            std::fill(row, row + width, attend_val);
-            continue;
-        }
-        const int32_t lo = banded ? std::max<int32_t>(0, q - window + 1) : 0;
-        for (int32_t j = lo; j <= q; ++j) {
-            const std::size_t slot = (ring == MaskRing::Sliding) ? static_cast<std::size_t>(j) % width :
-                                                                   (pool ? pool->MapSlot(static_cast<std::size_t>(j)) :
-                                                                           static_cast<std::size_t>(j));
-            row[slot] = attend_val; // attend（逻辑位→物理槽）
-        }
+        FillMaskRowTyped(base + r * width, q_abs[r], geometry, pool);
     }
     return Status::SUCCESS;
 }
@@ -184,6 +204,113 @@ Status WriteMaskTyped(const std::shared_ptr<ITensorBuffer>& t, const std::vector
 /// WriteMaskTyped 实例化。新增 dtype 只在此 switch 加一个 case（R1）。
 /// BOOL/INT8 共用 uint8_t 实例化（INT8 WARN 同旧路径）；FLOAT16 走 fp16_t
 /// 软件类型（data_type_utils.h）；未列出 dtype → INVALID_ARGUMENT。
+struct LinearMaskUpdateParams {
+    const std::vector<int32_t>* q_abs = nullptr;
+    const std::vector<int32_t>* prev_q = nullptr;
+    std::size_t rows = 0;
+    std::size_t width = 0;
+    std::size_t prev_valid_rows = 0;
+};
+
+std::size_t ClampMaskEnd(int32_t q, std::size_t width) noexcept
+{
+    return (q < 0) ? 0u : std::min<std::size_t>(static_cast<std::size_t>(q) + 1u, width);
+}
+
+template <typename T>
+bool VerifyLinearMaskSentinel(const T* base, const LinearMaskUpdateParams& p)
+{
+    const auto& prev_q = *p.prev_q;
+    if (p.prev_valid_rows == 0 || prev_q.empty() || prev_q[0] < 0) {
+        return true;
+    }
+    const T attend_val = MaskTraits<T>::Attend();
+    const T block_val = MaskTraits<T>::Block();
+    const std::size_t pq0 = std::min<std::size_t>(static_cast<std::size_t>(prev_q[0]), p.width - 1u);
+    if (std::memcmp(&base[0], &attend_val, sizeof(T)) != 0) {
+        return false;
+    }
+    return pq0 + 1u >= p.width || std::memcmp(&base[p.width - 1u], &block_val, sizeof(T)) == 0;
+}
+
+template <typename T>
+bool TryUpdateLinearMaskIncremental(const std::shared_ptr<ITensorBuffer>& t, const LinearMaskUpdateParams& p)
+{
+    constexpr std::size_t ELEM = MaskTraits<T>::ELEM;
+    if (!t || !t->GetData() || !p.q_abs || !p.prev_q || t->GetSize() != p.rows * p.width * ELEM) {
+        return false;
+    }
+    const auto& q_abs = *p.q_abs;
+    const auto& prev_q = *p.prev_q;
+    if (q_abs.size() > p.rows) {
+        return false;
+    }
+    auto* base = static_cast<T*>(t->GetData());
+    if (!VerifyLinearMaskSentinel(base, p)) {
+        return false;
+    }
+    const T attend_val = MaskTraits<T>::Attend();
+    const T block_val = MaskTraits<T>::Block();
+    for (std::size_t r = 0; r < q_abs.size(); ++r) {
+        T* row = base + r * p.width;
+        const std::size_t cur_end = ClampMaskEnd(q_abs[r], p.width);
+        const std::size_t prev_end = (r < p.prev_valid_rows && r < prev_q.size()) ? ClampMaskEnd(prev_q[r], p.width) :
+                                                                                    0u;
+        if (cur_end > prev_end) {
+            std::fill(row + prev_end, row + cur_end, attend_val);
+        } else if (cur_end < prev_end) {
+            std::fill(row + cur_end, row + prev_end, block_val);
+        }
+    }
+    for (std::size_t r = q_abs.size(); r < p.prev_valid_rows; ++r) {
+        if (r < prev_q.size() && prev_q[r] >= 0) {
+            const std::size_t prev_end = ClampMaskEnd(prev_q[r], p.width);
+            std::fill(base + r * p.width, base + r * p.width + prev_end, block_val);
+        }
+    }
+    return true;
+}
+
+bool TryDispatchLinearMaskIncremental(DataType dt, const std::shared_ptr<ITensorBuffer>& mask,
+                                      const LinearMaskUpdateParams& params)
+{
+    switch (dt) {
+        case DataType::BOOL:
+        case DataType::INT8:
+            return TryUpdateLinearMaskIncremental<uint8_t>(mask, params);
+        case DataType::FLOAT32:
+            return TryUpdateLinearMaskIncremental<float>(mask, params);
+        case DataType::FLOAT16:
+            return TryUpdateLinearMaskIncremental<fp16_t>(mask, params);
+        default:
+            return false;
+    }
+}
+
+bool IsSupportedMaskDtype(DataType dt) noexcept
+{
+    return dt == DataType::BOOL || dt == DataType::INT8 || dt == DataType::FLOAT32 || dt == DataType::FLOAT16;
+}
+
+bool IsLinearMaskEligible(const std::shared_ptr<ITensorBuffer>& full_mask, const std::vector<int32_t>& logPositions,
+                          std::size_t rows, std::size_t kvMax, const KvCachePool* pool)
+{
+    if (kvMax < 1024u || rows > 16u || logPositions.empty() || !full_mask || full_mask->GetData() == nullptr) {
+        return false;
+    }
+    int32_t max_q = -1;
+    for (int32_t q : logPositions) {
+        if (q < 0) {
+            return false;
+        }
+        if (q > max_q) {
+            max_q = q;
+        }
+    }
+    const std::size_t mq = static_cast<std::size_t>(max_q);
+    return mq < kvMax && (!pool || (pool->MapSlot(0) == 0 && pool->MapSlot(mq) == mq));
+}
+
 Status WriteMask(const std::shared_ptr<ITensorBuffer>& t, const std::vector<int32_t>& q_abs,
                  const MaskGeometry& geometry, const KvCachePool* pool)
 {
@@ -211,23 +338,169 @@ Status WriteMask(const std::shared_ptr<ITensorBuffer>& t, const std::vector<int3
     }
 }
 
-/// mask 工位模式（docs/mask_fill.md §5.4）：按三个工位名在场情况分派。
-enum class MaskMode {
-    FloatSingle, ///< 旧路径：单 attention_mask（float，qwen）
-    GemmaBool,   ///< gemma4：mask_full + mask_sliding（bool）
-    Invalid,     ///< 都缺 / 只有其一 / 三者并存 → INVALID_ARGUMENT
+struct TreeMaskIncrementalHint {
+    bool active = false;
+    std::size_t prev_prefix = 0;
+    std::size_t prev_dirty_end = 0;
+    std::size_t prev_valid_rows = 0;
 };
 
-MaskMode DetectMaskMode(std::ptrdiff_t idx_attn, std::ptrdiff_t idx_full, std::ptrdiff_t idx_sliding)
+struct TreeMaskParams {
+    std::size_t abs_start = 0;
+    std::size_t num_nodes = 0;
+    const std::vector<int32_t>* parents = nullptr;
+    MaskGeometry geom{};
+    TreeMaskIncrementalHint inc{};
+};
+
+template <typename T>
+void FillTreeRowAncestors(T* row, std::size_t r, const TreeMaskParams& tp, const KvCachePool* pool)
+{
+    const T attend_val = MaskTraits<T>::Attend();
+    const std::size_t width = tp.geom.width;
+    const bool banded = (tp.geom.window > 0) && (static_cast<std::size_t>(tp.geom.window) <= width);
+    const std::size_t prefix_lo = (banded && tp.abs_start > static_cast<std::size_t>(tp.geom.window)) ?
+                                      (tp.abs_start - static_cast<std::size_t>(tp.geom.window)) :
+                                      0U;
+    for (std::size_t j = prefix_lo; j < tp.abs_start; ++j) {
+        const std::size_t col = (tp.geom.ring == MaskRing::Sliding) ? (j % width) : (pool ? pool->MapSlot(j) : j);
+        if (col < width) {
+            row[col] = attend_val;
+        }
+    }
+    int32_t cur = static_cast<int32_t>(r);
+    std::size_t guard = 0;
+    while (cur >= 0 && static_cast<std::size_t>(cur) < tp.num_nodes && guard < tp.num_nodes) {
+        const std::size_t logical = tp.abs_start + static_cast<std::size_t>(cur);
+        const std::size_t col = (tp.geom.ring == MaskRing::Sliding) ? (logical % width) :
+                                                                      (pool ? pool->MapSlot(logical) : logical);
+        if (col < width) {
+            row[col] = attend_val;
+        }
+        cur = (*tp.parents)[static_cast<std::size_t>(cur)];
+        ++guard;
+    }
+}
+
+template <typename T>
+void FillLinearTreeMaskRows(T* base, const TreeMaskParams& tp)
+{
+    const std::size_t width = tp.geom.width;
+    const T attend_val = MaskTraits<T>::Attend();
+    const T block_val = MaskTraits<T>::Block();
+    if (tp.inc.active) {
+        const std::size_t clear_hi = std::min(width, std::max(tp.inc.prev_dirty_end, tp.abs_start + tp.num_nodes));
+        for (std::size_t r = tp.num_nodes; r < tp.inc.prev_valid_rows; ++r) {
+            T* row = base + r * width;
+            std::fill(row, row + std::min(width, tp.inc.prev_dirty_end), block_val);
+        }
+        for (std::size_t r = 0; r < tp.num_nodes; ++r) {
+            T* row = base + r * width;
+            const std::size_t pref_lo = (r < tp.inc.prev_valid_rows) ? tp.inc.prev_prefix : 0U;
+            if (tp.abs_start > pref_lo) {
+                std::fill(row + pref_lo, row + tp.abs_start, attend_val);
+            }
+            if (clear_hi > tp.abs_start) {
+                std::fill(row + tp.abs_start, row + clear_hi, block_val);
+            }
+            int32_t cur = static_cast<int32_t>(r);
+            std::size_t guard = 0;
+            while (cur >= 0 && static_cast<std::size_t>(cur) < tp.num_nodes && guard < tp.num_nodes) {
+                row[tp.abs_start + static_cast<std::size_t>(cur)] = attend_val;
+                cur = (*tp.parents)[static_cast<std::size_t>(cur)];
+                ++guard;
+            }
+        }
+        return;
+    }
+    if (tp.num_nodes < tp.geom.rows) {
+        std::fill(base + tp.num_nodes * width, base + tp.geom.rows * width, block_val);
+    }
+    for (std::size_t r = 0; r < tp.num_nodes; ++r) {
+        T* row = base + r * width;
+        if (tp.abs_start > 0) {
+            std::fill(row, row + tp.abs_start, attend_val);
+        }
+        std::fill(row + tp.abs_start, row + width, block_val);
+        int32_t cur = static_cast<int32_t>(r);
+        std::size_t guard = 0;
+        while (cur >= 0 && static_cast<std::size_t>(cur) < tp.num_nodes && guard < tp.num_nodes) {
+            row[tp.abs_start + static_cast<std::size_t>(cur)] = attend_val;
+            cur = (*tp.parents)[static_cast<std::size_t>(cur)];
+            ++guard;
+        }
+    }
+}
+
+template <typename T>
+Status WriteTreeMaskTyped(const std::shared_ptr<ITensorBuffer>& t, const TreeMaskParams& tp, const KvCachePool* pool)
+{
+    if (!t || !t->GetData() || tp.geom.width == 0 || !tp.parents) {
+        return Status::INVALID_STATE;
+    }
+    const std::size_t width = tp.geom.width;
+    constexpr std::size_t ELEM = MaskTraits<T>::ELEM;
+    const std::size_t expect = tp.geom.rows * width * ELEM;
+    if (t->GetSize() != expect || tp.num_nodes > tp.geom.rows || tp.parents->size() < tp.num_nodes) {
+        return Status::INVALID_ARGUMENT;
+    }
+    auto* base = static_cast<T*>(t->GetData());
+    const bool banded = (tp.geom.window > 0) && (static_cast<std::size_t>(tp.geom.window) <= width);
+    const std::size_t end_logical = (tp.num_nodes > 0) ? (tp.abs_start + tp.num_nodes - 1) : tp.abs_start;
+    const bool linear_slots = !banded && tp.geom.ring == MaskRing::Anchored && (end_logical < width) &&
+                              (!pool || (pool->MapSlot(0) == 0 && pool->MapSlot(end_logical) == end_logical));
+    if (linear_slots) {
+        FillLinearTreeMaskRows(base, tp);
+        return Status::SUCCESS;
+    }
+    std::fill(base, base + tp.geom.rows * width, MaskTraits<T>::Block());
+    for (std::size_t r = 0; r < tp.num_nodes; ++r) {
+        FillTreeRowAncestors(base + r * width, r, tp, pool);
+    }
+    return Status::SUCCESS;
+}
+
+Status WriteTreeMask(const std::shared_ptr<ITensorBuffer>& t, const TreeMaskParams& tp, const KvCachePool* pool)
+{
+    if (!t || !t->GetData() || tp.geom.width == 0) {
+        return Status::INVALID_STATE;
+    }
+    const DataType dt = t->GetTensorDesc().dataType;
+    switch (dt) {
+        case DataType::BOOL:
+        case DataType::INT8:
+            return WriteTreeMaskTyped<uint8_t>(t, tp, pool);
+        case DataType::FLOAT32:
+            return WriteTreeMaskTyped<float>(t, tp, pool);
+        case DataType::FLOAT16:
+            return WriteTreeMaskTyped<fp16_t>(t, tp, pool);
+        default:
+            return Status::INVALID_ARGUMENT;
+    }
+}
+
+/// mask 工位模式（docs/mask_fill.md §5.4）：按三个工位名在场情况分派。
+enum class MaskMode {
+    FloatSingle,     ///< 旧路径：单 attention_mask（float，qwen）
+    DualBoolSliding, ///< gemma4：mask_full + mask_sliding（bool）
+    None,            ///< 无 mask 工位（如 QSA 256K 省去 512 MiB attention_mask 的图，仅 skip_mask 允许）
+    Invalid,         ///< 都缺（未允许无 mask）/ 只有其一 / 三者并存 → INVALID_ARGUMENT
+};
+
+MaskMode DetectMaskMode(std::ptrdiff_t idx_attn, std::ptrdiff_t idx_full, std::ptrdiff_t idx_sliding,
+                        bool allowMaskless = false)
 {
     const bool has_attn = idx_attn >= 0;
     const bool has_full = idx_full >= 0;
     const bool has_sliding = idx_sliding >= 0;
+    if (allowMaskless && !has_attn && !has_full && !has_sliding) {
+        return MaskMode::None;
+    }
     if (has_attn && !has_full && !has_sliding) {
         return MaskMode::FloatSingle;
     }
     if (!has_attn && has_full && has_sliding) {
-        return MaskMode::GemmaBool;
+        return MaskMode::DualBoolSliding;
     }
     return MaskMode::Invalid;
 }
@@ -287,7 +560,7 @@ Status FillOutputPos(const std::vector<std::shared_ptr<ITensorBuffer>>& tensors,
 /// WriteFloatMask 复验严格相等）。
 std::ptrdiff_t PickMaskSlot(MaskMode mode, std::ptrdiff_t idx_full, std::ptrdiff_t idx_attn)
 {
-    return mode == MaskMode::GemmaBool ? idx_full : idx_attn;
+    return mode == MaskMode::DualBoolSliding ? idx_full : idx_attn;
 }
 
 /// mask 元素步长（字节）：按工位 dtype 单源推导（R5，替代旧按 MaskMode 间接
@@ -371,10 +644,27 @@ InputAssembler::InputAssembler(std::shared_ptr<KvCachePool> pool, int max_batch_
 struct InputAssembler::GraphInputs {
     MaskMode mode = MaskMode::Invalid;
     std::shared_ptr<ITensorBuffer> position;
+    std::shared_ptr<ITensorBuffer> rotary;
     std::shared_ptr<ITensorBuffer> newPosition;
     std::shared_ptr<ITensorBuffer> fullMask;
     std::shared_ptr<ITensorBuffer> slidingMask;
+    bool internalMask = false;
 };
+
+std::size_t InputAssembler::InferGraphRows(const GraphInputs& graph) noexcept
+{
+    if (graph.position) {
+        return graph.position->GetSize() / sizeof(int32_t);
+    }
+    if (graph.newPosition) {
+        return graph.newPosition->GetSize() / sizeof(int32_t);
+    }
+    if (graph.rotary) {
+        constexpr std::size_t kRotaryRowBytes = 128u * sizeof(uint16_t);
+        return graph.rotary->GetSize() / kRotaryRowBytes;
+    }
+    return 0;
+}
 
 struct InputAssembler::PrefillGeometry {
     std::size_t abs_start;
@@ -384,123 +674,235 @@ struct InputAssembler::PrefillGeometry {
     bool repeatLastRow;
 };
 
-Status InputAssembler::ResolveGraphInputs(const TensorList& tensors, const TensorIndex& index, const char* phase,
-                                          GraphInputs& graph)
+Status InputAssembler::ValidateInternalMaskInputs(const std::shared_ptr<ITensorBuffer>& position,
+                                                  const std::shared_ptr<ITensorBuffer>& rotary,
+                                                  const std::shared_ptr<ITensorBuffer>& output)
 {
-    const auto pos = find_index(index, "position_ids");
-    const auto newPos = find_index(index, "new_kv_cache_pos");
-    const auto attention = find_index(index, "attention_mask");
-    const auto full = find_index(index, "mask_full");
-    const auto sliding = find_index(index, "mask_sliding");
-    if (pos < 0 || newPos < 0) {
-        CANN_LLM_LOGE("executor.assemble.%s: missing input slot(s) (position_ids=%d, new_kv_cache_pos=%d)", phase,
-                      static_cast<int>(pos), static_cast<int>(newPos));
+    if (!output || output->GetTensorDesc().dataType != DataType::INT32 || output->GetSize() != sizeof(int32_t)) {
         return Status::INVALID_ARGUMENT;
     }
-    graph.mode = DetectMaskMode(attention, full, sliding);
-    if (graph.mode == MaskMode::Invalid) {
-        CANN_LLM_LOGE("executor.assemble.%s: invalid mask slots (attention_mask=%d, mask_full=%d, "
-                      "mask_sliding=%d; need exactly one of: attention_mask | mask_full+mask_sliding)",
-                      phase, static_cast<int>(attention), static_cast<int>(full), static_cast<int>(sliding));
+    if (position) {
+        if (position->GetTensorDesc().dataType != DataType::INT32) {
+            return Status::INVALID_ARGUMENT;
+        }
+        return Status::SUCCESS;
+    }
+    constexpr std::size_t kRotaryRowBytes = 128u * sizeof(uint16_t);
+    if (!rotary || rotary->GetTensorDesc().dataType != DataType::FLOAT16 || rotary->GetSize() == 0 ||
+        rotary->GetSize() % kRotaryRowBytes != 0) {
         return Status::INVALID_ARGUMENT;
+    }
+    return Status::SUCCESS;
+}
+
+struct InputAssembler::ResolveOptions {
+    const char* phase = "";
+    bool allow_missing_kv_pos = false;
+    bool allow_maskless = false;
+};
+
+struct InputAssembler::SlotIndices {
+    std::ptrdiff_t pos = -1;
+    std::ptrdiff_t rotary = -1;
+    std::ptrdiff_t newPos = -1;
+    std::ptrdiff_t attention = -1;
+    std::ptrdiff_t full = -1;
+    std::ptrdiff_t sliding = -1;
+    std::ptrdiff_t output = -1;
+};
+
+Status InputAssembler::ResolveGraphRows(const GraphInputs& graph, std::size_t kvMax, bool allowInternalMask,
+                                        std::size_t* outRows)
+{
+    if ((allowInternalMask && graph.internalMask) || graph.mode == MaskMode::None) {
+        *outRows = InferGraphRows(graph);
+        return (*outRows == 0) ? Status::INVALID_STATE : Status::SUCCESS;
+    }
+    if (!graph.fullMask) {
+        return Status::INVALID_STATE;
+    }
+    *outRows = graph.fullMask->GetSize() / (kvMax * ElemSize(graph.mode, graph.fullMask->GetTensorDesc().dataType));
+    return Status::SUCCESS;
+}
+
+Status InputAssembler::BindPositionSlots(const TensorList& tensors, const SlotIndices& slots,
+                                         const ResolveOptions& opts, GraphInputs& graph)
+{
+    const auto hasValidTensor = [&tensors](std::ptrdiff_t i) {
+        return i >= 0 && static_cast<std::size_t>(i) < tensors.size() && tensors[i] != nullptr;
+    };
+    const bool hasRotary = hasValidTensor(slots.rotary);
+    const bool posOk = (slots.pos < 0) ? hasRotary : hasValidTensor(slots.pos);
+    const bool newPosOk = (slots.newPos < 0) ? opts.allow_missing_kv_pos : hasValidTensor(slots.newPos);
+    if (!posOk || !newPosOk) {
+        CANN_LLM_LOGE("executor.assemble.%s: slot index out of range (tensors=%zu)", opts.phase, tensors.size());
+        return Status::INVALID_ARGUMENT;
+    }
+    graph.position = slots.pos >= 0 ? tensors[slots.pos] : nullptr;
+    graph.rotary = hasRotary ? tensors[slots.rotary] : nullptr;
+    graph.newPosition = slots.newPos >= 0 ? tensors[slots.newPos] : nullptr;
+    return Status::SUCCESS;
+}
+
+Status InputAssembler::BindMaskSlots(const TensorList& tensors, const SlotIndices& slots, const ResolveOptions& opts,
+                                     GraphInputs& graph)
+{
+    if (graph.mode == MaskMode::None) {
+        return Status::SUCCESS;
     }
     const auto validIndex = [&tensors](std::ptrdiff_t i) {
         return i >= 0 && static_cast<std::size_t>(i) < tensors.size();
     };
-    const auto mainMask = PickMaskSlot(graph.mode, full, attention);
-    if (!validIndex(pos) || !validIndex(newPos) || !validIndex(mainMask) ||
-        (graph.mode == MaskMode::GemmaBool && !validIndex(sliding))) {
-        CANN_LLM_LOGE("executor.assemble.%s: slot index out of range (tensors=%zu)", phase, tensors.size());
+    const auto mainMask = PickMaskSlot(graph.mode, slots.full, slots.attention);
+    if (!validIndex(graph.internalMask ? slots.output : mainMask) ||
+        (graph.mode == MaskMode::DualBoolSliding && !validIndex(slots.sliding))) {
+        CANN_LLM_LOGE("executor.assemble.%s: slot index out of range (tensors=%zu)", opts.phase, tensors.size());
         return Status::INVALID_ARGUMENT;
     }
-    graph.position = tensors[pos];
-    graph.newPosition = tensors[newPos];
+    if (graph.internalMask) {
+        return ValidateInternalMaskInputs(graph.position, graph.rotary, tensors[slots.output]);
+    }
     graph.fullMask = tensors[mainMask];
-    if (graph.mode == MaskMode::GemmaBool) {
-        graph.slidingMask = tensors[sliding];
+    if (graph.mode == MaskMode::DualBoolSliding) {
+        graph.slidingMask = tensors[slots.sliding];
     }
     return Status::SUCCESS;
+}
+
+Status InputAssembler::ResolveGraphInputs(const TensorList& tensors, const TensorIndex& index,
+                                          const ResolveOptions& opts, GraphInputs& graph)
+{
+    const SlotIndices slots{find_index(index, "position_ids"),     find_index(index, "rotary_cos_sin"),
+                            find_index(index, "new_kv_cache_pos"), find_index(index, "attention_mask"),
+                            find_index(index, "mask_full"),        find_index(index, "mask_sliding"),
+                            find_index(index, "output_pos")};
+    graph.internalMask = std::strcmp(opts.phase, "prefill") == 0 && slots.attention < 0 && slots.full < 0 &&
+                         slots.sliding < 0 && slots.output >= 0;
+    graph.mode = DetectMaskMode(slots.attention, slots.full, slots.sliding, opts.allow_maskless && !graph.internalMask);
+    if (graph.mode == MaskMode::Invalid && !graph.internalMask) {
+        CANN_LLM_LOGE("executor.assemble.%s: invalid mask slots (attention_mask=%d, mask_full=%d, "
+                      "mask_sliding=%d; need exactly one of: attention_mask | mask_full+mask_sliding)",
+                      opts.phase, static_cast<int>(slots.attention), static_cast<int>(slots.full),
+                      static_cast<int>(slots.sliding));
+        return Status::INVALID_ARGUMENT;
+    }
+    if (const Status st = BindPositionSlots(tensors, slots, opts, graph); !st.ok()) {
+        return st;
+    }
+    return BindMaskSlots(tensors, slots, opts, graph);
+}
+
+Status InputAssembler::WritePositionPair(const GraphInputs& graph, const int32_t* pos, const int32_t* npos,
+                                         std::size_t rows)
+{
+    const Status pos_status = graph.position ? WritePosValuesRaw(graph.position, pos, rows, true) : Status::SUCCESS;
+    return (pos_status.ok() && graph.newPosition) ? WritePosValuesRaw(graph.newPosition, npos, rows, true) : pos_status;
+}
+
+Status InputAssembler::FillDualBoolPrefillPositions(const GraphInputs& graph, const PrefillGeometry& geometry)
+{
+    // position_ids / new_kv_cache_pos 全行确定性填充（P0，Python 标杆 run_gemma4_gen.py build_prefill）
+    const auto& [abs_start, rows, chunk_len, kv_max, repeatLastRow] = geometry;
+    static_cast<void>(repeatLastRow);
+    std::vector<int32_t> pos_values(rows);
+    const std::size_t last_real_slot = pool_->MapSlot(abs_start + chunk_len - 1);
+    bool clamped = false;
+    for (std::size_t i = 0; i < rows; ++i) {
+        std::size_t p = pool_->MapSlot(abs_start + i); // 尾行续 arange（环形）
+        if (i >= chunk_len && p == last_real_slot) {
+            p = last_real_slot;
+            clamped = true;
+        }
+        pos_values[i] = static_cast<int32_t>(p);
+    }
+    if (clamped) {
+        CANN_LLM_LOGW("executor.assemble.prefill: ring width < padding rows (kv_max=%zu, rows=%zu, chunk_len=%zu)",
+                      kv_max, rows, chunk_len);
+    }
+    return WritePositionPair(graph, pos_values.data(), pos_values.data(), rows);
 }
 
 Status InputAssembler::FillPrefillPositions(const GraphInputs& graph, const PrefillGeometry& geometry)
 {
-    const auto& [abs_start, rows, chunk_len, kv_max, repeatLastRow] = geometry;
-    if (graph.mode == MaskMode::GemmaBool) {
-        // position_ids / new_kv_cache_pos 全行确定性填充（P0，Python 标杆
-        // run_gemma4_gen.py build_prefill：arange(start_pos, start_pos+seq) 一行
-        // 不遗——input_tensors_ 跨 Forward 复用，图逐行按 new_kv_cache_pos[row]
-        // scatter 写 KV，尾行残值 = 上一 chunk/请求的写入位 → 覆写本请求前面的
-        // 真实 KV / 越界写）。
-        //   - 真实行 [0, chunk_len)：position_ids = 绝对位 abs_start+i（R4）；
-        //     new_kv_cache_pos = MapSlot(abs_start+i)（物理槽，环形跳变合法值，
-        //     f4a0d60 全行确定性重写防线下无残值）。
-        //   - padding 行 [chunk_len, rows)：续 arange（MapSlot 环形）落圆环
-        //     未来未写位，后续真实写入前被 mask 不可达、写入时即被覆盖。
-        // 错位配置（kv_max 非 rows 整倍数，abs_start+rows 绝对值越 kv_max）：
-        // 尾值 clamp 到 MapSlot(abs_start+chunk_len-1)（本块末真实写位；多行
-        // 同位互写无实害）+ WARN。
-        std::vector<int32_t> pos_values(rows);
-        const std::size_t last_real_slot = pool_->MapSlot(abs_start + chunk_len - 1);
-        bool clamped = false;
-        for (std::size_t i = 0; i < rows; ++i) {
-            std::size_t p = pool_->MapSlot(abs_start + i); // 尾行续 arange（环形）
-            if (i >= chunk_len && p == last_real_slot) {
-                // 绕回小环且 ring 宽 < rows-chunk_len：padding 覆满一圈后首槽
-                // 重新对上末真实写位 → clamp 防砸（ring ≥ rows-chunk_len 的常
-                // 规配置天然不触发）。
-                p = last_real_slot;
-                clamped = true;
-            }
-            pos_values[i] = static_cast<int32_t>(p);
-        }
-        if (clamped) {
-            CANN_LLM_LOGW("executor.assemble.prefill: ring width < padding rows (kv_max=%zu, "
-                          "rows=%zu, chunk_len=%zu) — padding tail clamped to last real slot "
-                          "%zu",
-                          kv_max, rows, chunk_len, last_real_slot);
-        }
-        Status pos_status = WritePosValues(graph.position, pos_values, true);
-        if (!pos_status.ok()) {
-            return pos_status;
-        }
-        pos_status = WritePosValues(graph.newPosition, pos_values, true);
-        if (!pos_status.ok()) {
-            return pos_status;
-        }
-    } else {
-        // Float graphs use absolute RoPE positions and physical KV slots.
-        // Use masked-off future slots when available. With a full cache, padding
-        // repeats the final real row so duplicate scatter writes have identical values.
-        std::vector<int32_t> pos_values(rows);
-        std::vector<int32_t> npos_values(rows);
-        for (std::size_t i = 0; i < rows; ++i) {
-            const auto abs = abs_start + i;
-            auto pos = abs;
-            if (i >= chunk_len) {
-                pos = repeatLastRow ? abs_start + chunk_len - 1 : std::min(abs, kv_max - 1);
-            }
-            pos_values[i] = static_cast<int32_t>(pos);
-            npos_values[i] = static_cast<int32_t>(pool_->MapSlot(pos));
-        }
-        Status pos_status = WritePosValues(graph.position, pos_values, true);
-        if (!pos_status.ok()) {
-            return pos_status;
-        }
-        return WritePosValues(graph.newPosition, npos_values, true);
+    if (graph.mode == MaskMode::DualBoolSliding) {
+        return FillDualBoolPrefillPositions(graph, geometry);
     }
+    const auto fillArrays = [this, &geometry](int32_t* pos_out, int32_t* npos_out) {
+        for (std::size_t i = 0; i < geometry.rows; ++i) {
+            const auto abs = geometry.abs_start + i;
+            const auto pos = (i < geometry.chunk_len) ?
+                                 abs :
+                                 (geometry.repeatLastRow ? geometry.abs_start + geometry.chunk_len - 1 :
+                                                           std::min(abs, geometry.kv_max - 1));
+            pos_out[i] = static_cast<int32_t>(pos);
+            npos_out[i] = static_cast<int32_t>(pool_->MapSlot(pos));
+        }
+    };
+    if (geometry.rows <= 16u) {
+        std::array<int32_t, 16> pos_stack{};
+        std::array<int32_t, 16> npos_stack{};
+        fillArrays(pos_stack.data(), npos_stack.data());
+        return WritePositionPair(graph, pos_stack.data(), npos_stack.data(), geometry.rows);
+    }
+    std::vector<int32_t> pos_values(geometry.rows);
+    std::vector<int32_t> npos_values(geometry.rows);
+    fillArrays(pos_values.data(), npos_values.data());
+    return WritePositionPair(graph, pos_values.data(), npos_values.data(), geometry.rows);
+}
 
-    return Status::SUCCESS;
+bool InputAssembler::TryIncrementalLinearMask(const std::shared_ptr<ITensorBuffer>& mask,
+                                              const std::vector<int32_t>& logPositions, std::size_t rows,
+                                              std::size_t kvMax)
+{
+    const DataType full_dt = mask ? mask->GetTensorDesc().dataType : DataType::FLOAT32;
+    if (cached_linear_mask_buf_.lock() != mask || cached_linear_mask_rows_ != rows ||
+        cached_linear_mask_width_ != kvMax || cached_linear_mask_dtype_ != full_dt) {
+        return false;
+    }
+    const LinearMaskUpdateParams params{&logPositions, &cached_linear_mask_q_, rows, kvMax,
+                                        cached_linear_mask_valid_rows_};
+    return TryDispatchLinearMaskIncremental(full_dt, mask, params);
+}
+
+void InputAssembler::UpdateLinearMaskCache(const std::shared_ptr<ITensorBuffer>& mask,
+                                           const std::vector<int32_t>& logPositions, std::size_t rows,
+                                           std::size_t kvMax)
+{
+    const DataType full_dt = mask ? mask->GetTensorDesc().dataType : DataType::FLOAT32;
+    if (!IsSupportedMaskDtype(full_dt)) {
+        InvalidateLinearMaskCache();
+        return;
+    }
+    cached_linear_mask_buf_ = mask;
+    cached_linear_mask_rows_ = rows;
+    cached_linear_mask_width_ = kvMax;
+    cached_linear_mask_valid_rows_ = logPositions.size();
+    cached_linear_mask_dtype_ = full_dt;
+    cached_linear_mask_q_ = logPositions;
 }
 
 Status InputAssembler::FillMasks(const GraphInputs& graph, const std::vector<int32_t>& logPositions, std::size_t rows,
-                                 std::size_t kvMax)
+                                 std::size_t kvMax, bool skipMask)
 {
-    if (graph.mode == MaskMode::GemmaBool && sliding_window_ == 0 && !warned_window_) {
+    if (graph.mode == MaskMode::None || (skipMask && graph.mode == MaskMode::FloatSingle)) {
+        return Status::SUCCESS;
+    }
+    if (graph.mode == MaskMode::DualBoolSliding && sliding_window_ == 0 && !warned_window_) {
         warned_window_ = true;
         CANN_LLM_LOGW("assembler.mask: graph has mask_sliding slot but sliding_window=0 "
                       "(meta_json missing?) — sliding layers degrade to full causal");
     }
-    const auto status = WriteMask(graph.fullMask, logPositions, {rows, kvMax, 0, MaskRing::Anchored}, pool_.get());
+    const bool linear_slots = IsLinearMaskEligible(graph.fullMask, logPositions, rows, kvMax, pool_.get());
+    Status status = Status::SUCCESS;
+    const bool updated_inc = linear_slots && TryIncrementalLinearMask(graph.fullMask, logPositions, rows, kvMax);
+    if (!updated_inc) {
+        status = WriteMask(graph.fullMask, logPositions, {rows, kvMax, 0, MaskRing::Anchored}, pool_.get());
+    }
+    if (status.ok() && linear_slots) {
+        UpdateLinearMaskCache(graph.fullMask, logPositions, rows, kvMax);
+    } else {
+        InvalidateLinearMaskCache();
+    }
     if (!status.ok() || graph.mode == MaskMode::FloatSingle) {
         return status;
     }
@@ -524,7 +926,7 @@ Status InputAssembler::FillPrefillSliding(const TensorList& tensors, const Tenso
 Status InputAssembler::FillDecodePositions(const GraphInputs& graph, const std::vector<std::size_t>& absPos,
                                            const std::vector<std::size_t>& cursors, std::size_t rows)
 {
-    const bool gemma = graph.mode == MaskMode::GemmaBool;
+    const bool gemma = graph.mode == MaskMode::DualBoolSliding;
     const auto usedRows = gemma ? rows : absPos.size();
     std::vector<int32_t> positions(usedRows);
     std::vector<int32_t> writePositions(usedRows);
@@ -534,12 +936,16 @@ Status InputAssembler::FillDecodePositions(const GraphInputs& graph, const std::
         writePositions[i] = static_cast<int32_t>(cursors[index]);
     }
     if (!gemma) {
-        write_i32(graph.position, positions);
-        write_i32(graph.newPosition, writePositions);
+        if (graph.position) {
+            write_i32(graph.position, positions);
+        }
+        if (graph.newPosition) {
+            write_i32(graph.newPosition, writePositions);
+        }
         return Status::SUCCESS;
     }
-    const auto status = WritePosValues(graph.position, positions);
-    return status.ok() ? WritePosValues(graph.newPosition, writePositions) : status;
+    const auto status = graph.position ? WritePosValues(graph.position, positions) : Status::SUCCESS;
+    return (status.ok() && graph.newPosition) ? WritePosValues(graph.newPosition, writePositions) : status;
 }
 
 Status InputAssembler::FillDecodeSliding(const TensorList& tensors, const TensorIndex& index,
@@ -579,11 +985,11 @@ Status InputAssembler::RepeatFloatPrefillInputs(const TensorList& tensors, const
 {
     // Copy the same attention row and token or embeddings as well as positions.
     // This keeps every duplicate row's computation identical to the last real row.
-    constexpr const char* rowInputs[] = {
+    constexpr const char* ROW_INPUTS[] = {
         "attention_mask",    "input_ids",          kEmbedSlotName,         kEmbedSlotAlias,
         kEmbedScaleSlotName, kEmbedScaleSlotAlias, kTokenIdentitySlotName, kTokenIdentityScaleSlotName,
         "sliding_kv_pos"};
-    for (auto name : rowInputs) {
+    for (auto name : ROW_INPUTS) {
         const auto i = index.find(name);
         if (i == index.end()) {
             continue;
@@ -599,17 +1005,184 @@ Status InputAssembler::RepeatFloatPrefillInputs(const TensorList& tensors, const
     return Status::SUCCESS;
 }
 
-Status InputAssembler::AssemblePrefill(SlotId slot, std::size_t chunk_len, TensorList& tensors,
-                                       const TensorIndex& name_index)
+Status InputAssembler::AssembleVerify(SlotId slot, std::size_t verify_len, TensorList& tensors,
+                                      const TensorIndex& name_index, bool allow_missing_kv_pos)
 {
+    InvalidateTreeMaskCache();
     if (!pool_) {
         return Status::INVALID_STATE;
     }
-    if (slot < 0 || chunk_len == 0) {
+    if (slot < 0 || verify_len == 0) {
         return Status::INVALID_ARGUMENT;
     }
     GraphInputs graph;
-    if (const auto status = ResolveGraphInputs(tensors, name_index, "prefill", graph); !status.ok()) {
+    if (const auto st = ResolveGraphInputs(tensors, name_index, {"verify", allow_missing_kv_pos, false}, graph);
+        !st.ok()) {
+        return st;
+    }
+    const std::size_t abs_start = pool_->TotalWritten(slot);
+    const std::size_t kv_max = static_cast<std::size_t>(pool_->kv_cache_max_len());
+    if (kv_max == 0 || !graph.fullMask) {
+        return kv_max == 0 ? Status::FAILURE : Status::INVALID_STATE;
+    }
+    const std::size_t rows = graph.fullMask->GetSize() /
+                             (kv_max * ElemSize(graph.mode, graph.fullMask->GetTensorDesc().dataType));
+    if (rows < verify_len) {
+        return Status::INVALID_ARGUMENT;
+    }
+    const PrefillGeometry geom{abs_start, rows, verify_len, kv_max, false};
+    if (const auto st = FillPrefillPositions(graph, geom); !st.ok()) {
+        return st;
+    }
+    if (const auto st = FillPrefillSliding(tensors, name_index, geom); !st.ok()) {
+        return st;
+    }
+    if (const auto st = FillPrefillMasks(graph, geom); !st.ok()) {
+        return st;
+    }
+    return FillOutputPos(tensors, name_index, 0);
+}
+
+Status InputAssembler::FillTreePositions(const GraphInputs& graph, const TreeVerifySpec& spec,
+                                         const PrefillGeometry& geometry)
+{
+    int32_t max_depth = 0;
+    for (std::size_t i = 0; i < spec.verify_len; ++i) {
+        if ((*spec.tree_depths)[i] > max_depth) {
+            max_depth = (*spec.tree_depths)[i];
+        }
+    }
+    std::vector<int32_t> pos_values(geometry.rows);
+    std::vector<int32_t> npos_values(geometry.rows);
+    for (std::size_t i = 0; i < geometry.rows; ++i) {
+        const std::size_t raw_pos = (i < spec.verify_len) ?
+                                        (geometry.abs_start +
+                                         static_cast<std::size_t>(std::max<int32_t>(0, (*spec.tree_depths)[i]))) :
+                                        (geometry.abs_start + static_cast<std::size_t>(max_depth + 1) +
+                                         (i - spec.verify_len));
+        pos_values[i] = static_cast<int32_t>(std::min(raw_pos, geometry.kv_max - 1));
+        npos_values[i] = static_cast<int32_t>(pool_->MapSlot(std::min(geometry.abs_start + i, geometry.kv_max - 1)));
+    }
+    const Status pos_st = graph.position ? WritePosValues(graph.position, pos_values, true) : Status::SUCCESS;
+    return (pos_st.ok() && graph.newPosition) ? WritePosValues(graph.newPosition, npos_values, true) : pos_st;
+}
+
+Status InputAssembler::FillTreeMasks(const GraphInputs& graph, const TreeVerifySpec& spec,
+                                     const PrefillGeometry& geometry)
+{
+    TreeMaskIncrementalHint hint{};
+    const bool single_anchored = (graph.mode == MaskMode::FloatSingle) && (spec.verify_len > 0) &&
+                                 (geometry.abs_start + spec.verify_len <= geometry.kv_max) &&
+                                 (!pool_ ||
+                                  (pool_->MapSlot(0) == 0 && pool_->MapSlot(geometry.abs_start + spec.verify_len - 1) ==
+                                                                 geometry.abs_start + spec.verify_len - 1));
+    if (single_anchored && graph.fullMask) {
+        const auto prev_buf = cached_tree_mask_buf_.lock();
+        if (prev_buf == graph.fullMask && cached_tree_mask_rows_ == geometry.rows &&
+            geometry.abs_start >= cached_tree_mask_clean_prefix_ && cached_tree_mask_dirty_end_ <= geometry.kv_max &&
+            cached_tree_mask_valid_rows_ <= geometry.rows) {
+            hint.active = true;
+            hint.prev_prefix = cached_tree_mask_clean_prefix_;
+            hint.prev_dirty_end = cached_tree_mask_dirty_end_;
+            hint.prev_valid_rows = cached_tree_mask_valid_rows_;
+        }
+    }
+    const TreeMaskParams full_tp{geometry.abs_start, spec.verify_len, spec.tree_parents,
+                                 MaskGeometry{geometry.rows, geometry.kv_max, 0, MaskRing::Anchored}, hint};
+    const Status st = WriteTreeMask(graph.fullMask, full_tp, pool_.get());
+    if (st.ok() && single_anchored && graph.fullMask) {
+        cached_tree_mask_buf_ = graph.fullMask;
+        cached_tree_mask_clean_prefix_ = geometry.abs_start;
+        cached_tree_mask_dirty_end_ = geometry.abs_start + spec.verify_len;
+        cached_tree_mask_rows_ = geometry.rows;
+        cached_tree_mask_valid_rows_ = spec.verify_len;
+    } else {
+        InvalidateTreeMaskCache();
+    }
+    if (!st.ok() || graph.mode == MaskMode::FloatSingle) {
+        return st;
+    }
+    const bool use_sliding = sw_head_dim_ > 0;
+    const std::size_t width = use_sliding ? SlidingLayerWidth(sliding_window_, prefill_max_) : geometry.kv_max;
+    const MaskRing ring = use_sliding ? MaskRing::Sliding : MaskRing::Anchored;
+    const TreeMaskParams slide_tp{geometry.abs_start,
+                                  spec.verify_len,
+                                  spec.tree_parents,
+                                  MaskGeometry{geometry.rows, width, sliding_window_, ring},
+                                  {}};
+    return WriteTreeMask(graph.slidingMask, slide_tp, pool_.get());
+}
+
+Status InputAssembler::AssembleVerifyTree(const TreeVerifySpec& spec, TensorList& tensors,
+                                          const TensorIndex& name_index)
+{
+    InvalidateLinearMaskCache();
+    if (!pool_) {
+        return Status::INVALID_STATE;
+    }
+    if (spec.slot < 0 || spec.verify_len == 0 || !spec.tree_parents || !spec.tree_depths ||
+        spec.tree_parents->size() < spec.verify_len || spec.tree_depths->size() < spec.verify_len) {
+        return Status::INVALID_ARGUMENT;
+    }
+    GraphInputs graph;
+    if (const auto st = ResolveGraphInputs(tensors, name_index, {"verify_tree", spec.allow_missing_kv_pos, false},
+                                           graph);
+        !st.ok()) {
+        return st;
+    }
+    const std::size_t abs_start = pool_->TotalWritten(spec.slot);
+    const std::size_t kv_max = static_cast<std::size_t>(pool_->kv_cache_max_len());
+    if (kv_max == 0 || !graph.fullMask) {
+        return kv_max == 0 ? Status::FAILURE : Status::INVALID_STATE;
+    }
+    const std::size_t rows = graph.fullMask->GetSize() /
+                             (kv_max * ElemSize(graph.mode, graph.fullMask->GetTensorDesc().dataType));
+    if (rows < spec.verify_len) {
+        return Status::INVALID_ARGUMENT;
+    }
+    const PrefillGeometry geom{abs_start, rows, spec.verify_len, kv_max, false};
+    if (const auto st = FillTreePositions(graph, spec, geom); !st.ok()) {
+        return st;
+    }
+    if (const auto st = FillPrefillSliding(tensors, name_index, geom); !st.ok()) {
+        return st;
+    }
+    if (const auto st = FillTreeMasks(graph, spec, geom); !st.ok()) {
+        return st;
+    }
+    return FillOutputPos(tensors, name_index, 0);
+}
+
+Status InputAssembler::FillPrefillStep(const GraphInputs& graph, TensorList& tensors, const TensorIndex& name_index,
+                                       const PrefillGeometry& geometry, bool skip_mask)
+{
+    if (const Status st = FillPrefillPositions(graph, geometry); !st.ok()) {
+        return st;
+    }
+    if (const Status st = FillPrefillSliding(tensors, name_index, geometry); !st.ok()) {
+        return st;
+    }
+    if (const Status st = FillPrefillMasks(graph, geometry, skip_mask); !st.ok()) {
+        return st;
+    }
+    if (geometry.repeatLastRow) {
+        if (const Status st = RepeatFloatPrefillInputs(tensors, name_index, geometry); !st.ok()) {
+            return st;
+        }
+    }
+    return FillOutputPos(tensors, name_index, static_cast<std::int64_t>(geometry.chunk_len - 1));
+}
+
+Status InputAssembler::AssemblePrefill(SlotId slot, std::size_t chunk_len, TensorList& tensors,
+                                       const TensorIndex& name_index, PrefillAssembleFlags flags)
+{
+    InvalidateTreeMaskCache();
+    if (!pool_ || slot < 0 || chunk_len == 0) {
+        return pool_ ? Status::INVALID_ARGUMENT : Status::INVALID_STATE;
+    }
+    GraphInputs graph;
+    const ResolveOptions opts{"prefill", flags.allow_missing_kv_pos, flags.skip_mask};
+    if (const auto status = ResolveGraphInputs(tensors, name_index, opts, graph); !status.ok()) {
         return status;
     }
     const auto absStart = pool_->TotalWritten(slot);
@@ -618,11 +1191,10 @@ Status InputAssembler::AssemblePrefill(SlotId slot, std::size_t chunk_len, Tenso
         CANN_LLM_LOGE("executor.assemble.prefill: empty KV capacity (slot=%d)", static_cast<int>(slot));
         return Status::FAILURE;
     }
-    if (!graph.fullMask) {
-        return Status::INVALID_STATE;
+    std::size_t rows = 0;
+    if (const auto status = ResolveGraphRows(graph, kvMax, true, &rows); !status.ok()) {
+        return status;
     }
-    const auto rows = graph.fullMask->GetSize() /
-                      (kvMax * ElemSize(graph.mode, graph.fullMask->GetTensorDesc().dataType));
     if (rows < chunk_len) {
         CANN_LLM_LOGE("executor.assemble.prefill: mask rows=%zu < chunk_len=%zu (kv_max=%zu)", rows, chunk_len, kvMax);
         return Status::INVALID_ARGUMENT;
@@ -630,34 +1202,20 @@ Status InputAssembler::AssemblePrefill(SlotId slot, std::size_t chunk_len, Tenso
     const bool repeatLastRow = graph.mode == MaskMode::FloatSingle && rows > chunk_len &&
                                (absStart >= kvMax || chunk_len >= kvMax - absStart);
     const PrefillGeometry geometry{absStart, rows, chunk_len, kvMax, repeatLastRow};
-    if (const auto status = FillPrefillPositions(graph, geometry); !status.ok()) {
-        return status;
-    }
-    if (const auto status = FillPrefillSliding(tensors, name_index, geometry); !status.ok()) {
-        return status;
-    }
-    if (const auto status = FillPrefillMasks(graph, geometry); !status.ok()) {
-        return status;
-    }
-    if (repeatLastRow) {
-        if (const auto status = RepeatFloatPrefillInputs(tensors, name_index, geometry); !status.ok()) {
-            return status;
-        }
-    }
-    if (const auto status = FillOutputPos(tensors, name_index, static_cast<std::int64_t>(chunk_len - 1));
-        !status.ok()) {
-        return status;
-    }
-    return AdvanceSlot(slot, chunk_len, "prefill");
+    const Status status = FillPrefillStep(graph, tensors, name_index, geometry, flags.skip_mask);
+    return status.ok() ? AdvanceSlot(slot, chunk_len, "prefill") : status;
 }
 
-Status InputAssembler::FillPrefillMasks(const GraphInputs& graph, const PrefillGeometry& geometry)
+Status InputAssembler::FillPrefillMasks(const GraphInputs& graph, const PrefillGeometry& geometry, bool skipMask)
 {
+    if (graph.internalMask || graph.mode == MaskMode::None || (skipMask && graph.mode == MaskMode::FloatSingle)) {
+        return Status::SUCCESS;
+    }
     std::vector<int32_t> positions(geometry.chunk_len);
     for (std::size_t i = 0; i < positions.size(); ++i) {
         positions[i] = static_cast<int32_t>(geometry.abs_start + i);
     }
-    return FillMasks(graph, positions, geometry.rows, geometry.kv_max);
+    return FillMasks(graph, positions, geometry.rows, geometry.kv_max, skipMask);
 }
 
 Status InputAssembler::AdvanceSlot(SlotId slot, std::size_t count, const char* phase)
@@ -674,11 +1232,13 @@ struct InputAssembler::DecodeGeometry {
     std::size_t kvMax;
     std::vector<std::size_t> absPos;
     std::vector<std::size_t> cursors;
+    bool skipMask = false;
 };
 
 Status InputAssembler::AssembleDecode(const std::vector<SlotId>& slots, TensorList& tensors,
-                                      const TensorIndex& name_index)
+                                      const TensorIndex& name_index, bool allow_missing_kv_pos, bool skip_mask)
 {
+    InvalidateTreeMaskCache();
     if (!pool_) {
         return Status::INVALID_STATE;
     }
@@ -686,7 +1246,8 @@ Status InputAssembler::AssembleDecode(const std::vector<SlotId>& slots, TensorLi
         return Status::INVALID_ARGUMENT;
     }
     GraphInputs graph;
-    if (const auto status = ResolveGraphInputs(tensors, name_index, "decode", graph); !status.ok()) {
+    const ResolveOptions opts{"decode", allow_missing_kv_pos, skip_mask};
+    if (const auto status = ResolveGraphInputs(tensors, name_index, opts, graph); !status.ok()) {
         return status;
     }
     const auto kvMax = static_cast<std::size_t>(pool_->kv_cache_max_len());
@@ -699,23 +1260,23 @@ Status InputAssembler::AssembleDecode(const std::vector<SlotId>& slots, TensorLi
         absPos[i] = pool_->TotalWritten(slots[i]);
         cursors[i] = pool_->NextPosition(slots[i]);
     }
-    return FillDecodeGraph(slots, tensors, name_index, graph, {kvMax, std::move(absPos), std::move(cursors)});
+    return FillDecodeGraph(slots, tensors, name_index, graph,
+                           {kvMax, std::move(absPos), std::move(cursors), skip_mask});
 }
 
 Status InputAssembler::FillDecodeGraph(const std::vector<SlotId>& slots, const TensorList& tensors,
                                        const TensorIndex& index, const GraphInputs& graph,
                                        const DecodeGeometry& geometry)
 {
-    const auto& [kvMax, absPos, cursors] = geometry;
+    const auto& [kvMax, absPos, cursors, skipMask] = geometry;
     if (kvMax == 0) {
         CANN_LLM_LOGE("executor.assemble.decode: empty KV capacity");
         return Status::FAILURE;
     }
-    if (!graph.fullMask) {
-        return Status::INVALID_STATE;
+    std::size_t rows = 0;
+    if (const auto status = ResolveGraphRows(graph, kvMax, false, &rows); !status.ok()) {
+        return status;
     }
-    const auto rows = graph.fullMask->GetSize() /
-                      (kvMax * ElemSize(graph.mode, graph.fullMask->GetTensorDesc().dataType));
     if (rows < slots.size()) {
         CANN_LLM_LOGE("executor.assemble.decode: mask rows=%zu < batch=%zu (kv_max=%zu)", rows, slots.size(), kvMax);
         return Status::INVALID_ARGUMENT;
@@ -726,9 +1287,11 @@ Status InputAssembler::FillDecodeGraph(const std::vector<SlotId>& slots, const T
     if (const auto status = FillDecodeSliding(tensors, index, absPos, rows); !status.ok()) {
         return status;
     }
-    const std::vector<int32_t> logPositions(absPos.begin(), absPos.end());
-    if (const auto status = FillMasks(graph, logPositions, rows, kvMax); !status.ok()) {
-        return status;
+    if (graph.mode != MaskMode::None && !(skipMask && graph.mode == MaskMode::FloatSingle)) {
+        const std::vector<int32_t> logPositions(absPos.begin(), absPos.end());
+        if (const auto status = FillMasks(graph, logPositions, rows, kvMax, skipMask); !status.ok()) {
+            return status;
+        }
     }
     if (const auto status = FillOutputPos(tensors, index, 0); !status.ok()) {
         return status;

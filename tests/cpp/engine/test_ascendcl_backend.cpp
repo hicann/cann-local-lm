@@ -33,6 +33,20 @@ TEST(AscendCLBackendTest, RejectsUnsupportedShapesAndUnloadedModels)
     EXPECT_NE(manager->Run(empty, empty), SUCCESS);
 }
 
+TEST(AscendCLBackendTest, RejectsSnapshotTransfersOnUnallocatedStorage)
+{
+    auto tensor = std::make_shared<AclTensor>(NDTensorDesc{}, sizeof(float));
+    float data = 0.0F;
+    EXPECT_EQ(ReadStateTensorBuffer(*tensor, &data, sizeof(data)), INVALID_PARAM);
+    EXPECT_EQ(WriteStateTensorBuffer(*tensor, &data, sizeof(data)), INVALID_PARAM);
+    EXPECT_EQ(PrepareDeviceResidentKv(tensor), UNSUPPORTED);
+    EXPECT_EQ(InvalidateTensorRangeForCpuRead(tensor, 1, sizeof(data)), INVALID_PARAM);
+    EXPECT_EQ(SyncTensorForCpuRead(tensor), UNSUPPORTED);
+    EXPECT_FALSE(TensorsShareBacking(tensor, std::make_shared<AclTensor>(NDTensorDesc{}, sizeof(float))));
+    EXPECT_TRUE(TensorsShareBacking(tensor, tensor));
+    EXPECT_EQ(ResolveKv35Mode("dynamic", 1, 262144, false), Kv35Mode::Off);
+}
+
 TEST(AscendCLBackendTest, DeviceStateIsOpaqueAndZeroedOnDevice)
 {
     const char* enabled = std::getenv("CANN_LM_TEST_ASCENDCL_DEVICE");
@@ -97,6 +111,40 @@ TEST(AscendCLBackendTest, LinearStateUsesSeparateBanksAndResetsOnlyTheSelectedLa
             ACL_SUCCESS);
         EXPECT_EQ(host, (std::array<uint16_t, 4>{0xffff, 0xffff, 0, 0}));
     }
+}
+
+TEST(AscendCLBackendTest, SnapshotFollowsCommittedBankAndPreservesOtherLanes)
+{
+    const char* enabled = std::getenv("CANN_LM_TEST_ASCENDCL_DEVICE");
+    if (!enabled || std::string(enabled) != "1") {
+        GTEST_SKIP();
+    }
+    using cann_local_lm::engine::LinearStatePool;
+    LinearStatePool pool({"linear_attention"});
+    NDTensorDesc desc;
+    desc.dataType = DataType::BFLOAT16;
+    desc.dims = {2, 2};
+    ASSERT_TRUE(pool.EnsureStateTensor(0, LinearStatePool::StateKind::Conv, desc).ok());
+    auto tensor = std::dynamic_pointer_cast<AclTensor>(pool.ConvTensor(0));
+    ASSERT_NE(tensor, nullptr);
+    const std::array<uint16_t, 4> first{1, 2, 3, 4};
+    const std::array<uint16_t, 4> second{5, 6, 7, 8};
+    ASSERT_EQ(WriteStateTensorBuffer(*tensor, first.data(), sizeof(first)), SUCCESS);
+    std::array<uint16_t, 2> saved{};
+    ASSERT_EQ(pool.SnapshotBytes(true), sizeof(saved));
+    ASSERT_TRUE(pool.SaveSnapshot(saved.data(), sizeof(saved), true).ok());
+    EXPECT_EQ(saved, (std::array<uint16_t, 2>{1, 2}));
+    tensor->Commit();
+    ASSERT_EQ(WriteStateTensorBuffer(*tensor, second.data(), sizeof(second)), SUCCESS);
+    ASSERT_TRUE(pool.RestoreSnapshot(saved.data(), sizeof(saved), true).ok());
+    std::array<uint16_t, 4> actual{};
+    ASSERT_EQ(ReadStateTensorBuffer(*tensor, actual.data(), sizeof(actual)), SUCCESS);
+    EXPECT_EQ(actual, (std::array<uint16_t, 4>{1, 2, 7, 8}));
+    tensor->Commit();
+    ASSERT_EQ(ReadStateTensorBuffer(*tensor, actual.data(), sizeof(actual)), SUCCESS);
+    EXPECT_EQ(actual, first);
+    EXPECT_EQ(WriteStateTensorBuffer(*tensor, first.data(), sizeof(first) + 1), INVALID_PARAM);
+    EXPECT_EQ(ReadStateTensorBuffer(*tensor, actual.data(), sizeof(actual) + 1), INVALID_PARAM);
 }
 
 TEST(AscendCLBackendTest, RecreatingContextsBalancesTheCallersRuntimeReference)

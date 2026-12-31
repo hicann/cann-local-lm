@@ -73,6 +73,21 @@ target_link_libraries(golden_verify PRIVATE cann_lm_engine nlohmann_json::nlohma
 target_include_directories(golden_verify PRIVATE ${ENGINE_INCLUDE_DIR} ${ENGINE_BACKEND_INCLUDES})
 target_compile_options(golden_verify PRIVATE -Wall -Wextra -Wpedantic)
 
+add_executable(cann_lm_server smoke/cann_lm_server.cpp)
+target_link_libraries(cann_lm_server PRIVATE cann_lm_engine nlohmann_json::nlohmann_json)
+target_include_directories(cann_lm_server PRIVATE ${ENGINE_INCLUDE_DIR} ${ENGINE_BACKEND_INCLUDES})
+target_compile_options(cann_lm_server PRIVATE
+    -Wall -Wextra -Wpedantic
+    $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:-O3>
+)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+    target_compile_options(cann_lm_server PRIVATE -march=armv8.2-a+fp16+dotprod)
+endif()
+set_target_properties(cann_lm_server PROPERTIES
+    BUILD_RPATH "$ORIGIN"
+    INSTALL_RPATH "$ORIGIN"
+)
+
 # ── bbit: 黑盒集成测试 ──
 add_executable(bbit bbit/bbit.cpp)
 target_link_libraries(bbit PRIVATE cann_lm_engine nlohmann_json::nlohmann_json)

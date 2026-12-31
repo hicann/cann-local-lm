@@ -1,0 +1,135 @@
+--- a/core/component/input_assembler/input_assembler.cpp
++++ b/core/component/input_assembler/input_assembler.cpp
+@@ -369,6 +369,7 @@
+ enum class MaskMode {
+     FloatSingle, ///< 旧路径：单 attention_mask（float，qwen）
+     GemmaBool,   ///< gemma4：mask_full + mask_sliding（bool）
++    Maskless,    ///< 本地适配：图无任何 mask 工位（MiniCPM-V 等混合注意力模型，mask 图内隐式）
+     Invalid,     ///< 都缺 / 只有其一 / 三者并存 → INVALID_ARGUMENT
+ };
+ 
+@@ -383,6 +384,9 @@
+     if (!has_attn && has_full && has_sliding) {
+         return MaskMode::GemmaBool;
+     }
++    if (!has_attn && !has_full && !has_sliding) {
++        return MaskMode::Maskless;
++    }
+     return MaskMode::Invalid;
+ }
+ 
+@@ -570,8 +574,10 @@
+         return i >= 0 && static_cast<std::size_t>(i) < tensors.size();
+     };
+     const auto mainMask = PickMaskSlot(graph.mode, full, attention);
++    const bool needsMaskSlot = !graph.internalMask && graph.mode != MaskMode::Maskless;
+     const bool newPosOk = (newPos < 0) ? allow_missing_kv_pos : validIndex(newPos) && tensors[newPos] != nullptr;
+-    if (!validIndex(pos) || !newPosOk || !validIndex(graph.internalMask ? output : mainMask) ||
++    if (!validIndex(pos) || !newPosOk || (needsMaskSlot && !validIndex(mainMask)) ||
++        (graph.internalMask && !validIndex(output)) ||
+         (graph.mode == MaskMode::GemmaBool && !validIndex(sliding))) {
+         CANN_LLM_LOGE("executor.assemble.%s: slot index out of range (tensors=%zu)", phase, tensors.size());
+         return Status::INVALID_ARGUMENT;
+@@ -581,9 +587,11 @@
+     if (graph.internalMask) {
+         const auto& outputPos = tensors[output];
+         return ValidateInternalMaskInputs(graph.position, outputPos);
+-    } else {
+-        graph.fullMask = tensors[mainMask];
+     }
++    if (graph.mode == MaskMode::Maskless) {
++        return Status::SUCCESS; // 无 mask 工位：位置/槽位填充照常，mask 跳过
++    }
++    graph.fullMask = tensors[mainMask];
+     if (graph.mode == MaskMode::GemmaBool) {
+         graph.slidingMask = tensors[sliding];
+     }
+@@ -645,6 +653,9 @@
+ Status InputAssembler::FillMasks(const GraphInputs& graph, const std::vector<int32_t>& logPositions, std::size_t rows,
+                                  std::size_t kvMax)
+ {
++    if (graph.mode == MaskMode::Maskless) {
++        return Status::SUCCESS; // 本地适配：图无 mask 工位，跳过
++    }
+     if (graph.mode == MaskMode::GemmaBool && sliding_window_ == 0 && !warned_window_) {
+         warned_window_ = true;
+         CANN_LLM_LOGW("assembler.mask: graph has mask_sliding slot but sliding_window=0 "
+@@ -767,11 +778,13 @@
+     }
+     const std::size_t abs_start = pool_->TotalWritten(slot);
+     const std::size_t kv_max = static_cast<std::size_t>(pool_->kv_cache_max_len());
+-    if (kv_max == 0 || !graph.fullMask) {
++    if (kv_max == 0 || (!graph.fullMask && graph.mode != MaskMode::Maskless)) {
+         return kv_max == 0 ? Status::FAILURE : Status::INVALID_STATE;
+     }
+-    const std::size_t rows = graph.fullMask->GetSize() /
+-                             (kv_max * ElemSize(graph.mode, graph.fullMask->GetTensorDesc().dataType));
++    const std::size_t rows = graph.mode == MaskMode::Maskless ?
++                                 graph.position->GetSize() / sizeof(int32_t) :
++                                 graph.fullMask->GetSize() /
++                                     (kv_max * ElemSize(graph.mode, graph.fullMask->GetTensorDesc().dataType));
+     if (rows < verify_len) {
+         return Status::INVALID_ARGUMENT;
+     }
+@@ -815,6 +828,9 @@
+ Status InputAssembler::FillTreeMasks(const GraphInputs& graph, const TreeVerifySpec& spec,
+                                      const PrefillGeometry& geometry)
+ {
++    if (graph.mode == MaskMode::Maskless) {
++        return Status::SUCCESS; // 本地适配：图无 mask 工位，跳过
++    }
+     TreeMaskIncrementalHint hint{};
+     const bool single_anchored = (graph.mode == MaskMode::FloatSingle) && (spec.verify_len > 0) &&
+                                  (geometry.abs_start + spec.verify_len <= geometry.kv_max) &&
+@@ -875,11 +891,13 @@
+     }
+     const std::size_t abs_start = pool_->TotalWritten(spec.slot);
+     const std::size_t kv_max = static_cast<std::size_t>(pool_->kv_cache_max_len());
+-    if (kv_max == 0 || !graph.fullMask) {
++    if (kv_max == 0 || (!graph.fullMask && graph.mode != MaskMode::Maskless)) {
+         return kv_max == 0 ? Status::FAILURE : Status::INVALID_STATE;
+     }
+-    const std::size_t rows = graph.fullMask->GetSize() /
+-                             (kv_max * ElemSize(graph.mode, graph.fullMask->GetTensorDesc().dataType));
++    const std::size_t rows = graph.mode == MaskMode::Maskless ?
++                                 graph.position->GetSize() / sizeof(int32_t) :
++                                 graph.fullMask->GetSize() /
++                                     (kv_max * ElemSize(graph.mode, graph.fullMask->GetTensorDesc().dataType));
+     if (rows < spec.verify_len) {
+         return Status::INVALID_ARGUMENT;
+     }
+@@ -914,12 +932,13 @@
+         CANN_LLM_LOGE("executor.assemble.prefill: empty KV capacity (slot=%d)", static_cast<int>(slot));
+         return Status::FAILURE;
+     }
+-    if (!graph.internalMask && !graph.fullMask) {
++    if (!graph.internalMask && graph.mode != MaskMode::Maskless && !graph.fullMask) {
+         return Status::INVALID_STATE;
+     }
+-    const auto rows = graph.internalMask ? graph.position->GetSize() / sizeof(int32_t) :
+-                                           graph.fullMask->GetSize() /
+-                                               (kvMax * ElemSize(graph.mode, graph.fullMask->GetTensorDesc().dataType));
++    const auto rows = (graph.internalMask || graph.mode == MaskMode::Maskless) ?
++                          graph.position->GetSize() / sizeof(int32_t) :
++                          graph.fullMask->GetSize() /
++                              (kvMax * ElemSize(graph.mode, graph.fullMask->GetTensorDesc().dataType));
+     if (rows < chunk_len) {
+         CANN_LLM_LOGE("executor.assemble.prefill: mask rows=%zu < chunk_len=%zu (kv_max=%zu)", rows, chunk_len, kvMax);
+         return Status::INVALID_ARGUMENT;
+@@ -1008,11 +1027,13 @@
+         CANN_LLM_LOGE("executor.assemble.decode: empty KV capacity");
+         return Status::FAILURE;
+     }
+-    if (!graph.fullMask) {
++    if (!graph.fullMask && graph.mode != MaskMode::Maskless) {
+         return Status::INVALID_STATE;
+     }
+-    const auto rows = graph.fullMask->GetSize() /
+-                      (kvMax * ElemSize(graph.mode, graph.fullMask->GetTensorDesc().dataType));
++    const auto rows = graph.mode == MaskMode::Maskless ?
++                          graph.position->GetSize() / sizeof(int32_t) :
++                          graph.fullMask->GetSize() /
++                              (kvMax * ElemSize(graph.mode, graph.fullMask->GetTensorDesc().dataType));
+     if (rows < slots.size()) {
+         CANN_LLM_LOGE("executor.assemble.decode: mask rows=%zu < batch=%zu (kv_max=%zu)", rows, slots.size(), kvMax);
+         return Status::INVALID_ARGUMENT;

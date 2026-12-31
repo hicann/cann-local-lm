@@ -27,5 +27,6 @@ aclError HIAI_NDK_HiAIOptions_SetFallbackMode(OH_NNCompilation* compilation, HiA
 aclError HIAI_NDK_HiAIOptions_SetDeviceMemoryReusePlan(OH_NNCompilation* compilation, HiAI_DeviceMemoryReusePlan plan);
 // C2 follow-on: SetOperatorDeviceOrder/SetModelDeviceOrder removed (HiAI_ExecuteDevice*; not a ModelOptions field).
 aclError HIAI_NDK_HiAIOptions_SetOmOptions(OH_NNCompilation* compilation, HiAI_OmType type, const char* outputDir);
+aclError HIAI_NDK_HiAIOptions_SetOmAttr(OH_NNCompilation* compilation, const char* key, const char* value);
 } // namespace hiai
 #endif

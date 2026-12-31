@@ -52,7 +52,9 @@ private:
         if (fp == nullptr) {
             return;
         }
-        fclose(fp);
+        if (std::fclose(fp) != 0) {
+            CANN_LLM_LOGW("file_util: fclose failed");
+        }
     }
     static long GetFileSize(FILE* fp);
 };

@@ -1,0 +1,292 @@
+{
+  "source": "https://matrix.openharmony.cn/api/model_base/model/list",
+  "capturedAt": "2026-12-17",
+  "count": 57,
+  "models": [
+    {
+      "id": "68d20e78d09b3d3a02b222c8",
+      "name": "DeepSeek-R1-Distill-Qwen-7B",
+      "enName": "DeepSeek-R1-Distill-Qwen-7B"
+    },
+    {
+      "id": "68d1fdfd4499b9672bd1677b",
+      "name": "Qwen3-8B",
+      "enName": "Qwen3-8B"
+    },
+    {
+      "id": "68c78272d09b3d3a02b222c3",
+      "name": "Qwen25-7B-Instruct",
+      "enName": "Qwen25-7B-Instruct"
+    },
+    {
+      "id": "6858addab02eb91adac50e94",
+      "name": "DeepSeek-R1-Distill-Llama-8B",
+      "enName": "DeepSeek-R1-Distill-Llama-8B"
+    },
+    {
+      "id": "69fc01ccb960e4437b291e9d",
+      "name": "开源盘古Ultra-MoE-718B-V1.1-Int8",
+      "enName": "openPangu-Ultra-MoE-718B-V1.1-Int8"
+    },
+    {
+      "id": "69fc2ee7b960e4437b291eac",
+      "name": "openPangu-Ultra-MoE-718B",
+      "enName": "openPangu-Ultra-MoE-718B"
+    },
+    {
+      "id": "6ab2470d4c68e63de5493eeb",
+      "name": "Qwen3.5-9B",
+      "enName": "Qwen3.5-9B"
+    },
+    {
+      "id": "68c7e1c1d09b3d3a02b222c6",
+      "name": "bge-m3",
+      "enName": "bge-m3"
+    },
+    {
+      "id": "68ecc9b3d00aa72153ef7e6f",
+      "name": "DeepSeek-R1-Distill-Qwen-1.5B",
+      "enName": "DeepSeek-R1-Distill-Qwen-1.5B"
+    },
+    {
+      "id": "68d1ed564499b9672bd16779",
+      "name": "Qwen3-4B",
+      "enName": "Qwen3-4B"
+    },
+    {
+      "id": "68d21fbb4499b9672bd1677e",
+      "name": "Qwen3-1.7B",
+      "enName": "Qwen3-1.7B"
+    },
+    {
+      "id": "68f6f2925a34806f0db29f80",
+      "name": "Qwen2.5-Coder-7B-Instruct",
+      "enName": "Qwen2.5-Coder-7B-Instruct"
+    },
+    {
+      "id": "69fc035024fc3a7913352617",
+      "name": "openPangu-VL-7B",
+      "enName": "openPangu-VL-7B"
+    },
+    {
+      "id": "69fc0ca624fc3a791335261d",
+      "name": "开源盘古 Ultra-MoE-718B-V1.1",
+      "enName": "openPangu-Ultra-MoE-718B-V1.1"
+    },
+    {
+      "id": "69fefe60b960e4437b291ec4",
+      "name": "Qwen3.6-35B-A3B",
+      "enName": "Qwen3.6-35B-A3B"
+    },
+    {
+      "id": "68c28a45d09b3d3a02b222bb",
+      "name": "t5_small",
+      "enName": "t5_small"
+    },
+    {
+      "id": "69fc315fb960e4437b291eb2",
+      "name": "openPangu-R-72B-2512",
+      "enName": "openPangu-R-72B-2512"
+    },
+    {
+      "id": "69fef9e2b960e4437b291ec1",
+      "name": "Qwen3.6-27B",
+      "enName": "Qwen3.6-27B"
+    },
+    {
+      "id": "68c2b47d4499b9672bd16776",
+      "name": "dots.ocr",
+      "enName": "dots.ocr"
+    },
+    {
+      "id": "69fc0d2724fc3a7913352620",
+      "name": "开源盘古 Embedded-7B",
+      "enName": "openpangu-embedded-7b-model"
+    },
+    {
+      "id": "69fc2c3424fc3a7913352623",
+      "name": "openPangu-R-72B-2512-Int8",
+      "enName": "openPangu-R-72B-2512-Int8"
+    },
+    {
+      "id": "69fc0441b960e4437b291ea0",
+      "name": "openpangu-ultra-moe-718b-model",
+      "enName": "openpangu-ultra-moe-718b-model"
+    },
+    {
+      "id": "6a0130d924fc3a7913352638",
+      "name": "QwQ-32B",
+      "enName": "QwQ-32B"
+    },
+    {
+      "id": "6a013b0724fc3a7913352641",
+      "name": "QwQ-32B-Preview",
+      "enName": "QwQ-32B-Preview"
+    },
+    {
+      "id": "68c26a754499b9672bd16772",
+      "name": "通义万相2.2-文生视频-A14B",
+      "enName": "Wan2.2-T2V-A14B"
+    },
+    {
+      "id": "69fc2da4b960e4437b291ea9",
+      "name": "开源盘古 Embedded-1B-V1.1",
+      "enName": "openPangu-Embedded-1B-V1.1"
+    },
+    {
+      "id": "68c012c191ffd96fa11c32fc",
+      "name": "SeqGPT文本理解-中英文-开放域-560m",
+      "enName": "nlp_seqgpt-560m"
+    },
+    {
+      "id": "69fc0848b960e4437b291ea3",
+      "name": "开源盘古-R-7B-Diffusion",
+      "enName": "openPangu-R-7B-Diffusion"
+    },
+    {
+      "id": "69fc05c224fc3a791335261a",
+      "name": "openPangu-Embedded-7B-DeepDiver",
+      "enName": "openPangu-Embedded-7B-DeepDiver"
+    },
+    {
+      "id": "69fc3200b960e4437b291eb5",
+      "name": "开源盘古-7B-Diffusion-Base",
+      "enName": "openPangu-7B-Diffusion-Base"
+    },
+    {
+      "id": "69ff02fbb960e4437b291eca",
+      "name": "Qwen3.6-27B-Heretic-Uncensored-FINETUNE-NEO-CODE-Di-IMatrix-MAX-GGUF",
+      "enName": "Qwen3.6-27B-Heretic-Uncensored-FINETUNE-NEO-CODE-Di-IMatrix-MAX-GGUF"
+    },
+    {
+      "id": "6a015843b960e4437b291ed9",
+      "name": "Qwen-Image-Edit-2511-Multiple-Angles-LoRA",
+      "enName": "Qwen-Image-Edit-2511-Multiple-Angles-LoRA"
+    },
+    {
+      "id": "69fc0de7b960e4437b291ea6",
+      "name": "开源盘古 Embedded-1B",
+      "enName": "openpangu-embedded-1b-model"
+    },
+    {
+      "id": "69fc2f5224fc3a7913352626",
+      "name": "openPangu-R-7B-2512",
+      "enName": "openPangu-R-7B-2512"
+    },
+    {
+      "id": "6a013bbab960e4437b291ed3",
+      "name": "Qwen2.5-Omni-7B",
+      "enName": "Qwen2.5-Omni-7B"
+    },
+    {
+      "id": "69feff9fb960e4437b291ec7",
+      "name": "Qwen3.6-27B-GGUF",
+      "enName": "Qwen3.6-27B-GGUF"
+    },
+    {
+      "id": "6a013d42b960e4437b291ed6",
+      "name": "Qwen3.5-9B-Uncensored-HauhauCS-Aggressive",
+      "enName": "Qwen3.5-9B-Uncensored-HauhauCS-Aggressive"
+    },
+    {
+      "id": "6a012f3824fc3a7913352635",
+      "name": "Qwen-Fixed-Chat-Templates",
+      "enName": "Qwen-Fixed-Chat-Templates"
+    },
+    {
+      "id": "69fc30e924fc3a7913352629",
+      "name": "开源盘古openPangu-7B-Diffusion-DeepDiver",
+      "enName": "openPangu-7B-Diffusion-DeepDiver"
+    },
+    {
+      "id": "68bff24025d06e033ec34e1d",
+      "name": "ChatGLM3-6B",
+      "enName": "ChatGLM3-6B"
+    },
+    {
+      "id": "68c23ffed09b3d3a02b222b2",
+      "name": "Qwen-Image",
+      "enName": "Qwen-Image"
+    },
+    {
+      "id": "69fc3007b960e4437b291eaf",
+      "name": "开源盘古 Embedded-7B-V1.1",
+      "enName": "openPangu-Embedded-7B-V1.1"
+    },
+    {
+      "id": "69ff03f4b960e4437b291ecd",
+      "name": "Qwopus3.6-35B-A3B-v1-GGUF",
+      "enName": "Qwopus3.6-35B-A3B-v1-GGUF"
+    },
+    {
+      "id": "68c0072725d06e033ec34e21",
+      "name": "Paraformer语音识别-中文-通用-16k-离线-large-长音频版",
+      "enName": "Speech_Paraformer_ASR_6K"
+    },
+    {
+      "id": "6a01426224fc3a7913352647",
+      "name": "Qwen3-TTS-12Hz-1.7B-CustomVoice",
+      "enName": "Qwen3-TTS-12Hz-1.7B-CustomVoice"
+    },
+    {
+      "id": "69b22d8540e5da55ff374cb0",
+      "name": "1234",
+      "enName": "1234"
+    },
+    {
+      "id": "68c28435d09b3d3a02b222b5",
+      "name": "验证码识别小模型",
+      "enName": "ocr_small"
+    },
+    {
+      "id": "69aa2dd740e5da55ff374cae",
+      "name": "test2",
+      "enName": "test"
+    },
+    {
+      "id": "68b69d27e23f307d7de104e6",
+      "name": "test0902",
+      "enName": "test0902"
+    },
+    {
+      "id": "68b69c28e23f307d7de104e5",
+      "name": "test1",
+      "enName": "test1"
+    },
+    {
+      "id": "6ab23cd04c68e63de5493eea",
+      "name": "Qwen3.5-4B",
+      "enName": "Qwen3.5-4B"
+    },
+    {
+      "id": "6afdbc4f4c68e63de5493ef5",
+      "name": "gemma-4-E2B-it 端侧量化模型（KirinX90 / W4A8）",
+      "enName": "gemma-4-E2B-it-w4a8-KirinX90"
+    },
+    {
+      "id": "6af1ab1345abef7b957047fb",
+      "name": "模型管理服务模型云端代码仓",
+      "enName": "MMS_Model_Repository"
+    },
+    {
+      "id": "6b1f6d5a4c68e63de5493ef9",
+      "name": "ux检测端侧模型库",
+      "enName": "ux-models"
+    },
+    {
+      "id": "6b2238234c68e63de5493efb",
+      "name": "MiniCPM5-1B",
+      "enName": "MiniCPM5-1B"
+    },
+    {
+      "id": "6b22384b4c68e63de5493efc",
+      "name": "MiniCPM5-2B",
+      "enName": "MiniCPM5-2B"
+    },
+    {
+      "id": "6b223d0e45abef7b95704809",
+      "name": "MiniCPM-V-4.7-1B",
+      "enName": "MiniCPM-V-4.7-1B"
+    }
+  ]
+}

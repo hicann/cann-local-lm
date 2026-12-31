@@ -123,6 +123,47 @@ static NN_TensorDesc g_out_descs[1] = {
     {"logits", OH_NN_FLOAT32, OH_NN_FORMAT_ND, {1, 349}, 2},
 };
 
+// Optional vision-test canned descs (active ONLY when STUB_VISION_MODE env var is set):
+static NN_TensorDesc g_vis_qwen4_in[1] = {
+    {"pixel_values", OH_NN_FLOAT16, OH_NN_FORMAT_ND, {576, 1536}, 2},
+};
+static NN_TensorDesc g_vis_qwen4_out[1] = {
+    {"image_embeds", OH_NN_FLOAT16, OH_NN_FORMAT_ND, {144, 2048}, 2},
+};
+static NN_TensorDesc g_vis_qwen4_4d_in[1] = {
+    {"pixel_values", OH_NN_FLOAT16, OH_NN_FORMAT_ND, {576, 1536, 1, 1}, 4},
+};
+static NN_TensorDesc g_vis_qwen4_4d_out[1] = {
+    {"image_embeds", OH_NN_FLOAT16, OH_NN_FORMAT_ND, {144, 2048, 1, 1}, 4},
+};
+static NN_TensorDesc g_vis_minicpmv_in[6] = {
+    {"in_2", OH_NN_FLOAT16, OH_NN_FORMAT_ND, {4, 8}, 2}, {"in_0", OH_NN_FLOAT16, OH_NN_FORMAT_ND, {2, 8}, 2},
+    {"in_5", OH_NN_FLOAT16, OH_NN_FORMAT_ND, {6, 8}, 2}, {"in_1", OH_NN_FLOAT16, OH_NN_FORMAT_ND, {3, 8}, 2},
+    {"in_4", OH_NN_FLOAT16, OH_NN_FORMAT_ND, {5, 8}, 2}, {"in_3", OH_NN_FLOAT16, OH_NN_FORMAT_ND, {4, 4}, 2},
+};
+static NN_TensorDesc g_vis_minicpmv_out[1] = {
+    {"features", OH_NN_FLOAT16, OH_NN_FORMAT_ND, {1, 72, 1024, 1}, 4},
+};
+static NN_TensorDesc g_vis_bad_out[1] = {
+    {"features", OH_NN_FLOAT16, OH_NN_FORMAT_ND, {2, 72, 1024}, 3},
+};
+
+static int VisionStubMode()
+{
+    const char* v = std::getenv("STUB_VISION_MODE");
+    if (!v || !*v)
+        return 0;
+    if (std::strcmp(v, "qwen4") == 0)
+        return 1;
+    if (std::strcmp(v, "qwen4_4d") == 0)
+        return 2;
+    if (std::strcmp(v, "minicpmv") == 0)
+        return 3;
+    if (std::strcmp(v, "bad_out") == 0)
+        return 4;
+    return 0;
+}
+
 // ── Device(Init 设备枚举:HIAI_NDK_GetDeviceID 要 name=="HIAI_F")──
 OH_NN_ReturnCode OH_NNDevice_GetAllDevicesID(const size_t** allDevicesID, uint32_t* deviceCount)
 {
@@ -324,7 +365,7 @@ NN_Tensor* OH_NNTensor_Create(size_t deviceID, NN_TensorDesc* tensorDesc)
     (void)deviceID;
     if (!tensorDesc)
         return nullptr;
-    if (envFlag("STUB_TENSOR_ALLOC_FAIL"))
+    if (envFlag("STUB_TENSOR_ALLOC_FAIL") || envFlag("STUB_ION_ALLOC_FAIL"))
         return nullptr;
     auto* t = static_cast<NN_Tensor*>(std::calloc(1, sizeof(NN_Tensor)));
     t->size = ByteSizeFromDesc(tensorDesc);
@@ -352,6 +393,19 @@ NN_Tensor* OH_NNTensor_CreateWithFd(size_t deviceID, NN_TensorDesc* tensorDesc, 
         return nullptr;
     if (envFlag("STUB_TENSOR_ALLOC_FAIL"))
         return nullptr;
+    if (envFlag("STUB_REJECT_ND_CREATE_WITH_FD")) {
+        if (tensorDesc->shapeLen != 4)
+            return nullptr;
+        if (tensorDesc->format == OH_NN_FORMAT_NCHW) {
+            if (tensorDesc->shape[1] <= 0)
+                return nullptr;
+        } else if (tensorDesc->format == OH_NN_FORMAT_NHWC) {
+            if (tensorDesc->shape[3] <= 0)
+                return nullptr;
+        } else {
+            return nullptr;
+        }
+    }
     auto* t = static_cast<NN_Tensor*>(std::calloc(1, sizeof(NN_Tensor)));
     t->size = size;
     t->data = std::calloc(1, size ? size : 1);
@@ -410,8 +464,16 @@ void OH_NNExecutor_Destroy(OH_NNExecutor** executor)
 OH_NN_ReturnCode OH_NNExecutor_GetInputCount(const OH_NNExecutor* executor, size_t* inputCount)
 {
     (void)executor;
-    if (inputCount)
-        *inputCount = 4;
+    const int vm = VisionStubMode();
+    if (inputCount) {
+        if (vm == 1 || vm == 2 || vm == 4) {
+            *inputCount = 1;
+        } else if (vm == 3) {
+            *inputCount = 6;
+        } else {
+            *inputCount = 4;
+        }
+    }
     return OH_NN_SUCCESS;
 }
 OH_NN_ReturnCode OH_NNExecutor_GetOutputCount(const OH_NNExecutor* executor, size_t* outputCount)
@@ -424,12 +486,25 @@ OH_NN_ReturnCode OH_NNExecutor_GetOutputCount(const OH_NNExecutor* executor, siz
 NN_TensorDesc* OH_NNExecutor_CreateInputTensorDesc(const OH_NNExecutor* executor, size_t index)
 {
     (void)executor;
-    if (index >= 4)
+    const int vm = VisionStubMode();
+    const NN_TensorDesc* src = g_in_descs;
+    size_t count = 4;
+    if (vm == 1 || vm == 4) {
+        src = g_vis_qwen4_in;
+        count = 1;
+    } else if (vm == 2) {
+        src = g_vis_qwen4_4d_in;
+        count = 1;
+    } else if (vm == 3) {
+        src = g_vis_minicpmv_in;
+        count = 6;
+    }
+    if (index >= count)
         return nullptr;
     // 堆拷贝(shim 会 OH_NNTensorDesc_Destroy 之;静态指针 free → 堆损坏)
     auto* t = static_cast<NN_TensorDesc*>(std::malloc(sizeof(NN_TensorDesc)));
     if (t)
-        *t = g_in_descs[index];
+        *t = src[index];
     return t;
 }
 NN_TensorDesc* OH_NNExecutor_CreateOutputTensorDesc(const OH_NNExecutor* executor, size_t index)
@@ -437,9 +512,20 @@ NN_TensorDesc* OH_NNExecutor_CreateOutputTensorDesc(const OH_NNExecutor* executo
     (void)executor;
     if (index >= 1)
         return nullptr;
+    const int vm = VisionStubMode();
+    const NN_TensorDesc* src = &g_out_descs[0];
+    if (vm == 1) {
+        src = &g_vis_qwen4_out[0];
+    } else if (vm == 2) {
+        src = &g_vis_qwen4_4d_out[0];
+    } else if (vm == 3) {
+        src = &g_vis_minicpmv_out[0];
+    } else if (vm == 4) {
+        src = &g_vis_bad_out[0];
+    }
     auto* t = static_cast<NN_TensorDesc*>(std::malloc(sizeof(NN_TensorDesc)));
     if (t)
-        *t = g_out_descs[0];
+        *t = *src;
     return t;
 }
 OH_NN_ReturnCode OH_NNExecutor_GetInputDimRange(const OH_NNExecutor* executor, size_t index, size_t** minInputDims,
@@ -495,6 +581,27 @@ OH_NN_ReturnCode OH_NNExecutor_RunSync(OH_NNExecutor* executor, NN_Tensor* input
         return OH_NN_FAILED;
     if (outputCount == 0 || !outputs || !outputs[0] || !outputs[0]->data)
         return OH_NN_INVALID_PARAMETER;
+    const int vm = VisionStubMode();
+    if (vm == 1 || vm == 2 || vm == 3) {
+        // Deterministic FP16 output derived from input tensors in OMC port order so UTs verify copy ordering & slicing.
+        uint16_t* dst = static_cast<uint16_t*>(outputs[0]->data);
+        const size_t words = outputs[0]->size / sizeof(uint16_t);
+        uint32_t seed = 0;
+        for (size_t i = 0; i < inputCount; ++i) {
+            if (inputs && inputs[i] && inputs[i]->data && inputs[i]->size > 0) {
+                const uint8_t* p = static_cast<const uint8_t*>(inputs[i]->data);
+                seed = seed * 131u + static_cast<uint32_t>(p[0]) + static_cast<uint32_t>(p[inputs[i]->size - 1]) * 17u +
+                       static_cast<uint32_t>(i + 1u) * 3u;
+            }
+        }
+        const size_t cols = (vm == 3) ? 1024u : 2048u;
+        for (size_t idx = 0; idx < words; ++idx) {
+            const size_t r = idx / cols;
+            const size_t c = idx % cols;
+            dst[idx] = static_cast<uint16_t>((seed + r * 257u + c) & 0xFFFFu);
+        }
+        return OH_NN_SUCCESS;
+    }
     float* lg = static_cast<float*>(outputs[0]->data);
     const size_t V = 349;
     if (outputs[0]->size < V * sizeof(float))

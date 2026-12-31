@@ -36,29 +36,48 @@ set(CANN_LM_ENGINE_SRCS
     api/cpp/engine_executor.cpp
     api/cpp/request_handle.cpp
     api/c/c_api.cpp
+    api/c/text_stream_api.cpp
 
     core/tensor_manager.cpp
     core/context.cpp
     utils/data_type_utils.cpp
     utils/debug_tensor_dump.cpp # 【临时调试】推理前后 dump 输入/输出工位
     core/component/text_embedding/text_embedding.cpp
+    core/component/text_embedding/modality_rows.cpp
     core/component/model_executor/model_executor.cpp
     core/component/kv_cache_pool/kv_cache_pool.cpp
     core/component/linear_state_pool/linear_state_pool.cpp   # Qwen3.5 线性状态池（support_qwen3.5.md §4.4）
+    core/component/linear_state_pool/state_checkpoint_store.cpp
+    core/component/mtp3_speculator/mtp3_speculator.cpp
     core/component/input_assembler/input_assembler.cpp
+    core/component/dspark_speculator/dspark_speculator.cpp
+    core/component/dspark_speculator/dspark_model_context.cpp
+    infra/worker_affinity.cpp
     core/component/dfx_collector/dfx_collector.cpp
     core/component/sampler/sampler.cpp
     core/component/tokenizer/tokenizer.cpp
     core/component/tokenizer/bpe_tokenizer.cpp
     core/component/tokenizer/qwen_tokenizer.cpp
+    core/component/tokenizer/minicpm_tokenizer.cpp
     core/component/tokenizer/vocab_store.cpp
     core/component/tokenizer/special_token_handler.cpp
 
     pipeline/history_prompt_manager.cpp
     pipeline/pipeline_executor.cpp
     pipeline/preprocessor.cpp
+    pipeline/cache_compatibility.cpp
+    pipeline/cache_policy.cpp
+    pipeline/linear_checkpoints.cpp
+    pipeline/megakernel_verify_runner.cpp
+    pipeline/ple_embedding_table.cpp
     pipeline/scheduler.cpp
 )
+
+if(CANN_LM_ENGINE_BACKEND STREQUAL "CANN_KIT")
+    list(APPEND CANN_LM_ENGINE_SRCS api/c/vision_api.cpp)
+endif()
+
+include(cmake/ArmDecodeOptimizations.cmake)
 
 add_library(cann_lm_engine STATIC ${CANN_LM_ENGINE_SRCS})
 
@@ -76,7 +95,8 @@ target_include_directories(cann_lm_engine
 target_link_libraries(cann_lm_engine PRIVATE nlohmann_json::nlohmann_json)
 
 # backend 通路：工厂/设备模型/张量的具体实现（含 hiai_acl shim 依赖，PUBLIC 传递给测试/冒烟目标）
-target_link_libraries(cann_lm_engine PUBLIC cann_backend)
+target_link_libraries(cann_lm_engine PUBLIC cann_backend ${CMAKE_DL_LIBS})
+target_compile_definitions(cann_lm_engine PRIVATE $<$<STREQUAL:${CANN_LM_ENGINE_BACKEND},CANN_KIT>:CANN_LM_ENGINE_HAS_VISION_EXECUTOR>)
 # OHOS 交叉编译时链接 hilog NDK 库(提供 OH_LOG_Print);host 构建不链接
 if(OHOS OR OHOS_PLATFORM OR CMAKE_SYSTEM_NAME STREQUAL "OHOS")
     target_link_libraries(cann_lm_engine PUBLIC hilog_ndk.z)
@@ -97,7 +117,8 @@ if(NOT CMAKE_CROSSCOMPILING)
     target_include_directories(cann_lm_engine_shared
         PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_link_libraries(cann_lm_engine_shared PRIVATE cann_backend nlohmann_json::nlohmann_json)
+    target_link_libraries(cann_lm_engine_shared PRIVATE cann_backend nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
+    target_compile_definitions(cann_lm_engine_shared PRIVATE $<$<STREQUAL:${CANN_LM_ENGINE_BACKEND},CANN_KIT>:CANN_LM_ENGINE_HAS_VISION_EXECUTOR>)
     target_compile_options(cann_lm_engine_shared PRIVATE -Wall -Wextra -Wpedantic)
     set_target_properties(cann_lm_engine_shared PROPERTIES
         OUTPUT_NAME cann_lm_engine

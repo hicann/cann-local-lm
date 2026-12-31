@@ -68,32 +68,11 @@ struct SlotInfo {
 /// Context 的 tensor，KTensor/VTensor 按层暴露——满足 om 按层绑定整层 KV。
 class KvCachePool {
 public:
-    /// 构造：容量与期望值参数化于 ModelConfig（调用方 Load 前传入，U-2）。
-    /// **构造期不申请 tensor**（ADR-0002：模板池 Load 期仅 EnsureKvDesc 记
-    /// desc 账本；KV tensor 实建延后到 CreateContext，按模板池账本经
-    /// EnsureKvTensor 直建）——仅做槽位初始化、kv_layer_ids_
-    /// 层表推导与每层 HF 期望 dims 预计算（R3 比对值）。
-    /// num_attention_kv_heads / num_attention_head_dims / sliding_window：
-    /// **期望值**（meta_json model_config 段）：仅组成 HF 期望序 tuple 供
-    /// EnsureKvTensor 与图 dims 比对告警/把关（tensor 实形以 om 图工位
-    /// desc 为唯一权威，R1）。
-    /// layer_types = 层型表（meta_json model_config.layer_types）；
-    /// 空 = 未声明层型 → 稠密池（全部层建 KV，现状行为，零行为变化）；
-    /// 非空（长度须 == num_hidden_layers，解析层已校验）→ 稀疏池，
-    /// linear_attention 层不建 tensor，full_attention / sliding_attention
-    /// 层建 tensor；长度不符 → WARN 回退稠密（防御，不静默稀疏）。
-    /// prefill_max / sliding_window_head_dim（sliding_kv_seq_dim_rebind 新图
-    /// 契约）＝ PrefillMaxLen(prefill_len) 与 meta sw_head_dim：sw_head_dim>0
-    /// （新契）时 sliding_attention 层期望 = [batch, heads, W+P, sw_head_dim]，
-    /// 其余（旧契滑窗层 / full 层 / 线性无 KV）期望 = [batch, heads, kv_max,
-    /// head_dim]（与 full 层同形）。仅作 R3 比对期望，不用于建 tensor（R1：
-    /// om 图工位 desc 为 tensor 实形唯一权威）；新契 meta 配旧图 → kv_len
-    /// 失配 fatal（fail-loud 有意设计）。
-    /// init_token_len（meta_json model_config.init_token_len）：
-    /// 0/缺省 = 无锚定段（全缓冲圆环，现状行为零变化）；0 < v < kv_cache_max_len
-    /// = 锚定段 [0,v) 永不覆写，miss 重建（ResetLedgerOnSlot）时恢复本配置值
-    /// （configured_init_len_ 基线）而非归零。越界值构造期 WARN 降 0（防御深度；
-    /// 解析层已段降级拒绝，正常不可达）。
+    /*
+     * 构造期仅初始化槽位、层表（linear_attention 不建 KV）与每层 HF 期望 dims，不申请 tensor。
+     * 实际 KV tensor 延后至 CreateContext 按 om 图工位 desc 创建；init_token_len > 0 时锚定
+     * [0, init_token_len) 不覆写，越界值构造期 WARN 并降为 0。
+     */
     KvCachePool(int max_batch_size, int kv_cache_max_len, int num_hidden_layers, int num_attention_kv_heads,
                 int num_attention_head_dims, const std::vector<std::string>& layer_types = {}, int sliding_window = 0,
                 int init_token_len = 0, int prefill_max = 0, int sliding_window_head_dim = 0);
@@ -192,34 +171,20 @@ public:
     /// 形态合法性判据（Q12 裁定 a）。
     bool DescLedgerComplete() const noexcept;
 
-    /// CreateContext 期 Context 池消费（ADR-0002 KV tensor 建点）：层 layer
-    /// 的 K（is_value=false）/V（is_value=true）tensor 就绪——无则按 desc
-    /// 直接创建（R1；desc 通常取自模板池 KvDesc 账本，om 图工位 desc 为
-    /// tensor 实形唯一权威），有则校验 dims+dtype 严格一致（R2 复验口径，
-    /// 失配 INVALID_ARGUMENT）。
-    /// desc 合法性：dims 非空逐维 >0、dtype != RESERVED → 否则 INVALID_ARGUMENT；
-    /// layer 不在建池层表内 → FAILURE（资源类防御；CreateContext 建建池层全表）。
-    /// 失败该层不落位（未建可重试，调用方 all-or-nothing 回滚天然成立，Q11）。
-    ///
-    /// 附加 HF 期望校验（R3 分档；**只认 HF 序 [batch,heads,len,dim] 逐位比对，
-    /// 不兼容旧约定序 [len,heads,batch,dim]**）：
-    ///   - **kv_len 维（dims[2]）/ batch 维（dims[0]）失配 → LOGE +
-    ///     INVALID_ARGUMENT**（致命终止，Load 失败 ⇒ pipeline 终止初始化）。
-    ///     kv_len：光标容量/mask/Advance 越界全线以 meta kv_cache_max_len 为准，
-    ///     图短于 meta 将导致光标推进超图缓冲；batch：池槽位数（lane 并发
-    ///     上限）来自 meta decode_batch_size，图 batch < meta 槽位数时 decode
-    ///     满并发会把超界 lane 的 KV 写入压错位/越 tensor。两张力均 host 记账
-    ///     与图强关联，不能放行带病运行（致命终止）。
-    ///   - **其余维（dims[1]=heads / dims[3]=末维）失配，及 dims 数 ≠ 4 →
-    ///     LOGW 告警（每池同类去重一次，warned_），不影响返回值**；dims 数 ≠ 4
-    ///     时跳过逐位比对、按图 desc 直建（om 图自洽，host 不直接寻址 KV
-    ///     tensor）。
-    ///
-    /// 新建路径创建即整只清零（memset 全 buffer，与 EnsureStateTensor 同口径；
-    /// 同口径）；复用路径不重复清。om 是权威，K 与 V 形状由图
-    /// 自己保证，同层 K/V 两工位各自独立 Ensure。pool 为空指针时不应调用
-    /// （调用方保证）。
+    /*
+     * CreateContext 期按 om 图工位 desc 准备指定层的 K/V tensor（新建即整块清零，复用校验 dims+dtype）。
+     * 4D 场景下 batch / kv_len 维与 meta 期望失配返回 INVALID_ARGUMENT，其余维失配或非 4D 仅告警继续。
+     */
     Status EnsureKvTensor(int layer, bool is_value, const TensorDesc& desc);
+
+    void ConfigureKv35(hiai::Kv35Mode mode) noexcept
+    {
+        kv35Mode_ = mode;
+        kv35CommittedLen_ = 0u;
+    }
+    bool IsKv35Dynamic() const noexcept { return kv35Mode_ == hiai::Kv35Mode::Dynamic; }
+    Status PrepareKv35Binding();
+    Status EnsureKv35Committed(std::size_t needed_len);
 
     // ── ADR-0002：薄壳转发登记（SetContext/DestroyContext 消费）──
     /// 模板池消费（Q10 乙）：把 tensors_ 各槽位指向活动池 src 对应槽位
@@ -257,6 +222,8 @@ private:
     /// 通过则 *pos = 池内下标。
     Status CheckKvDescCommon(int layer, bool is_value, const TensorDesc& desc, int* pos) const;
 
+    hiai::Kv35Mode kv35Mode_ = hiai::Kv35Mode::Off;
+    std::size_t kv35CommittedLen_ = 0u;
     int max_batch_size_;
     int kv_cache_max_len_;
     int num_hidden_layers_;

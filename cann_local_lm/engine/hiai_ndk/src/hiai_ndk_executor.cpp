@@ -1,5 +1,5 @@
 /**
- * Copyright 2024-2024 Huawei Technologies Co., Ltd
+ * Copyright (c) 2024-2024 Huawei Technologies Co., Ltd. All rights reserved.
  */
 
 #include "model_manager/general_model_manager/ndk/hiai_ndk/hiai_ndk_executor.h"

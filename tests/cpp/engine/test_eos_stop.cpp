@@ -43,17 +43,22 @@
 // npos 观测：prefill 全量填写，padding 续写到有效行不可见的后续槽。
 // decode 工位只有实际写位。worker 单线程调 Run，测试线程在 handle.Wait 同步点
 // （SetTerminal 锁序）后读，无竞态。
+#include "api/c/c_api.h"
 #include "api/cpp/engine_executor.h"
+#include "core/component/text_embedding/modality_rows.h"
+#include "core/component/tokenizer/tokenizer.h"
 #include "model_manager/model_manager.h"
 #include "model/built_model.h"
 #include "tensor/nd_tensor_buffer.h"
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <future>
 #include <memory>
 #include <string>
@@ -89,10 +94,10 @@ private:
     uint8_t cache_status_ = 0;
 };
 
-// Mock IBuiltModel：buffer 态 Restore 恒过。input_embed INT32（TokenId 路径
-// dtype 防线）+ position_ids/new_kv_cache_pos（INT32，CorrectTensorDescs 按
-// 名修形：prefill seq=8 / decode seq=1）+ attention_mask FLOAT32 单 mask 最简
-// 工位族；输出单工位 {1,512} FLOAT32 2D（>2D 截断/4D 修形均不触发，直过）。
+std::string g_extra_input;
+
+// Token-ID mock with two full KV layers. Logits stay at output 0.
+// Loader corrects the position and mask shapes for prefill (8) and decode (1).
 class EosBuiltModel final : public hiai::IBuiltModel {
 public:
     hiai::Status RestoreFromBuffer(const std::shared_ptr<hiai::IBuffer>& buffer) override
@@ -104,35 +109,15 @@ public:
         return (file != nullptr && *file != '\0') ? hiai::SUCCESS : hiai::FAILURE;
     }
     void SetName(const std::string&) override {}
-    std::vector<hiai::NDTensorDesc> GetInputTensorDescs() const override
-    {
-        hiai::NDTensorDesc embed;
-        embed.tensorName = "input_embed";
-        embed.dataType = hiai::DataType::INT32; // TokenId 路径（图内查表形态）
-        embed.dims = {1, 1, 8};
-        hiai::NDTensorDesc pos;
-        pos.tensorName = "position_ids";
-        pos.dataType = hiai::DataType::INT32;
-        pos.dims = {1, 1};
-        hiai::NDTensorDesc npos;
-        npos.tensorName = "new_kv_cache_pos";
-        npos.dataType = hiai::DataType::INT32;
-        npos.dims = {1};
-        hiai::NDTensorDesc mask;
-        mask.tensorName = "attention_mask";
-        mask.dataType = hiai::DataType::FLOAT32;
-        // CorrectTensorDescs 修形为 {batch,1,seq_len,kv_max} 全宽；此处给
-        // 合法占位，Load 期按测试配置修正
-        mask.dims = {1, 1, 1, 16};
-        return {embed, pos, npos, mask};
-    }
+    std::vector<hiai::NDTensorDesc> GetInputTensorDescs() const override;
     std::vector<hiai::NDTensorDesc> GetOutputTensorDescs() const override
     {
         hiai::NDTensorDesc d;
         d.tensorName = "logits";
         d.dataType = hiai::DataType::FLOAT32;
         d.dims = {1, static_cast<int32_t>(kVocabWidth)};
-        return {d};
+        hiai::NDTensorDesc kv{{1, 4, 64, 8}, hiai::DataType::FLOAT16, hiai::Format::ND, ""};
+        return {d, kv, kv, kv, kv};
     }
     void SetCustomData(const hiai::CustomModelData&) override {}
     const hiai::CustomModelData& GetCustomData() override { return custom_data_; }
@@ -140,6 +125,40 @@ public:
 private:
     hiai::CustomModelData custom_data_;
 };
+
+std::vector<hiai::NDTensorDesc> EosBuiltModel::GetInputTensorDescs() const
+{
+    hiai::NDTensorDesc embed;
+    embed.tensorName = "input_embed";
+    embed.dataType = hiai::DataType::INT32; // TokenId 路径（图内查表形态）
+    embed.dims = {1, 1, 8};
+    hiai::NDTensorDesc pos;
+    pos.tensorName = "position_ids";
+    pos.dataType = hiai::DataType::INT32;
+    pos.dims = {1, 1};
+    hiai::NDTensorDesc npos;
+    npos.tensorName = "new_kv_cache_pos";
+    npos.dataType = hiai::DataType::INT32;
+    npos.dims = {1};
+    hiai::NDTensorDesc mask;
+    mask.tensorName = "attention_mask";
+    mask.dataType = hiai::DataType::FLOAT32;
+    // CorrectTensorDescs 修形为 {batch,1,seq_len,kv_max} 全宽；此处给
+    // 合法占位，Load 期按测试配置修正
+    mask.dims = {1, 1, 1, 16};
+    // The two-layer fixture must expose both KV pairs to exercise prompt reuse.
+    std::vector<hiai::NDTensorDesc> inputs{embed, pos, npos, mask};
+    for (int layer = 0; layer < 2; ++layer) {
+        for (const auto* prefix : {"past_key_in", "past_value_in"}) {
+            inputs.push_back(
+                {{1, 4, 64, 8}, hiai::DataType::FLOAT16, hiai::Format::ND, prefix + std::to_string(layer)});
+        }
+    }
+    if (!g_extra_input.empty()) {
+        inputs.push_back({{1}, hiai::DataType::INT32, hiai::Format::ND, g_extra_input});
+    }
+    return inputs;
+}
 
 // 采样控制（TC_EOS3 关闭）：true → logits[1]（eos 位）独大，贪心 argmax 命中
 // eos；false → 全等行 argmax 取首下标 0（<pad>）
@@ -152,7 +171,9 @@ std::vector<std::vector<int32_t>> g_npos_log;
 // run_status 可配（失败注入通道，本 UT 未用，保留与 multichunk 同构）
 class EosModelManager final : public hiai::IModelManager {
 public:
-    static int run_status; // Run 返回值（默认 hiai::SUCCESS=0）
+    static int run_status;       // Run 返回值（默认 hiai::SUCCESS=0）
+    static int fail_on_run_call; // >0: fail specifically on N-th Run call (ENG-04)
+    static int run_call_count;
 
     hiai::Status Init(const hiai::ModelInitOptions&, const std::shared_ptr<hiai::IBuiltModel>& builtModel,
                       const std::shared_ptr<hiai::IModelManagerListener>&) override
@@ -173,33 +194,7 @@ public:
     hiai::Status UpdateWeight(const std::string&, size_t, size_t, const void*) override { return hiai::UNSUPPORTED; }
     uint32_t GetModelID() override { return 1; }
     hiai::Status Run(const std::vector<std::shared_ptr<hiai::INDTensorBuffer>>& inputs,
-                     std::vector<std::shared_ptr<hiai::INDTensorBuffer>>& outputs) override
-    {
-        // npos 观测：按工位名取全量值（残值零语义见 g_npos_log 声明处注释；
-        // decode 容量 1 恰满即纯真实写位）
-        for (const auto& in : inputs) {
-            if (!in || in->GetTensorDesc().tensorName != "new_kv_cache_pos")
-                continue;
-            const auto* p = static_cast<const int32_t*>(in->GetData());
-            if (p == nullptr)
-                continue;
-            std::size_t n = 1;
-            for (int32_t d : in->GetTensorDesc().dims) {
-                n *= static_cast<std::size_t>(d > 0 ? d : 1);
-            }
-            g_npos_log.emplace_back(p, p + n);
-        }
-        // logits 行写入（outputs[0]：FLOAT32 {1,512}，行宽 = GetSize/4）
-        if (!outputs.empty() && outputs[0] && outputs[0]->GetData()) {
-            auto* logits = static_cast<float*>(outputs[0]->GetData());
-            const std::size_t row = outputs[0]->GetSize() / sizeof(float);
-            for (std::size_t i = 0; i < row; ++i)
-                logits[i] = 0.1f;
-            if (g_emit_eos && row > 1)
-                logits[1] = 5.0f;
-        }
-        return static_cast<hiai::Status>(run_status);
-    }
+                     std::vector<std::shared_ptr<hiai::INDTensorBuffer>>& outputs) override;
     hiai::Status ReleaseMemory(hiai::MemoryMode) override { return hiai::SUCCESS; }
     hiai::Status RecoverMemory(hiai::MemoryMode) override { return hiai::SUCCESS; }
     void DeInit() override { built_.reset(); }
@@ -208,11 +203,53 @@ private:
     std::shared_ptr<hiai::IBuiltModel> built_;
 };
 
+hiai::Status EosModelManager::Run(const std::vector<std::shared_ptr<hiai::INDTensorBuffer>>& inputs,
+                                  std::vector<std::shared_ptr<hiai::INDTensorBuffer>>& outputs)
+{
+    // npos 观测：按工位名取全量值（残值零语义见 g_npos_log 声明处注释；
+    // decode 容量 1 恰满即纯真实写位）
+    for (const auto& in : inputs) {
+        if (!in || in->GetTensorDesc().tensorName != "new_kv_cache_pos") {
+            continue;
+        }
+        const auto* p = static_cast<const int32_t*>(in->GetData());
+        if (p == nullptr) {
+            continue;
+        }
+        std::size_t n = 1;
+        for (int32_t d : in->GetTensorDesc().dims) {
+            n *= static_cast<std::size_t>(d > 0 ? d : 1);
+        }
+        g_npos_log.emplace_back(p, p + n);
+    }
+    // logits 行写入（outputs[0]：FLOAT32 {1,512}，行宽 = GetSize/4）
+    if (!outputs.empty() && outputs[0] && outputs[0]->GetData()) {
+        auto* logits = static_cast<float*>(outputs[0]->GetData());
+        const std::size_t row = outputs[0]->GetSize() / sizeof(float);
+        for (std::size_t i = 0; i < row; ++i) {
+            logits[i] = 0.1f;
+        }
+        if (g_emit_eos && row > 1) {
+            logits[1] = 5.0f;
+        }
+    }
+    ++run_call_count;
+    if (fail_on_run_call > 0 && run_call_count == fail_on_run_call) {
+        return hiai::FAILURE;
+    }
+    return static_cast<hiai::Status>(run_status);
+}
+
 int EosModelManager::run_status = 0;
+int EosModelManager::fail_on_run_call = 0;
+int EosModelManager::run_call_count = 0;
 
 void ResetMocks()
 {
+    g_extra_input.clear();
     EosModelManager::run_status = 0;
+    EosModelManager::fail_on_run_call = 0;
+    EosModelManager::run_call_count = 0;
     g_emit_eos = false;
     g_npos_log.clear();
 }
@@ -240,16 +277,18 @@ namespace {
 // fixture 绝对路径 + eos_token_id 可配（-1 = 未配置 → 检查禁用）。
 // max_io_tokens 缺省 4096（解析层恒正，预算闸不触）；prefill_len 缺省 →
 // 块长链回退 EngineOptions.default_chunk_size；init_token_len 缺省 0（无锚定段）。
-std::string MetaJson(int eos_token_id)
+std::string MetaJson(int eos_token_id, const char* model_fields = "", const char* tokenizer_fields = "")
 {
     std::string j;
     j += R"({"model_config":{"kv_cache_max_len":64,"num_hidden_layers":2,)";
+    j += model_fields;
     j += R"("num_attention_kv_heads":4,"num_attention_head_dims":8,"batch_num":1,)";
     j += R"("vocab_size":512,"pad_token_id":0},)";
     j += R"("tokenizer_config":{"tokenizer_file":")";
     j += EOS_TOKENIZER_FIXTURE;
     j += "/bpe_fixture_tokenizer.json\",\"eos_token_id\":";
     j += std::to_string(eos_token_id);
+    j += tokenizer_fields;
     j += "}}";
     return j;
 }
@@ -281,6 +320,44 @@ struct EosTestEnv {
         engine = std::make_unique<EngineExecutor>(MakeArtifact(meta), opts);
     }
 };
+
+TEST(CacheCapabilityApi, UnknownStateDoesNotRejectLoadedModel)
+{
+    eos_stop_mock::ResetMocks();
+    eos_stop_mock::g_extra_input = "gdn_v66_state_in_layer_0";
+    EosTestEnv env(1);
+    ASSERT_TRUE(env.engine->InitStatus().ok());
+    EXPECT_EQ(env.engine->GetCacheCapability(), CacheCapability::None);
+    Context ctx;
+    EXPECT_EQ(env.engine->CreateContextWithCachePolicy(&ctx, CachePolicyMode::Natural).code, Status::INVALID_ARGUMENT);
+    EXPECT_TRUE(env.engine->CreateContext(&ctx).ok());
+}
+
+TEST(CacheCapabilityApi, UnclassifiedInputDisablesPlainKvHistory)
+{
+    eos_stop_mock::ResetMocks();
+    eos_stop_mock::g_extra_input = "unclassified_aux";
+    EosTestEnv env(1);
+    ASSERT_TRUE(env.engine->InitStatus().ok());
+    Context ctx;
+    ASSERT_TRUE(env.engine->CreateContext(&ctx).ok());
+    ASSERT_TRUE(env.engine->SetContext(ctx.id()).ok());
+    eos_stop_mock::g_emit_eos = true;
+    Prompt prompt;
+    prompt.text = "<start_of_image><start_of_image>";
+    for (int turn = 0; turn < 2; ++turn) {
+        RequestHandle handle;
+        ASSERT_TRUE(env.engine->GenerateAsync(prompt, SamplingParams{}, RequestOptions{}, &handle).ok());
+        Result result;
+        ASSERT_TRUE(handle.Wait(&result).ok());
+        prompt.text += "<eos>";
+    }
+    ASSERT_EQ(eos_stop_mock::g_npos_log.size(), 2u);
+    for (const auto& positions : eos_stop_mock::g_npos_log) {
+        ASSERT_FALSE(positions.empty());
+        EXPECT_EQ(positions.front(), 0);
+    }
+}
 
 // ── UT-TC-EOS-001：eos 命中即停 ─────────────────────────────────────────────
 
@@ -489,10 +566,11 @@ TEST(EosStopTest, ExplicitStopsAreNotStreamedAtTokenBudget)
         prompt.text = "a";
         RequestOptions options;
         options.max_tokens = 1;
-        if (use_string)
+        if (use_string) {
             options.stop_strings = {"<pad>"};
-        else
+        } else {
             options.stop_token_ids = {0};
+        }
         int callbacks = 0;
         RequestHandle handle;
         ASSERT_TRUE(
@@ -562,6 +640,181 @@ TEST(EosStopTest, ModelIoBudgetEmitsFinalToken)
     ASSERT_EQ(result.token_ids.size(), 1u);
     EXPECT_EQ(result.finish_reason, FinishReason::MaxTokens);
     EXPECT_EQ(streamed, result.token_ids);
+}
+
+using CExecutor = std::unique_ptr<CANN_LMEngine_Executor, decltype(&CANN_LMEngine_ExecutorDestroy)>;
+using CResult = std::unique_ptr<CANN_LMEngine_Result, decltype(&CANN_LMEngine_ResultDestroy)>;
+
+void CreateMockCExecutor(const std::string& meta, CExecutor& executor)
+{
+    const char graph[8]{};
+    CANN_LMEngine_ModelArtifact artifact{};
+    artifact.prefill_omc_buf = {graph, sizeof(graph)};
+    artifact.decode_omc_buf = {graph, sizeof(graph)};
+    artifact.prefill_weight = "/mock/weights";
+    artifact.decode_weight = "/mock/weights";
+    artifact.meta_json_buf = {meta.data(), meta.size()};
+
+    CANN_LMEngine_EngineOptions engine_options{};
+    engine_options.default_chunk_size = 8;
+    CANN_LMEngine_Executor* raw = nullptr;
+    const auto status = CANN_LMEngine_ExecutorCreate(&artifact, &engine_options, &raw);
+    executor.reset(raw);
+    ASSERT_EQ(status, CANN_LM_ENGINE_SUCCESS);
+    ASSERT_NE(executor, nullptr);
+    CANN_LMEngine_ContextId context = 0;
+    ASSERT_EQ(CANN_LMEngine_ContextCreate(executor.get(), &context), CANN_LM_ENGINE_SUCCESS);
+    ASSERT_EQ(CANN_LMEngine_ExecutorSetContext(executor.get(), context), CANN_LM_ENGINE_SUCCESS);
+}
+
+TEST(CacheCapabilityApi, QuerySurvivesContextPolicyChanges)
+{
+    eos_stop_mock::ResetMocks();
+    CExecutor executor(nullptr, CANN_LMEngine_ExecutorDestroy);
+    ASSERT_NO_FATAL_FAILURE(CreateMockCExecutor(MetaJson(-1), executor));
+    CANN_LMEngine_CacheCapability level{};
+    ASSERT_EQ(CANN_LMEngine_ExecutorGetCacheCapability(executor.get(), &level), CANN_LM_ENGINE_SUCCESS);
+    EXPECT_EQ(level, CANN_LM_ENGINE_CACHE_CAPABILITY_TRIMMABLE);
+    CANN_LMEngine_ContextId other{};
+    ASSERT_EQ(CANN_LMEngine_ContextCreateWithCachePolicy(executor.get(), CANN_LM_ENGINE_CACHE_DISABLED, &other),
+              CANN_LM_ENGINE_SUCCESS);
+    ASSERT_EQ(CANN_LMEngine_ExecutorSetContext(executor.get(), other), CANN_LM_ENGINE_SUCCESS);
+    ASSERT_EQ(CANN_LMEngine_ExecutorGetCacheCapability(executor.get(), &level), CANN_LM_ENGINE_SUCCESS);
+    EXPECT_EQ(level, CANN_LM_ENGINE_CACHE_CAPABILITY_TRIMMABLE);
+}
+
+TEST(CacheCapabilityApi, RejectsNullArguments)
+{
+    eos_stop_mock::ResetMocks();
+    CExecutor executor(nullptr, CANN_LMEngine_ExecutorDestroy);
+    ASSERT_NO_FATAL_FAILURE(CreateMockCExecutor(MetaJson(-1), executor));
+    CANN_LMEngine_CacheCapability level{};
+    EXPECT_EQ(CANN_LMEngine_ExecutorGetCacheCapability(executor.get(), nullptr), CANN_LM_ENGINE_INVALID_ARGUMENT);
+    EXPECT_EQ(CANN_LMEngine_ExecutorGetCacheCapability(nullptr, &level), CANN_LM_ENGINE_INVALID_ARGUMENT);
+    EXPECT_EQ(level, CANN_LM_ENGINE_CACHE_CAPABILITY_NONE);
+}
+
+TEST(CacheCapabilityApi, OpaqueInputReportsNoneWithSuccess)
+{
+    eos_stop_mock::ResetMocks();
+    eos_stop_mock::g_extra_input = "unclassified_aux";
+    CExecutor executor(nullptr, CANN_LMEngine_ExecutorDestroy);
+    ASSERT_NO_FATAL_FAILURE(CreateMockCExecutor(MetaJson(-1), executor));
+    CANN_LMEngine_CacheCapability level = CANN_LM_ENGINE_CACHE_CAPABILITY_TRIMMABLE;
+    ASSERT_EQ(CANN_LMEngine_ExecutorGetCacheCapability(executor.get(), &level), CANN_LM_ENGINE_SUCCESS);
+    EXPECT_EQ(level, CANN_LM_ENGINE_CACHE_CAPABILITY_NONE);
+}
+
+TEST(CApiTextStreamTest, DeliversTokenAndResultBeforeReturning)
+{
+    eos_stop_mock::ResetMocks();
+    CExecutor executor(nullptr, CANN_LMEngine_ExecutorDestroy);
+    ASSERT_NO_FATAL_FAILURE(CreateMockCExecutor(MetaJson(-1), executor));
+
+    struct Capture {
+        std::vector<CANN_LMEngine_TokenId> ids;
+        std::string text;
+    } capture;
+    const CANN_LMEngine_StreamOptions stream{
+        [](CANN_LMEngine_TokenId token, const char* text, size_t len, void* user_data) {
+            auto& captured = *static_cast<Capture*>(user_data);
+            captured.ids.push_back(token);
+            if (len != 0) {
+                captured.text.append(text, len);
+            }
+        },
+        &capture};
+    CANN_LMEngine_RequestOptions options{};
+    options.max_tokens = 1;
+    CANN_LMEngine_Result result{};
+    const CResult result_guard(&result, CANN_LMEngine_ResultDestroy);
+    ASSERT_EQ(CANN_LMEngine_ExecutorGenerateTextStream(executor.get(), "a", &options, &stream, &result),
+              CANN_LM_ENGINE_SUCCESS);
+    EXPECT_EQ(result.finish_reason, CANN_LM_ENGINE_FINISH_MAX_TOKENS);
+    ASSERT_EQ(result.token_ids_count, 1u);
+    ASSERT_NE(result.token_ids, nullptr);
+    EXPECT_EQ(capture.ids, (std::vector<CANN_LMEngine_TokenId>{result.token_ids[0]}));
+    ASSERT_NE(result.text, nullptr);
+    EXPECT_EQ(capture.text, result.text);
+}
+
+TEST(CApiMultiModalRequestTest, SubmitsEngineGeneratedRotaryPositions)
+{
+    eos_stop_mock::ResetMocks();
+    CExecutor executor(nullptr, CANN_LMEngine_ExecutorDestroy);
+    const auto meta = MetaJson(-1, R"("image_token_id":25,"hidden_size":1024,)",
+                               R"(,"special_tokens":{"<image>":20,"</image>":21,"<slice>":22,)"
+                               R"("</slice>":23,"\n":24,"<|image_pad|>":25})");
+    ASSERT_NO_FATAL_FAILURE(CreateMockCExecutor(meta, executor));
+
+    const std::array<uint16_t, 1024> image_row{};
+    const CANN_LMEngine_ModalityEmbedding embedding{
+        CANN_LM_ENGINE_MODALITY_IMAGE, CANN_LM_ENGINE_EMBEDDING_FP16, {image_row.data(), sizeof(image_row)}};
+    const uint32_t layout[] = {1, 1, 0, 0, 0, 0};
+    const int32_t dimensions[] = {1, 6};
+    const CANN_LMEngine_Tensor input{
+        "image_layout", CANN_LM_ENGINE_TENSOR_UINT32, dimensions, 2, {layout, sizeof(layout)}};
+    const CANN_LMEngine_Prompt prompt{"<image><|image_pad|></image>", &embedding, 1, nullptr, 0, &input, 1};
+    // The token-ID mock accepts submission but cannot consume FP16 image rows in prefill.
+    CANN_LMEngine_Result result{};
+    const CResult result_guard(&result, CANN_LMEngine_ResultDestroy);
+    EXPECT_EQ(CANN_LMEngine_ExecutorGenerateMultiModal(executor.get(), &prompt, nullptr, nullptr, &result),
+              CANN_LM_ENGINE_FAILURE);
+    EXPECT_EQ(result.token_ids_count, 0u);
+}
+
+TEST(MultiModalRotaryTest, PacksSlicedImageAndDecodePosition)
+{
+    TokenizerConfig config;
+    config.tokenizer_file = EOS_TOKENIZER_FIXTURE "/bpe_fixture_tokenizer.json";
+    config.special_tokens = {{"<image>", 20},  {"</image>", 21}, {"<slice>", 22},
+                             {"</slice>", 23}, {"\n", 24},       {"<|image_pad|>", 25}};
+    Status status = Status::FAILURE;
+    BPETokenizer tokenizer(config, &status);
+    ASSERT_TRUE(status.ok());
+
+    const std::vector<TokenId> ids{20, 25, 21, 22, 25, 23, 24, 22, 25, 23};
+    const std::vector<ImageLayout> layouts{{{1, 1}, {2, 1}, {1, 1}}};
+    const std::vector<uint32_t> expected{0x60400000U, 0x60400000U, 0x60c20000U, 0x60400000U, 0x60400000U, 0x60400000U,
+                                         0x60c00000U, 0x60410000U, 0x60410000U, 0x60410000U, 3U};
+    ModalityRows rows;
+    ASSERT_TRUE(rows.BuildRotaryPositions(tokenizer, ids, layouts, 25, 64));
+    EXPECT_EQ(rows.rotary_positions, expected);
+
+    ModalityRows invalid;
+    auto missingMarker = ids;
+    missingMarker[6] = 4;
+    EXPECT_FALSE(invalid.BuildRotaryPositions(tokenizer, missingMarker, layouts, 25, 64));
+}
+
+// ENG-04: Decode failure for !linear_cache context must call RollbackCache_ & ClearActiveGenerate_ so the
+// context/executor is NOT permanently locked in INVALID_STATE.
+TEST(EosStopTest, DecodeFailureRollsBackAndKeepsContextUsable_ENG04)
+{
+    eos_stop_mock::ResetMocks();
+    EosTestEnv env(-1);
+    ASSERT_TRUE(env.engine->InitStatus().ok());
+    Context ctx;
+    ASSERT_TRUE(env.engine->CreateContext(&ctx).ok());
+    ASSERT_TRUE(env.engine->SetContext(ctx.id()).ok());
+
+    // Fail on Run #2 (Run #1 = prefill succeeds, Run #2 = decode step 1 fails!).
+    eos_stop_mock::EosModelManager::fail_on_run_call = 2;
+    Prompt p;
+    p.text = "a";
+    RequestOptions ro;
+    ro.max_tokens = 4;
+    Result r1;
+    EXPECT_EQ(env.engine->Generate(p, SamplingParams{}, ro, &r1).code, Status::FAILURE);
+    EXPECT_EQ(r1.finish_reason, FinishReason::Error);
+
+    // Subsequent Generate AND DestroyContext on the same context MUST succeed (no permanent INVALID_STATE lockup!).
+    eos_stop_mock::EosModelManager::fail_on_run_call = 0;
+    Result r2;
+    EXPECT_EQ(env.engine->Generate(p, SamplingParams{}, ro, &r2).code, Status::SUCCESS);
+    EXPECT_EQ(r2.finish_reason, FinishReason::MaxTokens);
+    EXPECT_EQ(r2.token_ids.size(), 4u);
+    EXPECT_EQ(env.engine->DestroyContext(ctx.id()).code, Status::SUCCESS);
 }
 
 } // namespace

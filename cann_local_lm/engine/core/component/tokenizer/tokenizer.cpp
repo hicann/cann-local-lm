@@ -12,6 +12,7 @@
 #include "infra/log.h"
 
 #include <algorithm>
+#include <array>
 #include <unordered_map>
 
 namespace cann_local_lm::engine {
@@ -166,6 +167,7 @@ std::optional<int> SPMTokenizer::special_token_id(std::string_view name) const
 // ── 静态自注册（与 TokenizerFactory::create 同翻译单元——链接丢弃约束）──────
 REGISTER_TOKENIZER(Algorithm::BPE, BPETokenizer);
 REGISTER_TOKENIZER(Algorithm::Qwen, QwenTokenizer);
+REGISTER_TOKENIZER(Algorithm::MiniCPM, MiniCPMTokenizer);
 REGISTER_TOKENIZER(Algorithm::SPM, SPMTokenizer);
 
 namespace tokenizer_detail {
@@ -286,7 +288,6 @@ void ExtractAddedTokens(std::string_view text, const std::vector<std::pair<std::
                         std::vector<AddedSegment>* out)
 {
     out->clear();
-    // 长度降序索引（added 数量级 ~26，线性扫描足够）
     std::vector<size_t> order(added.size());
     for (size_t i = 0; i < added.size(); ++i) {
         order[i] = i;
@@ -294,40 +295,36 @@ void ExtractAddedTokens(std::string_view text, const std::vector<std::pair<std::
     std::sort(order.begin(), order.end(),
               [&added](size_t a, size_t b) { return added[a].first.size() > added[b].first.size(); });
 
-    std::string_view pending; // 当前未 flush 的原文片段
-    size_t pos = 0;
-    const size_t n = text.size();
-    auto flush = [&pending, out]() {
-        if (!pending.empty()) {
-            out->push_back({false, 0, pending});
-            pending = std::string_view();
-        }
-    };
-    while (pos < n) {
-        bool matched = false;
-        for (size_t oi = 0; oi < order.size(); ++oi) {
-            const auto& [lit, id] = added[order[oi]];
-            if (lit.empty() || pos + lit.size() > n) {
-                continue;
-            }
-            if (text.compare(pos, lit.size(), lit) == 0) {
-                flush();
-                out->push_back({true, id, std::string_view()});
-                pos += lit.size();
-                matched = true;
-                break;
-            }
-        }
-        if (!matched) {
-            if (pending.empty()) {
-                pending = text.substr(pos, 1);
-            } else {
-                pending = text.substr(static_cast<size_t>(pending.data() - text.data()), pending.size() + 1);
-            }
-            ++pos;
+    // Keep the original longest-first tie order within each leading byte.
+    std::array<std::vector<size_t>, 256> candidates;
+    for (size_t index : order) {
+        const auto& literal = added[index].first;
+        if (!literal.empty()) {
+            candidates[static_cast<unsigned char>(literal.front())].push_back(index);
         }
     }
-    flush();
+    size_t start = 0;
+    size_t pos = 0;
+    while (pos < text.size()) {
+        const auto& bucket = candidates[static_cast<unsigned char>(text[pos])];
+        const auto it = std::find_if(bucket.begin(), bucket.end(), [&added, text, pos](size_t index) {
+            const auto& literal = added[index].first;
+            return text.compare(pos, literal.size(), literal) == 0;
+        });
+        if (it == bucket.end()) {
+            ++pos;
+            continue;
+        }
+        if (start < pos) {
+            out->push_back({false, 0, text.substr(start, pos - start)});
+        }
+        out->push_back({true, added[*it].second, {}});
+        pos += added[*it].first.size();
+        start = pos;
+    }
+    if (start < text.size()) {
+        out->push_back({false, 0, text.substr(start)});
+    }
 }
 
 } // namespace tokenizer_detail

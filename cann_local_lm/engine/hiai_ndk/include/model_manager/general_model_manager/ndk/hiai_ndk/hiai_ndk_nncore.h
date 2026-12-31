@@ -1,5 +1,5 @@
 /**
- * Copyright 2024-2024 Huawei Technologies Co., Ltd
+ * Copyright (c) 2024-2024 Huawei Technologies Co., Ltd. All rights reserved.
  */
 
 #ifndef HIAI_FOUNDATION_HIAI_NDK_HIAI_NDK_NNCORE_H
@@ -13,6 +13,8 @@
 #include "model_manager/general_model_manager/ndk/hiai_ndk/hiai_ndk_align.h"
 
 namespace hiai {
+OH_NNCompilation* HIAI_NDK_NNCompilation_ConstructWithOfflineModelFile(const char* modelPath);
+
 OH_NNCompilation* HIAI_NDK_NNCompilation_ConstructWithOfflineModelBuffer(const void* modelBuffer, size_t modelSize);
 
 // Build 的内部前置（设备选择），虽不在 LLM 接口表，但为 NNCompilation_Build 的调用闭包
@@ -71,6 +73,37 @@ NN_TensorDesc* HIAI_NDK_NNExecutor_CreateOutputTensorDesc(const OH_NNExecutor* e
 
 Status HIAI_NDK_NNExecutor_RunSync(OH_NNExecutor* executor, std::vector<NN_Tensor*> inputs,
                                    std::vector<NN_Tensor*> outputs);
+
+Status HIAI_NDK_NNExecutor_RunSyncRaw(OH_NNExecutor* executor, NN_Tensor* const * inputs, size_t inputCount,
+                                      NN_Tensor* const * outputs, size_t outputCount);
+
+bool HIAI_NDK_NNExecutor_IsAsyncSupported();
+
+Status HIAI_NDK_NNExecutor_SetOnRunDone(OH_NNExecutor* executor, NN_OnRunDone onRunDone);
+
+Status HIAI_NDK_NNExecutor_SetOnServiceDied(OH_NNExecutor* executor, NN_OnServiceDied onServiceDied);
+
+struct HIAI_NDK_RunAsyncArgs {
+    NN_Tensor* const * inputs{nullptr};
+    size_t inputCount{0};
+    NN_Tensor* const * outputs{nullptr};
+    size_t outputCount{0};
+    int32_t timeout{0};
+    void* userData{nullptr};
+};
+
+Status HIAI_NDK_NNExecutor_RunAsyncRaw(OH_NNExecutor* executor, const HIAI_NDK_RunAsyncArgs& args);
+
+// Opt-in DMA cache synchronization for state shared by a graph's inputs and outputs.
+bool ResidentTensorSyncEnabled();
+bool ResidentTensorSyncActive();
+Status HIAI_NDK_NNTensor_GetFd(const NN_Tensor* tensor, int* fd);
+int FlushTensorCache(int fd);
+int InvalidateTensorCache(int fd);
+int FlushTensorCacheRange(void* addr, size_t bytes, int fd);
+int InvalidateTensorCacheRange(void* addr, size_t bytes, int fd);
+Status RunSyncWithResidentTensors(OH_NNExecutor* executor, const std::vector<NN_Tensor*>& inputs,
+                                  const std::vector<NN_Tensor*>& outputs, const std::vector<int>& residentFds);
 
 // 内部调用闭包：NNTensor_Create/CreateWithFd 与 HiAITensor_CreateKVCache 的设备 ID 前置
 size_t HIAI_NDK_GetDeviceID();

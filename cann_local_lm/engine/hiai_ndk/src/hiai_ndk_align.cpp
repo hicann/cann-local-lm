@@ -1,5 +1,5 @@
 /**
- * Copyright 2023-2023 Huawei Technologies Co., Ltd
+ * Copyright (c) 2023-2023 Huawei Technologies Co., Ltd. All rights reserved.
  */
 
 #include "hiai_ndk_align.h"

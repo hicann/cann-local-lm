@@ -14,7 +14,13 @@
 #include <gtest/gtest.h>
 
 #include <fstream>
+#include "model/built_model.h"
+#include "model_manager/model_manager.h"
+#include "tensor/nd_tensor_buffer.h"
+#include <chrono>
+#include <cstdlib>
 #include <string>
+#include <unistd.h>
 
 namespace cann_local_lm::engine {
 namespace {
@@ -339,6 +345,31 @@ TEST(EngineExecutorTest, SetContextNotFoundLogsPipelineSetContext)
     EXPECT_NE(out.find("pipeline.set_context"), std::string::npos);
 }
 
+TEST(EngineExecutorTest, DestroyContextSucceedsImmediatelyAfterFailedGenerate)
+{
+    EngineExecutor engine_executor(DummyArtifact());
+    Context ctx;
+    if (!engine_executor.CreateContext(&ctx).ok()) {
+        FAIL() << "CreateContext failed";
+    }
+    if (!engine_executor.SetContext(ctx.id()).ok()) {
+        FAIL() << "SetContext failed";
+    }
+    Prompt prompt;
+    prompt.text = "hello";
+    SamplingParams sp;
+    Result res;
+    auto gen_st = engine_executor.Generate(prompt, sp, RequestOptions{}, &res);
+    if (gen_st.ok()) {
+        ADD_FAILURE() << "Expected Generate to fail on dummy artifact";
+    }
+    // Terminal failure must clear active_generates_ and scheduler state before returning.
+    const auto destroy_st = engine_executor.DestroyContext(ctx.id());
+    if (destroy_st.code != Status::SUCCESS) {
+        ADD_FAILURE() << "DestroyContext failed with code " << static_cast<int>(destroy_st.code);
+    }
+}
+
 } // namespace
 } // namespace cann_local_lm::engine
 
@@ -355,7 +386,7 @@ namespace {
 std::string WriteTempBpeVocab()
 {
     static int seq = 0;
-    const std::string p = "/tmp/ut_cfg_bpe_" + std::to_string(++seq) + ".json";
+    const std::string p = "/tmp/ut_cfg_bpe_" + std::to_string(::getpid()) + "_" + std::to_string(++seq) + ".json";
     std::ofstream f(p);
     f << R"({"model":{"type":"BPE","vocab":{"a":0,"b":1},"merges":[]}})";
     return p;
@@ -366,7 +397,7 @@ std::string WriteTempBpeVocab()
 std::string WriteTempNonBpeVocab()
 {
     static int seq = 0;
-    const std::string p = "/tmp/ut_cfg_nonbpe_" + std::to_string(++seq) + ".json";
+    const std::string p = "/tmp/ut_cfg_nonbpe_" + std::to_string(::getpid()) + "_" + std::to_string(++seq) + ".json";
     std::ofstream f(p);
     f << R"({"model":{"type":"Unigram","vocab":{"a":0,"b":1},"merges":[]}})";
     return p;
@@ -2002,6 +2033,260 @@ TEST(KvCacheTensorApiTest, SevenArgOverloadKeepsLegacyAxisOrder_TC609)
     EXPECT_EQ(out[1]->GetTensorDesc().tensorName, "kv_cache_v_0");
     EXPECT_EQ(out[0]->GetTensorDesc().dataType, DataType::FLOAT32);
     EXPECT_EQ(out[0]->GetSize(), 16u * 2u * 3u * 4u * 4u); // fp32 4B
+}
+
+namespace {
+struct ScopedEnvGuard {
+    std::string key;
+    bool had_prev = false;
+    std::string prev;
+    ScopedEnvGuard(const char* k, const char* val) : key(k)
+    {
+        if (const char* p = std::getenv(k)) {
+            had_prev = true;
+            prev = p;
+        }
+        if (val) {
+            setenv(k, val, 1);
+        } else {
+            unsetenv(k);
+        }
+    }
+    ~ScopedEnvGuard()
+    {
+        if (had_prev) {
+            setenv(key.c_str(), prev.c_str(), 1);
+        } else {
+            unsetenv(key.c_str());
+        }
+    }
+};
+
+std::string MakeStubOmcFile(const char* tag)
+{
+    std::string path = std::string("/tmp/ut_stub_") + tag + "_" + std::to_string(::getpid()) + ".omc";
+    std::ofstream ofs(path, std::ios::binary);
+    const char bytes[16] = "STUB_OMC_MODEL!";
+    ofs.write(bytes, sizeof(bytes));
+    return path;
+}
+} // namespace
+
+// Real ModelManagerNDKImpl + stub NDK .so: verify 8-entry SyncTensorCache LRU handles
+// 8 distinct buffer sets without thrashing, evicts cleanly on 9th set, and stays safe
+// when a previously cached shared_ptr<INDTensorBuffer> is destroyed (expired weak_ptr).
+TEST(ModelManagerNdkTest, SyncTensorCacheEightEntryLruAndExpiredWeakPtr)
+{
+    if (std::getenv("CANN_LM_NDK_LIB_DIR") == nullptr) {
+        GTEST_SKIP() << "Requires the host NDK stub.";
+    }
+    const std::string omc = MakeStubOmcFile("lru8");
+    auto built = hiai::CreateBuiltModel();
+    ASSERT_NE(built, nullptr);
+    ASSERT_EQ(built->RestoreFromFile(omc.c_str()), hiai::SUCCESS);
+
+    auto mm = hiai::CreateModelManager();
+    ASSERT_NE(mm, nullptr);
+    hiai::ModelInitOptions init_opts;
+    ASSERT_EQ(mm->Init(init_opts, built, nullptr), hiai::SUCCESS);
+
+    const auto in_descs = built->GetInputTensorDescs();
+    const auto out_descs = built->GetOutputTensorDescs();
+    ASSERT_EQ(in_descs.size(), 4u);
+    ASSERT_EQ(out_descs.size(), 1u);
+
+    auto make_set = [&]() {
+        std::pair<std::vector<std::shared_ptr<hiai::INDTensorBuffer>>,
+                  std::vector<std::shared_ptr<hiai::INDTensorBuffer>>>
+            s;
+        for (const auto& d : in_descs) {
+            auto b = hiai::CreateNDTensorBuffer(d);
+            EXPECT_NE(b, nullptr);
+            s.first.push_back(b);
+        }
+        for (const auto& d : out_descs) {
+            auto b = hiai::CreateNDTensorBuffer(d);
+            EXPECT_NE(b, nullptr);
+            s.second.push_back(b);
+        }
+        return s;
+    };
+
+    // Build 9 distinct buffer sets; run sets 0..7 twice (exercising 8-entry cache),
+    // then set 8 (evicting LRU), then cycle back through 0..7, then destroy set 3 and replace it.
+    std::vector<decltype(make_set())> sets;
+    for (int i = 0; i < 9; ++i) {
+        sets.push_back(make_set());
+    }
+    for (int round = 0; round < 2; ++round) {
+        for (int i = 0; i < 8; ++i) {
+            ASSERT_EQ(mm->Run(sets[i].first, sets[i].second), hiai::SUCCESS) << "round=" << round << " set=" << i;
+        }
+    }
+    // 9th set triggers LRU eviction.
+    ASSERT_EQ(mm->Run(sets[8].first, sets[8].second), hiai::SUCCESS);
+    // Destroy set 3 buffers to expire weak_ptr entries inside the cache, then allocate fresh set and run.
+    sets[3].first.clear();
+    sets[3].second.clear();
+    sets[3] = make_set();
+    for (int i = 0; i < 9; ++i) {
+        ASSERT_EQ(mm->Run(sets[i].first, sets[i].second), hiai::SUCCESS) << "post-expire set=" << i;
+    }
+
+    mm->DeInit();
+    std::remove(omc.c_str());
+}
+
+// Real ModelManagerNDKImpl + stub libhiai_foundation.so: verify NPU-only policy readback passes
+// under default & strict modes, logs-and-continues on corrupt readback in default mode, and
+// rejects Init cleanly when CANN_LM_STRICT_NPU_ONLY=1 + STUB_CORRUPT_NPU_READBACK=1.
+TEST(ModelManagerNdkTest, NpuOnlyPolicyStubReadbackAndStrictMismatchRejected)
+{
+    if (std::getenv("CANN_LM_NDK_LIB_DIR") == nullptr) {
+        GTEST_SKIP() << "Requires the host NDK stub.";
+    }
+    const std::string omc = MakeStubOmcFile("npupolicy");
+    auto make_built = [&]() {
+        auto b = hiai::CreateBuiltModel();
+        EXPECT_NE(b, nullptr);
+        if (b) {
+            EXPECT_EQ(b->RestoreFromFile(omc.c_str()), hiai::SUCCESS);
+        }
+        return b;
+    };
+
+    {
+        ScopedEnvGuard g1("CANN_LM_ALLOW_CPU_FALLBACK", nullptr);
+        ScopedEnvGuard g2("CANN_LM_STRICT_NPU_ONLY", "1");
+        ScopedEnvGuard g3("STUB_CORRUPT_NPU_READBACK", nullptr);
+        auto built = make_built();
+        auto mm = hiai::CreateModelManager();
+        ASSERT_NE(mm, nullptr);
+        EXPECT_EQ(mm->Init(hiai::ModelInitOptions{}, built, nullptr), hiai::SUCCESS);
+        mm->DeInit();
+    }
+    {
+        ScopedEnvGuard g1("CANN_LM_ALLOW_CPU_FALLBACK", nullptr);
+        ScopedEnvGuard g2("CANN_LM_STRICT_NPU_ONLY", "1");
+        ScopedEnvGuard g3("STUB_CORRUPT_NPU_READBACK", "1");
+        auto built = make_built();
+        auto mm = hiai::CreateModelManager();
+        ASSERT_NE(mm, nullptr);
+        EXPECT_EQ(mm->Init(hiai::ModelInitOptions{}, built, nullptr), hiai::FAILURE);
+    }
+    {
+        ScopedEnvGuard g1("CANN_LM_ALLOW_CPU_FALLBACK", nullptr);
+        ScopedEnvGuard g2("CANN_LM_STRICT_NPU_ONLY", "0");
+        ScopedEnvGuard g3("STUB_CORRUPT_NPU_READBACK", "1");
+        auto built = make_built();
+        auto mm = hiai::CreateModelManager();
+        ASSERT_NE(mm, nullptr);
+        EXPECT_EQ(mm->Init(hiai::ModelInitOptions{}, built, nullptr), hiai::SUCCESS);
+        mm->DeInit();
+    }
+
+    std::remove(omc.c_str());
+}
+
+// R5a: Real ModelManagerNDKImpl + stub NDK .so async execution verification:
+// delayed cross-thread overlap, RunAsync failure, OnServiceDied wakeup, and CANN_LM_ASYNC_RUN=0 fallback.
+TEST(ModelManagerNdkTest, RunAsyncDelayedOverlapAndServiceDiedAndFallback)
+{
+    if (std::getenv("CANN_LM_NDK_LIB_DIR") == nullptr) {
+        GTEST_SKIP() << "Requires the host NDK stub.";
+    }
+    const std::string omc = MakeStubOmcFile("runasync");
+    auto make_built = [&]() {
+        auto b = hiai::CreateBuiltModel();
+        EXPECT_NE(b, nullptr);
+        if (b) {
+            EXPECT_EQ(b->RestoreFromFile(omc.c_str()), hiai::SUCCESS);
+        }
+        return b;
+    };
+    auto make_io = [&](const std::shared_ptr<hiai::IBuiltModel>& built) {
+        std::pair<std::vector<std::shared_ptr<hiai::INDTensorBuffer>>,
+                  std::vector<std::shared_ptr<hiai::INDTensorBuffer>>>
+            io;
+        for (const auto& d : built->GetInputTensorDescs()) {
+            io.first.push_back(hiai::CreateNDTensorBuffer(d));
+        }
+        for (const auto& d : built->GetOutputTensorDescs()) {
+            io.second.push_back(hiai::CreateNDTensorBuffer(d));
+        }
+        return io;
+    };
+
+    // 1. Delayed async execution overlaps with host CPU work and returns SUCCESS on WaitAsync.
+    {
+        ScopedEnvGuard g1("CANN_LM_ASYNC_RUN", "1");
+        ScopedEnvGuard g2("STUB_ASYNC_DELAY_MS", "30");
+        ScopedEnvGuard g3("STUB_RUNASYNC_FAIL", nullptr);
+        ScopedEnvGuard g4("STUB_FIRE_SERVICE_DIED", nullptr);
+        auto built = make_built();
+        auto mm = hiai::CreateModelManager();
+        ASSERT_NE(mm, nullptr);
+        hiai::ModelInitOptions opts;
+        opts.enableAsyncRun = true;
+        ASSERT_EQ(mm->Init(opts, built, nullptr), hiai::SUCCESS);
+        ASSERT_TRUE(mm->SupportsAsyncRun());
+        auto [inputs, outputs] = make_io(built);
+
+        const auto t0 = std::chrono::steady_clock::now();
+        ASSERT_EQ(mm->RunAsync(inputs, outputs, 5000), hiai::SUCCESS);
+        const auto launch_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
+                                                                                     t0)
+                                   .count();
+        EXPECT_LT(launch_ms, 25) << "RunAsync must return before 30ms delayed worker finishes";
+        ASSERT_EQ(mm->WaitAsync(), hiai::SUCCESS);
+        // Also verify sync Run() on an async-compiled executor works seamlessly.
+        ASSERT_EQ(mm->Run(inputs, outputs), hiai::SUCCESS);
+        mm->DeInit();
+    }
+
+    // 2. RunAsync immediate failure and OnServiceDied never deadlock WaitAsync.
+    {
+        ScopedEnvGuard g1("CANN_LM_ASYNC_RUN", "1");
+        ScopedEnvGuard g2("STUB_ASYNC_DELAY_MS", nullptr);
+        auto built = make_built();
+        auto mm = hiai::CreateModelManager();
+        ASSERT_NE(mm, nullptr);
+        hiai::ModelInitOptions opts;
+        opts.enableAsyncRun = true;
+        ASSERT_EQ(mm->Init(opts, built, nullptr), hiai::SUCCESS);
+        auto [inputs, outputs] = make_io(built);
+
+        {
+            ScopedEnvGuard gf("STUB_RUNASYNC_FAIL", "1");
+            EXPECT_EQ(mm->RunAsync(inputs, outputs, 5000), hiai::FAILURE);
+            EXPECT_EQ(mm->WaitAsync(), hiai::SUCCESS); // already drained on failed launch
+        }
+        {
+            ScopedEnvGuard gd("STUB_FIRE_SERVICE_DIED", "1");
+            EXPECT_EQ(mm->RunAsync(inputs, outputs, 5000), hiai::FAILURE);
+            EXPECT_EQ(mm->WaitAsync(), hiai::SUCCESS);
+        }
+        mm->DeInit();
+    }
+
+    // 3. CANN_LM_ASYNC_RUN=0 disables async mode cleanly and keeps sync Run operational.
+    {
+        ScopedEnvGuard g1("CANN_LM_ASYNC_RUN", "0");
+        ScopedEnvGuard g2("STUB_ASYNC_DELAY_MS", nullptr);
+        auto built = make_built();
+        auto mm = hiai::CreateModelManager();
+        ASSERT_NE(mm, nullptr);
+        hiai::ModelInitOptions opts;
+        opts.enableAsyncRun = true;
+        ASSERT_EQ(mm->Init(opts, built, nullptr), hiai::SUCCESS);
+        EXPECT_FALSE(mm->SupportsAsyncRun());
+        auto [inputs, outputs] = make_io(built);
+        EXPECT_EQ(mm->RunAsync(inputs, outputs, 5000), hiai::UNSUPPORTED);
+        EXPECT_EQ(mm->Run(inputs, outputs), hiai::SUCCESS);
+        mm->DeInit();
+    }
+
+    std::remove(omc.c_str());
 }
 
 } // namespace cann_local_lm::engine

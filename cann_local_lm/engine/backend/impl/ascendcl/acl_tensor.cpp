@@ -224,6 +224,41 @@ Status SetStateTensorBufferZero(INDTensorBuffer& tensor, size_t offset, size_t b
     return context && AclOk(aclrtMemset(start, bytes, 0, bytes), "zero state") ? SUCCESS : FAILURE;
 }
 
+// Save and restore the committed bank only. The other bank is scratch for the
+// next Run and must not be swapped until all outputs have been copied successfully.
+Status ReadStateTensorBuffer(INDTensorBuffer& tensor, void* dst, size_t bytes)
+{
+    auto* state = dynamic_cast<AclTensor*>(&tensor);
+    if (!state || !state->IsState() || !dst || bytes > state->GetSize()) {
+        return INVALID_PARAM;
+    }
+    if (bytes == 0) {
+        return SUCCESS;
+    }
+    AclContextScope context(state->GetTensorDesc().deviceId);
+    return context && AclOk(aclrtMemcpy(dst, bytes, state->DevicePtr(false), bytes, ACL_MEMCPY_DEVICE_TO_HOST),
+                            "save state") ?
+               SUCCESS :
+               FAILURE;
+}
+
+Status WriteStateTensorBuffer(INDTensorBuffer& tensor, const void* src, size_t bytes)
+{
+    auto* state = dynamic_cast<AclTensor*>(&tensor);
+    if (!state || !state->IsState() || !src || bytes > state->GetSize()) {
+        return INVALID_PARAM;
+    }
+    if (bytes == 0) {
+        return SUCCESS;
+    }
+    AclContextScope context(state->GetTensorDesc().deviceId);
+    return context &&
+                   AclOk(aclrtMemcpy(state->DevicePtr(false), state->GetSize(), src, bytes, ACL_MEMCPY_HOST_TO_DEVICE),
+                         "restore state") ?
+               SUCCESS :
+               FAILURE;
+}
+
 std::shared_ptr<INDTensorBuffer> CreateStateTensorBuffer(const NDTensorDesc& desc)
 {
     return AllocateTensor(desc, true);
@@ -250,4 +285,74 @@ std::shared_ptr<INDTensorBuffer> CreateNDTensorBuffer(const NDTensorDesc&, const
 std::shared_ptr<INDTensorBuffer> CreateKVCacheBuffer(const NDTensorDesc&, size_t, size_t) { return nullptr; }
 
 Status ResizeKVCacheBuffer(const std::shared_ptr<INDTensorBuffer>&, size_t) { return UNSUPPORTED; }
+
+// AclModelManager copies ordinary inputs from the host in Bind and synchronously
+// copies outputs back before Run returns. Only state banks are device-resident.
+Status PrepareDeviceResidentKv(const std::shared_ptr<INDTensorBuffer>& tensor)
+{
+    auto* acl = dynamic_cast<AclTensor*>(tensor.get());
+    if (!acl) {
+        return INVALID_PARAM;
+    }
+    return acl->IsState() ? SUCCESS : UNSUPPORTED;
+}
+
+Status SyncTensorForCpuRead(const std::shared_ptr<INDTensorBuffer>& tensor)
+{
+    if (!tensor) {
+        return INVALID_PARAM;
+    }
+    return tensor->GetData() ? SUCCESS : UNSUPPORTED;
+}
+
+Status InvalidateTensorForCpuRead(const std::shared_ptr<INDTensorBuffer>& tensor)
+{
+    return SyncTensorForCpuRead(tensor);
+}
+
+Status InvalidateTensorRangeForCpuRead(const std::shared_ptr<INDTensorBuffer>& tensor, size_t offset, size_t bytes)
+{
+    if (!tensor || offset > tensor->GetSize() || bytes > tensor->GetSize() - offset) {
+        return INVALID_PARAM;
+    }
+    return SyncTensorForCpuRead(tensor);
+}
+
+void CommitTensorHostWrites(INDTensorBuffer&) {}
+void CommitTensorHostRange(INDTensorBuffer&, void*, size_t) {}
+bool IsResidentTensorSyncActive() { return false; }
+
+bool QueryNativeTensorDesc(const std::shared_ptr<INDTensorBuffer>& tensor, NDTensorDesc* out)
+{
+    if (!out || !dynamic_cast<AclTensor*>(tensor.get())) {
+        return false;
+    }
+    *out = tensor->GetTensorDesc();
+    return true;
+}
+
+bool TensorsShareBacking(const std::shared_ptr<INDTensorBuffer>& a, const std::shared_ptr<INDTensorBuffer>& b)
+{
+    // Two different device-only state tensors both have a null host pointer.
+    return a && b && (a == b || (a->GetData() && a->GetData() == b->GetData()));
+}
+
+// OHOS DMA-BUF views and KV35 page commitment have no AscendCL equivalent.
+// Decline optional allocations so callers use independent, fully allocated tensors.
+void SetBlobDmaBufAllocatorForTest(BlobDmaBufAllocFn) {}
+bool IsBlobDmaBufBacked(const std::shared_ptr<INDTensorBuffer>&) { return false; }
+std::shared_ptr<INDTensorBuffer> CreateAliasedNDTensorBuffer(const NDTensorDesc&,
+                                                             const std::shared_ptr<INDTensorBuffer>&, size_t)
+{
+    return nullptr;
+}
+
+bool IsSupportedKv35Capacity(int32_t) noexcept { return false; }
+bool IsKv35CodesDesc(const NDTensorDesc&, size_t*) noexcept { return false; }
+size_t CeilKv35Bucket(size_t, size_t capacity) noexcept { return capacity; }
+Kv35Mode ResolveKv35Mode(const char*, int, int, bool) noexcept { return Kv35Mode::Off; }
+std::shared_ptr<INDTensorBuffer> TryCreateKv35Codes(const NDTensorDesc&, Kv35Mode) { return nullptr; }
+bool EnsureKv35Length(const std::shared_ptr<INDTensorBuffer>&, size_t) { return false; }
+bool PrepareKv35Binding(const std::shared_ptr<INDTensorBuffer>&) { return false; }
+size_t Kv35CommittedLength(const std::shared_ptr<INDTensorBuffer>&) { return 0; }
 } // namespace hiai

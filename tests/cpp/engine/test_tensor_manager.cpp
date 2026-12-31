@@ -15,6 +15,8 @@
 // ut_engine_executor；本目标原属 model_executor_ut 注册面）。
 #include "core/tensor_manager.h"
 
+#include <atomic>
+#include <cstdlib>
 #include <gtest/gtest.h>
 #include <memory>
 
@@ -158,6 +160,215 @@ TEST(TensorManagerTest, CreateKvCacheTensorRejectsDimProductOverflow)
         TensorManager::Instance().CreateKvCacheTensor({1}, 1 << 30, 1 << 30, 1 << 30, 1, DataType::FLOAT16, &ts).code,
         Status::INVALID_ARGUMENT); // (2^30)^3 = 2^90 > 2^64
     EXPECT_TRUE(ts.empty());
+}
+
+struct ScopedEnvVar {
+    const char* key;
+    std::string prev;
+    bool had_prev = false;
+    ScopedEnvVar(const char* k, const char* val) : key(k)
+    {
+        if (const char* cur = std::getenv(key); cur != nullptr) {
+            had_prev = true;
+            prev = cur;
+        }
+        if (val != nullptr) {
+            ::setenv(key, val, 1);
+        } else {
+            ::unsetenv(key);
+        }
+    }
+    ~ScopedEnvVar()
+    {
+        if (had_prev) {
+            ::setenv(key, prev.c_str(), 1);
+        } else {
+            ::unsetenv(key);
+        }
+    }
+};
+
+struct ScopedBlobHook {
+    explicit ScopedBlobHook(hiai::BlobDmaBufAllocFn fn) { hiai::SetBlobDmaBufAllocatorForTest(std::move(fn)); }
+    ~ScopedBlobHook() { hiai::SetBlobDmaBufAllocatorForTest(nullptr); }
+};
+
+TEST(TensorManagerTest, BlobDmaBufBacksKvWhenForcedAndReleasesOwnerOnDestroy)
+{
+    ScopedEnvVar env_blob("CANN_LM_BLOB_KV", "1");
+    std::atomic<int> alloc_calls{0};
+    std::atomic<int> owner_destroyed{0};
+    ScopedBlobHook hook([&](size_t bytes, hiai::BlobDmaBufHandle* out) {
+        ++alloc_calls;
+        out->fd = 42;
+        out->bytes = bytes;
+        out->owner = std::shared_ptr<void>(new int(1), [&](void* p) {
+            delete static_cast<int*>(p);
+            ++owner_destroyed;
+        });
+        return true;
+    });
+
+    std::vector<std::shared_ptr<ITensorBuffer>> ts;
+    ASSERT_TRUE(TensorManager::Instance()
+                    .CreateKvCacheTensor(/*layer_ids=*/{0}, /*kv_cache_max_len=*/16, /*heads=*/2, /*batch=*/1,
+                                         /*dim=*/8, DataType::INT8, &ts)
+                    .ok());
+    ASSERT_EQ(ts.size(), 2u);
+    EXPECT_EQ(alloc_calls.load(), 2);
+    EXPECT_TRUE(hiai::IsBlobDmaBufBacked(ts[0]));
+    EXPECT_TRUE(hiai::IsBlobDmaBufBacked(ts[1]));
+    EXPECT_EQ(owner_destroyed.load(), 0);
+    ts.clear();
+    EXPECT_EQ(owner_destroyed.load(), 2);
+}
+
+TEST(TensorManagerTest, BlobDmaBufFailureFallsBackToIonAndIonFailureFallsBackToBlob)
+{
+    // Case 1: BLOB fails under CANN_LM_BLOB_KV=1 -> falls back cleanly to ION Create.
+    {
+        ScopedEnvVar env_blob("CANN_LM_BLOB_KV", "1");
+        std::atomic<int> blob_attempts{0};
+        ScopedBlobHook hook([&](size_t, hiai::BlobDmaBufHandle*) {
+            ++blob_attempts;
+            return false;
+        });
+        TensorDesc d;
+        d.dims = {1, 2, 16, 8};
+        d.dataType = DataType::INT8;
+        d.tensorName = "kv_cache_k_0";
+        std::shared_ptr<ITensorBuffer> t;
+        ASSERT_TRUE(TensorManager::Instance().CreateTensor(d, 0, &t).ok());
+        ASSERT_NE(t, nullptr);
+        EXPECT_EQ(blob_attempts.load(), 1);
+        EXPECT_FALSE(hiai::IsBlobDmaBufBacked(t));
+    }
+
+    // Case 2: Auto mode + ION ceiling hit (STUB_ION_ALLOC_FAIL=1) -> BLOB rescues allocation!
+    {
+        ScopedEnvVar env_blob("CANN_LM_BLOB_KV", nullptr);
+        ScopedEnvVar env_ion("STUB_ION_ALLOC_FAIL", "1");
+        std::atomic<int> blob_rescues{0};
+        ScopedBlobHook hook([&](size_t bytes, hiai::BlobDmaBufHandle* out) {
+            ++blob_rescues;
+            out->fd = 99;
+            out->bytes = bytes;
+            out->owner = std::make_shared<int>(7);
+            return true;
+        });
+        TensorDesc d;
+        d.dims = {1, 2, 16, 8};
+        d.dataType = DataType::INT8;
+        d.tensorName = "kv_cache_v_0";
+        std::shared_ptr<ITensorBuffer> t;
+        ASSERT_TRUE(TensorManager::Instance().CreateTensor(d, 0, &t).ok());
+        ASSERT_NE(t, nullptr);
+        EXPECT_EQ(blob_rescues.load(), 1);
+        EXPECT_TRUE(hiai::IsBlobDmaBufBacked(t));
+        EXPECT_EQ(t->GetSize(), 256u);
+    }
+
+    // Case 3: CANN_LM_BLOB_KV=0 disables BLOB fallback even when ION fails.
+    {
+        ScopedEnvVar env_blob("CANN_LM_BLOB_KV", "0");
+        ScopedEnvVar env_ion("STUB_ION_ALLOC_FAIL", "1");
+        std::atomic<int> blob_calls{0};
+        ScopedBlobHook hook([&](size_t bytes, hiai::BlobDmaBufHandle* out) {
+            ++blob_calls;
+            out->fd = 99;
+            out->bytes = bytes;
+            out->owner = std::make_shared<int>(7);
+            return true;
+        });
+        TensorDesc d;
+        d.dims = {1, 2, 16, 8};
+        d.dataType = DataType::INT8;
+        d.tensorName = "kv_cache_v_0";
+        std::shared_ptr<ITensorBuffer> t;
+        EXPECT_FALSE(TensorManager::Instance().CreateTensor(d, 0, &t).ok());
+        EXPECT_EQ(blob_calls.load(), 0);
+    }
+}
+
+// Kirin X90 ROM rejects Format::ND in OH_NNTensor_CreateWithFd ("unsupport tensorFormat: 2")
+// and requires 4D NCHW/NHWC with channel > 0. Verify both 4D and non-4D ND tensors succeed
+// via BLOB DMA-BUF while preserving the caller-visible Format::ND TensorDesc unchanged.
+TEST(TensorManagerTest, BlobDmaBufUsesNchw4dDescWhenRomRejectsNdCreateWithFd)
+{
+    if (std::getenv("CANN_LM_NDK_LIB_DIR") == nullptr) {
+        GTEST_SKIP() << "Requires host NDK stub";
+    }
+    ScopedEnvVar blob_env("CANN_LM_BLOB_KV", "1");
+    ScopedEnvVar rom_env("STUB_REJECT_ND_CREATE_WITH_FD", "1");
+    std::atomic<int> alloc_calls{0};
+    std::atomic<int> live_owners{0};
+    ScopedBlobHook hook([&](size_t bytes, hiai::BlobDmaBufHandle* out) -> bool {
+        alloc_calls.fetch_add(1);
+        live_owners.fetch_add(1);
+        out->fd = 99;
+        out->bytes = bytes;
+        out->owner = std::shared_ptr<void>(new int(1), [&](void* p) {
+            delete static_cast<int*>(p);
+            live_owners.fetch_sub(1);
+        });
+        return true;
+    });
+
+    {
+        TensorDesc desc4d{{1, 2, 16, 8}, DataType::INT8, Format::ND, "kv_cache_k_0"};
+        std::shared_ptr<ITensorBuffer> buf4d;
+        ASSERT_TRUE(TensorManager::Instance().CreateTensor(desc4d, 0, &buf4d).ok());
+        ASSERT_NE(buf4d, nullptr);
+        EXPECT_TRUE(hiai::IsBlobDmaBufBacked(buf4d));
+        EXPECT_EQ(buf4d->GetTensorDesc().format, Format::ND);
+        EXPECT_EQ(buf4d->GetTensorDesc().dims, (std::vector<int32_t>{1, 2, 16, 8}));
+        EXPECT_EQ(buf4d->GetSize(), 256u);
+
+        TensorDesc desc3d{{2, 16, 8}, DataType::FLOAT16, Format::ND, "kv_cache_v_0"};
+        std::shared_ptr<ITensorBuffer> buf3d;
+        ASSERT_TRUE(TensorManager::Instance().CreateTensor(desc3d, 0, &buf3d).ok());
+        ASSERT_NE(buf3d, nullptr);
+        EXPECT_TRUE(hiai::IsBlobDmaBufBacked(buf3d));
+        EXPECT_EQ(buf3d->GetTensorDesc().format, Format::ND);
+        EXPECT_EQ(buf3d->GetTensorDesc().dims, (std::vector<int32_t>{2, 16, 8}));
+        EXPECT_EQ(buf3d->GetSize(), 512u);
+        EXPECT_EQ(live_owners.load(), 2);
+    }
+    EXPECT_EQ(alloc_calls.load(), 2);
+    EXPECT_EQ(live_owners.load(), 0);
+}
+
+TEST(TensorManagerTest, NdkCacheStatusStickyNopAndCachedSizeConsistent)
+{
+    if (std::getenv("CANN_LM_NDK_LIB_DIR") == nullptr) {
+        GTEST_SKIP() << "Requires host NDK stub";
+    }
+    TensorDesc desc{{1, 2, 16, 8}, DataType::INT8, Format::ND, "state_cache_test"};
+    std::shared_ptr<ITensorBuffer> buf;
+    ASSERT_TRUE(TensorManager::Instance().CreateTensor(desc, 0, &buf).ok());
+    ASSERT_NE(buf, nullptr);
+
+    // Repeated GetSize() calls return consistent cached byte size.
+    EXPECT_EQ(buf->GetSize(), 256u);
+    EXPECT_EQ(buf->GetSize(), 256u);
+
+    // Initial cache status is UNSET (0).
+    EXPECT_EQ(buf->GetCacheStatus(), 0u);
+
+    // Setting NOP (4) becomes sticky after readback confirmation.
+    buf->SetCacheStatus(4u);
+    EXPECT_EQ(buf->GetCacheStatus(), 4u);
+    EXPECT_EQ(buf->GetCacheStatus(), 4u);
+    buf->SetCacheStatus(4u);
+    EXPECT_EQ(buf->GetCacheStatus(), 4u);
+
+    // Explicit transitions away from NOP (0 / 2) invalidate the sticky cache immediately.
+    buf->SetCacheStatus(0u);
+    EXPECT_EQ(buf->GetCacheStatus(), 0u);
+    buf->SetCacheStatus(2u);
+    EXPECT_EQ(buf->GetCacheStatus(), 2u);
+    buf->SetCacheStatus(4u);
+    EXPECT_EQ(buf->GetCacheStatus(), 4u);
 }
 
 } // namespace

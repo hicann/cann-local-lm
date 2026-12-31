@@ -36,6 +36,30 @@ std::string FormatDimsForLog(const std::vector<int32_t>& dims)
     }
     return s;
 }
+
+void WarnHeadsOrEndDimMismatch(std::atomic<uint32_t>& warned, int layer, bool is_value, const TensorDesc& desc,
+                               const std::vector<int32_t>& expect)
+{
+    uint32_t warn_bits = 0;
+    if (desc.dims[1] != expect[1]) {
+        warn_bits |= 1u << 1; // heads 维
+    }
+    if (desc.dims[3] != expect[3]) {
+        warn_bits |= 1u << 2; // 末维
+    }
+    const uint32_t seen = warned.fetch_or(warn_bits, std::memory_order_relaxed);
+    if ((warn_bits & ~seen) != 0u) {
+        const char* dim_label = (warn_bits & (1u << 1)) != 0u ?
+                                    ((warn_bits & (1u << 2)) != 0u ? "heads+end" : "heads") :
+                                    "end";
+        CANN_LLM_LOGW("kv_pool.ensure: %s dim differs from meta expectation "
+                      "(layer=%d, %s) — expect HF [batch=%d, heads=%d, kv_len=%d, "
+                      "dim=%d], graph dims=[%s]；om 图为形状权威，继续（每池同类只"
+                      "告本次）",
+                      dim_label, layer, is_value ? "V" : "K", expect[0], expect[1], expect[2], expect[3],
+                      FormatDimsForLog(desc.dims).c_str());
+    }
+}
 } // namespace
 
 KvCachePool::KvCachePool(int max_batch_size, int kv_cache_max_len, int num_hidden_layers, int num_kv_heads,
@@ -170,12 +194,17 @@ Status KvCachePool::CheckKvDescCommon(int layer, bool is_value, const TensorDesc
 
 Status KvCachePool::ValidateKvShape(int layer, bool is_value, const TensorDesc& desc, int position) const
 {
+    // QSA native INT8 K8/V8 cache [2, cap, 256] (may be reported 3D or 4D-padded by om):
+    // om graph desc is authoritative; skip HF 4D FP16 shape expectation check.
+    if (desc.dataType == DataType::INT8) {
+        return Status::SUCCESS;
+    }
     // ── R3：HF 期望序 [batch,heads,len,dim] 与图 dims 比对（EnsureKvDesc 记账/
     //    EnsureKvTensor 建形共用。只认 HF 序逐位比对，不兼容旧约定序）──
     if (desc.dims.size() != 4) {
         // dims 数 ≠ 4：无法逐位比对 → 告警一次（池生命周期去重）后照常记账/直建
         static constexpr uint32_t WARN_DIMS_COUNT = 1u << 0;
-        if (!(warned_.fetch_or(WARN_DIMS_COUNT, std::memory_order_relaxed) & WARN_DIMS_COUNT)) {
+        if ((warned_.fetch_or(WARN_DIMS_COUNT, std::memory_order_relaxed) & WARN_DIMS_COUNT) == 0u) {
             CANN_LLM_LOGW("kv_pool.ensure: non-4D KV slot desc (layer=%d, %s, "
                           "ndims=%zu, dims=[%s]) — 跳过 HF 期望比对，按图 desc 处理（每池"
                           "只告本次）",
@@ -204,23 +233,7 @@ Status KvCachePool::ValidateKvShape(int layer, bool is_value, const TensorDesc& 
     }
     // 其余维（heads dims[1]/末维 dims[3]）失配 → 告警，每类池内去重一次，
     // 不终止（om 图自洽，host 不直接寻址 KV tensor；om 为形状权威）
-    uint32_t warn_bits = 0;
-    if (desc.dims[1] != expect[1]) {
-        warn_bits |= 1u << 1; // heads 维
-    }
-    if (desc.dims[3] != expect[3]) {
-        warn_bits |= 1u << 2; // 末维
-    }
-    const uint32_t seen = warned_.fetch_or(warn_bits, std::memory_order_relaxed);
-    if (warn_bits & ~seen) {
-        CANN_LLM_LOGW("kv_pool.ensure: %s dim differs from meta expectation "
-                      "(layer=%d, %s) — expect HF [batch=%d, heads=%d, kv_len=%d, "
-                      "dim=%d], graph dims=[%s]；om 图为形状权威，继续（每池同类只"
-                      "告本次）",
-                      (warn_bits & (1u << 1)) ? ((warn_bits & (1u << 2)) ? "heads+end" : "heads") : "end", layer,
-                      is_value ? "V" : "K", expect[0], expect[1], expect[2], expect[3],
-                      FormatDimsForLog(desc.dims).c_str());
-    }
+    WarnHeadsOrEndDimMismatch(warned_, layer, is_value, desc, expect);
     return Status::SUCCESS;
 }
 
@@ -306,6 +319,16 @@ Status KvCachePool::EnsureKvTensor(int layer, bool is_value, const TensorDesc& d
     //    om 图工位 desc 权威经账本传递）──
     TensorDesc d = desc; // dims/dtype/format 以图工位 desc 为权威
     d.tensorName = std::string(is_value ? "kv_cache_v_" : "kv_cache_k_") + std::to_string(layer);
+    if (kv35Mode_ != hiai::Kv35Mode::Off) {
+        if (auto codes = hiai::TryCreateKv35Codes(d, kv35Mode_)) {
+            const std::size_t committed = hiai::Kv35CommittedLength(codes);
+            if (kv35CommittedLen_ == 0u || committed < kv35CommittedLen_) {
+                kv35CommittedLen_ = committed;
+            }
+            slot = std::move(codes);
+            return Status::SUCCESS;
+        }
+    }
     std::vector<std::shared_ptr<ITensorBuffer>> created;
     Status create_status = TensorManager::Instance().CreateKvCacheTensorWithDescs({d}, &created);
     if (!create_status.ok()) {
@@ -320,10 +343,57 @@ Status KvCachePool::EnsureKvTensor(int layer, bool is_value, const TensorDesc& d
     if (hiai::SetStateTensorBufferZero(*t) != hiai::SUCCESS) {
         return Status::FAILURE;
     }
+    hiai::CommitTensorHostWrites(*t);
     CANN_LLM_LOGI("kv_pool.ensure_tensor: layer %d %s tensor created dims=[%s], dtype=%d, "
                   "bytes=%zu — om graph desc 直建",
                   layer, kv_name, FormatDimsForLog(desc.dims).c_str(), static_cast<int>(desc.dataType), t->GetSize());
     slot = std::move(t);
+    return Status::SUCCESS;
+}
+
+Status KvCachePool::PrepareKv35Binding()
+{
+    std::lock_guard<std::mutex> lk(mtx_);
+    if (kv35Mode_ != hiai::Kv35Mode::Stage16K) {
+        return Status::SUCCESS;
+    }
+    for (const auto& tensor : tensors_) {
+        if (!hiai::PrepareKv35Binding(tensor)) {
+            CANN_LLM_LOGE("kv35: full commit failed for %s, refusing context binding",
+                          tensor ? tensor->GetTensorDesc().tensorName.c_str() : "missing slot");
+            return Status::FAILURE;
+        }
+    }
+    kv35Mode_ = hiai::Kv35Mode::Full;
+    kv35CommittedLen_ = static_cast<std::size_t>(kv_cache_max_len_);
+    return Status::SUCCESS;
+}
+
+Status KvCachePool::EnsureKv35Committed(std::size_t needed_len)
+{
+    std::lock_guard<std::mutex> lk(mtx_);
+    if (kv35Mode_ != hiai::Kv35Mode::Dynamic || needed_len <= kv35CommittedLen_) {
+        return Status::SUCCESS;
+    }
+    std::size_t min_committed = static_cast<std::size_t>(kv_cache_max_len_);
+    for (const auto& tensor : tensors_) {
+        if (!tensor) {
+            continue;
+        }
+        if (!hiai::EnsureKv35Length(tensor, needed_len)) {
+            CANN_LLM_LOGE("kv35: dynamic grow failed for %s (needed=%zu)", tensor->GetTensorDesc().tensorName.c_str(),
+                          needed_len);
+            return Status::FAILURE;
+        }
+        const std::size_t c = hiai::Kv35CommittedLength(tensor);
+        if (c > 0u && c < min_committed) {
+            min_committed = c;
+        }
+    }
+    kv35CommittedLen_ = min_committed;
+    if (kv35CommittedLen_ >= static_cast<std::size_t>(kv_cache_max_len_)) {
+        kv35Mode_ = hiai::Kv35Mode::Full;
+    }
     return Status::SUCCESS;
 }
 
@@ -542,6 +612,8 @@ Status KvCachePool::BindFrom(const KvCachePool& src)
     // 记账合法，Q12 裁定 a）→ 按"未指向"处理，仍 SUCCESS（SetContext 恒成功契约）
     if (src.TensorCount() == 0) {
         std::fill(tensors_.begin(), tensors_.end(), nullptr);
+        kv35Mode_ = hiai::Kv35Mode::Off;
+        kv35CommittedLen_ = 0u;
         CANN_LLM_LOGD("kv_pool.bind_from: src pool has 0 tensors (host/stub form) — "
                       "shell stays unbound");
         return Status::SUCCESS;
@@ -561,6 +633,8 @@ Status KvCachePool::BindFrom(const KvCachePool& src)
     for (std::size_t i = 0; i < tensors_.size(); ++i) {
         tensors_[i] = src.tensors_[i];
     }
+    kv35Mode_ = src.kv35Mode_;
+    kv35CommittedLen_ = src.kv35CommittedLen_;
     CANN_LLM_LOGI("kv_pool.bind_from: shell now forwards %zu tensors to source pool "
                   "(kv_layers=%d)",
                   tensors_.size(), NumKvLayers());
@@ -573,6 +647,8 @@ void KvCachePool::ClearTensors() noexcept
     // 清转发登记（DestroyContext 消费）：回全空"未指向"态；只清指针不动显存
     // （真显存在 Context 池，随其析构释放）。
     std::fill(tensors_.begin(), tensors_.end(), nullptr);
+    kv35Mode_ = hiai::Kv35Mode::Off;
+    kv35CommittedLen_ = 0u;
 }
 
 int KvCachePool::NumKvLayers() const noexcept { return static_cast<int>(kv_layer_ids_.size()); }

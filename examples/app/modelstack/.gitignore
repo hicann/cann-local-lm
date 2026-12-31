@@ -1,0 +1,43 @@
+/node_modules
+/oh_modules
+/local.properties
+/build-profile.local.json5
+/.idea
+**/build
+/.hvigor
+.cxx
+/.clangd
+/.clang-format
+/.clang-tidy
+**/.test
+/.appanalyzer
+# 三方源码：构建时由 scripts/sync-engine.sh 从 cann-local-lm 仓库拷贝，不入库
+/entry/src/main/cpp/third_party/
+# 模型引擎预编译产物（由 scripts/build-engine.sh 生成）
+/entry/src/main/libs/
+# 本地校验解包目录
+/verify-out/
+**/oh_modules/
+**/oh-package-lock.json5
+/.bitfun/
+
+# 分发包构建产物（packaging/package.sh 生成）
+/dist/
+# 本地签名材料与安装包（绝不入库）
+*.p12
+*.p7b
+*.cer
+*.pem
+*.p8
+*.jks
+*.keystore
+*.hap
+
+# 内部设计、评审与验证资料（不随开源分支发布，本地保留）
+/docs/*
+!/docs/manual-model-import.md
+!/docs/image-processing.md
+
+# PNG resources staged by hvigorfile.ts
+/AppScope/resources/base/media/*.png
+/entry/src/main/resources/base/media/*.png

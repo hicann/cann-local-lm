@@ -28,6 +28,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -37,6 +38,7 @@ namespace cann_local_lm::engine {
 /// M-02 行读取策略（仅前向声明；类定义在 .cpp 的 detail 命名空间，公开头无 API 面）。
 namespace detail {
 class TableSource;
+struct PrefetchState;
 } // namespace detail
 
 /// 多模态 embedding 在 token 序列中的占位符定位条目（Preprocessor 用于占位符替换）。
@@ -63,18 +65,26 @@ enum class EmbeddingPath { TokenId, Embedding };
 /// 统一在此解析；FillInputs/维度修正/SetInputData/debug inject 四消费点共用）。
 inline constexpr char kEmbedSlotName[] = "input_embed";
 inline constexpr char kEmbedSlotAlias[] = "embeddings";
+inline constexpr char kEmbedSlotHiddenAlias[] = "hidden";
 
-/// name→index 解析 embedding 输入工位：规范名优先、别名兜底（两者并存取规范名）；
+/// name→index 解析 embedding 输入工位：规范名优先、别名兜底（input_embed > embeddings > hidden）；
 /// 均缺 → name_index.end()（各消费点自行按各自口径报错）。
 inline std::unordered_map<std::string, std::size_t>::const_iterator FindEmbedSlot(
     const std::unordered_map<std::string, std::size_t>& name_index)
 {
     auto it = name_index.find(kEmbedSlotName);
-    return it != name_index.end() ? it : name_index.find(kEmbedSlotAlias);
+    if (it != name_index.end()) {
+        return it;
+    }
+    it = name_index.find(kEmbedSlotAlias);
+    return it != name_index.end() ? it : name_index.find(kEmbedSlotHiddenAlias);
 }
 
 /// om 输入 desc 工位名匹配（维度修正等按名遍历场景）：规范名或别名。
-inline bool IsEmbedSlotName(const std::string& name) { return name == kEmbedSlotName || name == kEmbedSlotAlias; }
+inline bool IsEmbedSlotName(const std::string& name)
+{
+    return name == kEmbedSlotName || name == kEmbedSlotAlias || name == kEmbedSlotHiddenAlias;
+}
 
 /// embedding scale 输入工位名：引擎规范名 embed_scales，omc 转换器导出别名
 /// embeddings_scale（gemma4 c42 实名，解析同 FindEmbedSlot 口径）。
@@ -148,15 +158,20 @@ struct EmbeddingConfig {
     /// （identity 数据与主表同一文件，启用与否由图工位判定）；identity host
     /// 查表只服务 Embedding 部署形态（TokenId 形态 identity 由图内自理，
     /// pipeline InitEmbedding_ 门控）。
+    struct SectionSpec {
+        std::string weights;
+        std::string type;                // "fp32"|"fp16"|"bf16"|"int8"|"int4"
+        std::string scale_type;          // ""|"none"|"fp32"|"fp16"
+        std::string quant_mode;          // ""|"per_token"|"per_group"
+        std::string load_mode;           // ""|"in_memory"|"in_flash"
+        std::string identity_type;       // ""|"fp32"|"fp16"|"bf16"|"int8"|"int4"
+        std::string identity_scale_type; // ""|"fp32"|"fp16"|"none" (bf16 only)
+        size_t vocab_size = 0;
+        size_t hidden_dim = 0;
+    };
+
     /// 错误：未知枚举 → INVALID_ARGUMENT（解析步骤转段降级）。
-    static Status FromSection(const std::string& weights,
-                              const std::string& type,                // "fp32"|"fp16"|"int8"|"int4"
-                              const std::string& scale_type,          // ""|"none"|"fp32"|"fp16"
-                              const std::string& quant_mode,          // ""|"per_token"|"per_group"
-                              const std::string& load_mode,           // ""|"in_memory"|"in_flash"
-                              const std::string& identity_type,       // ""|"fp32"|"fp16"|"int8"|"int4"
-                              const std::string& identity_scale_type, // ""|"fp32"|"fp16"
-                              size_t vocab_size, size_t hidden_dim, EmbeddingConfig* out);
+    static Status FromSection(const SectionSpec& spec, EmbeddingConfig* out);
 };
 
 /// engine 内部 embedding 模块（pipeline/model_executor/UT 消费；不对外暴露）。
@@ -187,6 +202,8 @@ public:
     Status Gather(const TokenId* ids, size_t count, std::shared_ptr<ITensorBuffer> out_embed,
                   std::shared_ptr<ITensorBuffer> out_scales) const;
 
+    Status GatherToHost(TokenId id, void* dst, size_t dst_bytes) const;
+
     /// 4.1.3：主动填模型输入工位（依赖 input bundle + name→index，D-05）。
     /// TokenId 路径不要求先 Load（表在模型权重中，D-02）；Embedding 路径要求已 Load。
     ///       写入类型以工位 TensorDesc.dataType 为准（D-06），不匹配经值展开转换。
@@ -198,6 +215,15 @@ public:
     Status FillInputs(const std::vector<std::shared_ptr<ITensorBuffer>>& inputs,
                       const std::unordered_map<std::string, size_t>& name_index, EmbeddingPath path, const TokenId* ids,
                       size_t count);
+
+    /// Asynchronously prefetch the next prefill chunk's flash embeddings while NPU runs the current chunk.
+    /// If `next_direct_tensor` is provided (different bucket), writes directly into it with zero staging RAM;
+    /// otherwise stages into a temporary buffer copied in parallel on the next FillInputs call.
+    void StartPrefetch(const TokenId* ids, size_t count, DataType slot_type,
+                       const std::shared_ptr<ITensorBuffer>& next_direct_tensor = nullptr);
+    void CancelPrefetch() noexcept;
+    void ReleasePrefetchBuffer() noexcept;
+    void AdviseDropPageCache() const noexcept;
 
     /// gemma4 per_layer_token_identity 表加载：与 Load 同构的第二个表源
     /// （独立状态，不混用 loaded_）。identity 表取自 config.table_path 主表段
@@ -243,6 +269,8 @@ private:
     EmbeddingConfig identity_cfg_{}; // LoadTokenIdentity 成功后的配置快照（含行宽 W）
     size_t identity_row_bytes_ = 0;  // 行宽 W × 存储元素大小
     bool identity_loaded_ = false;
+    mutable std::mutex prefetch_mtx_;
+    std::unique_ptr<detail::PrefetchState> prefetch_;
 };
 
 } // namespace cann_local_lm::engine

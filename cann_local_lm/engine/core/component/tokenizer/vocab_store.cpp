@@ -69,6 +69,15 @@ public:
     const std::string& normalizer_type() const { return normalizer_type_; }
     const std::string& normalizer_pattern() const { return normalizer_pattern_; }
     const std::string& normalizer_content() const { return normalizer_content_; }
+    void ClearTransient() noexcept
+    {
+        std::vector<std::pair<std::string, std::int64_t>>().swap(added_tokens_);
+        std::vector<std::int64_t>().swap(special_ids_);
+        std::vector<std::pair<std::string, std::int64_t>>().swap(vocab_pairs_);
+        std::vector<std::string>().swap(merges_raw_);
+        std::vector<std::pair<std::string, std::string>>().swap(merge_pairs_);
+        std::vector<std::string>().swap(merge_pair_);
+    }
 
 private:
     bool HandleNumber(std::int64_t v);
@@ -965,6 +974,7 @@ Status VocabStore::load_from_json_(const VocabSource& src)
         data.has_replace_normalizer = true;
         data.replace_normalizer = {sax.normalizer_pattern(), sax.normalizer_content()};
     }
+    sax.ClearTransient();
 
     // 全部校验通过：提交成员
     tok2id_ = std::move(data.tok2id);
@@ -1042,6 +1052,8 @@ std::optional<std::string_view> VocabStore::id_to_token(int id) const
 size_t VocabStore::vocab_size() const { return id2tok_.size(); }
 
 const std::vector<std::pair<std::string, std::string>>& VocabStore::merges() const { return merges_; }
+
+void VocabStore::ReleaseMerges() noexcept { std::vector<std::pair<std::string, std::string>>().swap(merges_); }
 
 const std::vector<std::pair<std::string, int>>& VocabStore::added_tokens() const { return added_tokens_; }
 

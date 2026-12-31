@@ -8,11 +8,19 @@
 
 #include "api/cpp/request_handle.h"
 
+#define CANN_LM_USAGE_IMPLEMENTATION
+#include "pipeline/prompt_usage.h"
 #include "pipeline/scheduler.h"
 
 #include <utility>
 
 namespace cann_local_lm::engine {
+
+namespace internal {
+static thread_local PromptUsage* currentUsage = nullptr;
+
+PromptUsage* ExchangePromptUsage(PromptUsage* sink) noexcept { return std::exchange(currentUsage, sink); }
+} // namespace internal
 
 RequestHandle::RequestHandle() noexcept = default;
 RequestHandle::RequestHandle(RequestHandle&&) noexcept = default;
@@ -84,6 +92,9 @@ Status RequestHandle::Wait(Result* out)
             out->token_ids = impl_->token_ids;
             out->text = impl_->text;
             out->finish_reason = impl_->finish_reason;
+            if (internal::currentUsage != nullptr) {
+                *internal::currentUsage = {impl_->prompt_ids.size(), impl_->reusable_len, true};
+            }
             return Status::SUCCESS;
         case RequestStatus::Canceled:
             // 丢弃部分 token（不返回给用户）

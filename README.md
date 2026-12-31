@@ -2,7 +2,7 @@
 
 简体中文 | [English](README_en.md)
 
-## 🔥 Latest News
+## 🔥 最新动态
 
 - [2026/12] **ExecuTorch-NPU（昇腾 ExecuTorch 生态入口）能力齐套**：基于 ExecuTorch 1.5.0 提供 Ascend AOT Backend（PyTorch → PTE/PTD → AscendCL/NPU），覆盖通用模型、纯文本大模型（Qwen3.5 / Gemma4 英文 MMLU 全量验证）、**DFlash 投机推理**（Gemma4 / Qwen3.5）以及**多模态全链推理**（单图、音频、多图与视频，manifest 驱动归一单 PTE + `mm_session` C++ Runner + OCRBench/MMMU/CoVoST/MVBench 设备端验收），详见 [ExecuTorch-NPU](executorch_npu/README.md)。
 - [2026/10] converter当前能力：HuggingFace模型 → epair导出（torch.export + FX→GE转换 + 权重分离），支持W4A8量化（GPTQ离线 + 运行时激活动态量化）。引擎当前能力：三层推理引擎架构，支持KV Cache管理、异步流式推理、多轮续接、请求取消，适配Kirin平台，提供C++ API以及python API入口。
@@ -86,7 +86,7 @@ cann-local-lm/
 │   ├── third_party/          # nlohmann/json (vendored, MIT)
 │   └── build.sh              # 一站式构建 (C++ Backend → ctest → wheel)
 ├── docs/                     # 设计文档 (converter + engine + 构建 + 版本演进 + 开发者指南)
-├── examples/                 # 端到端用例 (omc 编译 + NPU 出字验证)
+├── examples/                 # 端到端用例 (omc 编译 + NPU 出字验证) 与模型坞应用 (app/modelstack)
 ├── scripts/                  # 构建脚本 (build.sh + build.conf + set_env*.sh + cann_lm_compile/)
 ├── tests/                    # 单元测试 (cpp/ + python/)
 ├── ci/                       # CI/CD
@@ -105,6 +105,7 @@ cann-local-lm/
 | **[executorch_npu/](executorch_npu/README.md)** | 昇腾 ExecuTorch AOT Backend | `python/executorch_npu/`(AscendPartitioner + AscendBackend.preprocess: EP→EPAIR→GE→OM→PTE/PTD) / `runtime/`(C++ Backend: PTE/PTD加载 + Manifest校验 + Stateful API + ACL执行) / `tools/`(Runner / DFlash / mm_session) / `examples/`(TinyMLP/mobilenet_v2/qwen3_5/gemma4 文本·投机·多模态 + MMLU/mm_eval) / `docs/`(双语文档) / `build.sh`(一键构建) |
 | **docs/zh/cann_lm_converter/** | converter设计文档　　　　 | `cli/cli_design.md` / `export/export_design.md` / `quant/quant_design.md` / `README.md`(总览) / `../version_evolution.md`(版本演进)　　　　　　　　　　　　　　　　　　　　　　　　　　　|
 | **examples/test_converter/** | 端到端测试用例　　　　　　 | `export_llm_model/`(C++ omc编译 + om_npu_verify出字验证) / `cann_lm_cli_export/run_pd6_cases.sh`(6用例)　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　|
+| **[examples/app/modelstack/](examples/app/modelstack/README.md)** | 模型坞（ModelDock）鸿蒙 PC 应用 | 本地模型下载与推理 / 对话 / OpenAI 兼容本机 HTTP API / WorkBuddy 接入；含构建、打包与手动导入文档 |
 | **scripts/**　　　　　　　　 | 构建脚本　　　　　　　　　 | `build.sh`(根入口: --pkg 全量构建 + -u UT) / `cann_lm_compile/`(C++ 编译 + set_env + 打 .run 包) / `cann_lm_converter/`(wheel 打包 + install.sh P1 venv 一键安装) / `cann_lm_engine/`(engine wheel 打包) / `build_third_party.sh`(自建 json/gtest/makeself) |
 | **tests/**　　　　　　　　　 | 单元测试　　　　　　　　　 | `cpp/`(C++ GTest; 跑: `bash build.sh -u` → ASAN+ctest) / `python/`(pytest)　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　 |
 | **ci/**　　　　　　　　　　　| CI/CD　　　　　　　　　　　| 流水线定义、构建脚本、镜像配置　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　　 |

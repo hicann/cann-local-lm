@@ -1,0 +1,62 @@
+{
+  "app": {
+    "signingConfigs": [
+      {
+        "name": "default",
+        "type": "HarmonyOS",
+        "material": {
+          "certpath": "/absolute/path/to/your-debug-cert.cer",
+          "keyAlias": "REPLACE_WITH_KEY_ALIAS",
+          "keyPassword": "REPLACE_WITH_KEY_PASSWORD",
+          "profile": "/absolute/path/to/your-debug-profile.p7b",
+          "signAlg": "SHA256withECDSA",
+          "storeFile": "/absolute/path/to/your-debug-keystore.p12",
+          "storePassword": "REPLACE_WITH_STORE_PASSWORD"
+        }
+      }
+    ],
+    "products": [
+      {
+        "name": "default",
+        "targetSdkVersion": "6.1.0(23)",
+        "compatibleSdkVersion": "6.1.0(23)",
+        "runtimeOS": "HarmonyOS",
+        "buildOption": {
+          "strictMode": {
+            "caseSensitiveCheck": true,
+            "useNormalizedOHMUrl": true
+          }
+        },
+        "signingConfig": "default"
+      }
+    ],
+    "buildModeSet": [
+      {
+        "name": "debug"
+      },
+      {
+        // release 对外分发必须启用 installerMode；使用本地签名配置时也要保留这一项。
+        "name": "release",
+        "buildOption": {
+          "packOptions": {
+            "installerMode": true
+          }
+        }
+      }
+    ]
+  },
+  "modules": [
+    {
+      "name": "entry",
+      "srcPath": "./entry",
+      "targets": [
+        {
+          "name": "default",
+          "applyToProducts": [
+            "default"
+          ]
+        }
+      ]
+    }
+  ]
+}

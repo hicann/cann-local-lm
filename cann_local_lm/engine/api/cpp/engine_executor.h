@@ -57,6 +57,10 @@ public:
     /// 构造期初始化结果。SUCCESS = 模型加载与装配完成；
     /// 非 SUCCESS = 加载失败（已终止初始化并卸载，实例不可用于推理）。
     Status InitStatus() const;
+    /// Executor maximum, independent of the active context or cache contents.
+    CacheCapability GetCacheCapability() const noexcept;
+    int HiddenSize() const noexcept;
+    std::string ModelType() const;
 
     ~EngineExecutor();
     EngineExecutor(const EngineExecutor&) = delete; ///< 不可复制
@@ -69,6 +73,7 @@ public:
     /// 创建 Context。成功时 *out 接收有效句柄（返回 Status::SUCCESS）；
     /// 失败时 *out 保持原状（不写入），返回 Status::FAILURE / INVALID_STATE。
     Status CreateContext(Context* out);
+    Status CreateContextWithCachePolicy(Context* out, CachePolicyMode mode);
 
     /// 销毁 Context。释放对应 KV 句柄。
     /// 已销毁的 ContextId 再调返回 SUCCESS（幂等）。

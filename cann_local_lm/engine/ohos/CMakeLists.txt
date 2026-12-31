@@ -46,29 +46,49 @@ set(ENGINE_SRC
     ${_E}/api/cpp/engine_executor.cpp
     ${_E}/api/cpp/request_handle.cpp
     ${_E}/api/c/c_api.cpp
+    ${_E}/api/c/vision_api.cpp
+    ${_E}/api/c/text_stream_api.cpp
     ${_E}/core/tensor_manager.cpp
     ${_E}/core/context.cpp
     ${_E}/utils/data_type_utils.cpp
     ${_E}/utils/debug_tensor_dump.cpp # 【临时调试】推理前后 dump 输入/输出工位
+    ${_E}/core/component/dspark_speculator/dspark_speculator.cpp
+    ${_E}/core/component/dspark_speculator/dspark_model_context.cpp
+    ${_E}/infra/worker_affinity.cpp
     ${_E}/core/component/text_embedding/text_embedding.cpp
+    ${_E}/core/component/text_embedding/modality_rows.cpp
     ${_E}/core/component/model_executor/model_executor.cpp
     ${_E}/core/component/kv_cache_pool/kv_cache_pool.cpp
     ${_E}/core/component/linear_state_pool/linear_state_pool.cpp   # Qwen3.5 线性状态池(support_qwen3.5.md §4.4)
+    ${_E}/core/component/linear_state_pool/state_checkpoint_store.cpp
+    ${_E}/core/component/mtp3_speculator/mtp3_speculator.cpp
     ${_E}/core/component/input_assembler/input_assembler.cpp
     ${_E}/core/component/dfx_collector/dfx_collector.cpp
     ${_E}/core/component/sampler/sampler.cpp
     ${_E}/core/component/tokenizer/tokenizer.cpp
     ${_E}/core/component/tokenizer/bpe_tokenizer.cpp
     ${_E}/core/component/tokenizer/qwen_tokenizer.cpp
+    ${_E}/core/component/tokenizer/minicpm_tokenizer.cpp
     ${_E}/core/component/tokenizer/vocab_store.cpp
     ${_E}/core/component/tokenizer/special_token_handler.cpp
     ${_E}/pipeline/history_prompt_manager.cpp
     ${_E}/pipeline/pipeline_executor.cpp
     ${_E}/pipeline/preprocessor.cpp
+    ${_E}/pipeline/cache_compatibility.cpp
+    ${_E}/pipeline/cache_policy.cpp
+    ${_E}/pipeline/linear_checkpoints.cpp
+    ${_E}/pipeline/megakernel_verify_runner.cpp
+    ${_E}/pipeline/ple_embedding_table.cpp
     ${_E}/pipeline/scheduler.cpp
 )
 
 # ── SHARED 库 ───────────────────────────────────────────────────────────────
+string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" _ohos_proc)
+if(_ohos_proc MATCHES "^(aarch64|arm64)$" OR "${OHOS_ARCH}" STREQUAL "arm64-v8a")
+    option(CANN_LM_ARM_DECODE_OPTIMIZATIONS
+        "Enable the ARMv8.2-A FP16 and dot product decode kernels on compatible devices" ON)
+endif()
+include(../cmake/ArmDecodeOptimizations.cmake)
 add_library(cann_lm_engine SHARED ${ENGINE_SRC})
 # nlohmann/json: find_package (Findnlohmann_json.cmake, 含 vendored fallback)
 # CMAKE_MODULE_PATH 让 cmake 找到 Findnlohmann_json.cmake;
@@ -91,11 +111,13 @@ else()
 endif()
 find_package(nlohmann_json REQUIRED)
 target_include_directories(cann_lm_engine PUBLIC ${_E})
-target_link_libraries(cann_lm_engine PUBLIC cann_backend hilog_ndk.z nlohmann_json::nlohmann_json)
+target_link_libraries(cann_lm_engine PUBLIC cann_backend hilog_ndk.z nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
 target_compile_options(cann_lm_engine PRIVATE -Wall -Wextra -Wpedantic)
+target_compile_definitions(cann_lm_engine PRIVATE CANN_LM_ENGINE_HAS_VISION_EXECUTOR)
 
 # SONAME: 让 bbit/api_smoke 等 NEEDED 记 libcann_lm_engine.so 而非绝对路径
 target_link_options(cann_lm_engine PRIVATE "-Wl,-soname,libcann_lm_engine.so")
+target_link_options(cann_lm_engine PRIVATE "-Wl,-Bsymbolic-functions")
 
 # RPATH 设为 $ORIGIN,便于在鸿蒙设备上就近找到 libc++_shared.so / libcann_lm_engine.so
 set(CMAKE_SKIP_BUILD_RPATH FALSE)

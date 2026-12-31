@@ -86,7 +86,7 @@ cann-local-lm/
 │   ├── third_party/          # nlohmann/json (vendored, MIT)
 │   └── build.sh              # One-stop build (C++ backend → ctest → wheel)
 ├── docs/                     # Design docs (converter + engine + build + version evolution + Developer Guide)
-├── examples/                 # End-to-end use cases (omc compilation + NPU inference verification)
+├── examples/                 # End-to-end use cases (omc compilation + NPU inference verification) and ModelDock app (app/modelstack)
 ├── scripts/                  # Build scripts (build.sh + build.conf + set_env*.sh + cann_lm_compile/)
 ├── tests/                    # Unit tests (cpp/ + python/)
 ├── ci/                       # CI/CD
@@ -105,6 +105,7 @@ cann-local-lm/
 | **[executorch_npu/](executorch_npu/README_en.md)** | Ascend ExecuTorch AOT Backend | `python/executorch_npu/`(AscendPartitioner + AscendBackend.preprocess: EP→EPAIR→GE→OM→PTE/PTD) / `runtime/`(C++ backend: PTE/PTD loading + Manifest validation + Stateful API + ACL execution) / `tools/`(Runner / DFlash / mm_session) / `examples/`(TinyMLP/mobilenet_v2/qwen3_5/gemma4 text·DFlash·multimodal + MMLU/mm_eval) / `docs/`(bilingual docs) / `build.sh`(one-click build) |
 | **docs/en/cann_lm_converter/** | converter design docs                  | `cli/cli_design.md` / `export/export_design.md` / `quant/quant_design.md` / `README.md`(overview) / `../version_evolution.md`(version evolution)                        |
 | **examples/test_converter/**  | End-to-end test cases                  | `export_llm_model/`(C++ omc compilation + om_npu_verify inference verification) / `cann_lm_cli_export/run_pd6_cases.sh`(6 cases)                                      |
+| **[examples/app/modelstack/](examples/app/modelstack/README.md)** | ModelDock HarmonyOS PC app | Local model download and inference / chat / OpenAI-compatible local HTTP API / WorkBuddy integration; includes build, packaging, and manual-import docs |
 | **scripts/**                  | Build scripts                          | `build.sh`(root entry: `--pkg` full build + `-u` UT) / `cann_lm_compile/`(C++ compilation + set_env + `.run` packaging) / `cann_lm_converter/`(wheel packaging + `install.sh` P1 venv one-click install) / `cann_lm_engine/`(engine wheel packaging) / `build_third_party.sh`(self-build json/gtest/makeself) |
 | **tests/**                    | Unit tests                             | `cpp/`(C++ GTest; run: `bash build.sh -u` → ASAN+ctest) / `python/`(pytest)                                                                                |
 | **ci/**                       | CI/CD                                  | Pipeline definitions, build scripts, image configurations                                                                                                             |

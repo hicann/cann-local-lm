@@ -10,10 +10,12 @@
 #include "core/component/tokenizer/tokenizer_detail.h"
 #include "infra/log.h" // CANN_LLM_LOGW（meta id 冲突告警）
 
+#include <algorithm>
 #include <array>
-#include <locale>
+#include <cstdint>
+#include <functional>
 #include <map>
-#include <regex>
+#include <queue>
 #include <unordered_map>
 
 namespace cann_local_lm::engine {
@@ -27,20 +29,256 @@ namespace cann_local_lm::engine {
 
 namespace {
 
-// D-10 预切分正则（含 [a-zA-Z]ü 分支）。
-// 字节级匹配。**钉死 classic locale 编译**（外审 F-07）：
-// 否则 std::regex 按构造时全局 locale 分类 [:alpha:]——宿主进程切到单字节
-// 扩展字符集（如 ISO-8859-1）时 0x80-0xFF 字节分类改变，切分静默分叉。
-const std::regex& PretokRegex()
+inline bool IsAsciiAlpha(unsigned char c) noexcept { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }
+inline bool IsAsciiDigit(unsigned char c) noexcept { return c >= '0' && c <= '9'; }
+inline bool IsAsciiSpace(unsigned char c) noexcept { return c == ' ' || (c >= '\t' && c <= '\r'); }
+inline bool IsNewline(unsigned char c) noexcept { return c == '\r' || c == '\n'; }
+inline bool IsNonSpaceAlnum(unsigned char c) noexcept
 {
-    static const std::regex re = [] {
-        std::regex r;
-        r.imbue(std::locale::classic()); // 先钉 locale 再编译
-        r.assign(R"('s|'t|'re|'ve|'m|'ll|'d|[a-zA-Z]ü|[^\r\n[:alpha:][:digit:]]?[[:alpha:]]+|[[:digit:]]|)"
-                 R"( ?[^\s[:alpha:][:digit:]]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+)");
-        return r;
-    }();
-    return re;
+    return !IsAsciiSpace(c) && !IsAsciiAlpha(c) && !IsAsciiDigit(c);
+}
+
+size_t MatchContraction(const unsigned char* s, size_t rem) noexcept
+{
+    if (s[0] != '\'' || rem < 2) {
+        return 0;
+    }
+    const unsigned char c1 = s[1];
+    if (c1 == 's' || c1 == 't' || c1 == 'm' || c1 == 'd') {
+        return 2;
+    }
+    if (rem < 3) {
+        return 0;
+    }
+    const unsigned char c2 = s[2];
+    if ((c1 == 'r' && c2 == 'e') || (c1 == 'v' && c2 == 'e') || (c1 == 'l' && c2 == 'l')) {
+        return 3;
+    }
+    return 0;
+}
+
+size_t MatchAlphaOrPrefix(const unsigned char* s, size_t n, size_t pos) noexcept
+{
+    const unsigned char c = s[pos];
+    const size_t rem = n - pos;
+    if (IsAsciiAlpha(c) && rem >= 3 && s[pos + 1] == 0xC3 && s[pos + 2] == 0xBC) {
+        return 3;
+    }
+    if (IsAsciiAlpha(c)) {
+        size_t j = pos + 1;
+        while (j < n && IsAsciiAlpha(s[j])) {
+            ++j;
+        }
+        return j - pos;
+    }
+    if (!IsNewline(c) && !IsAsciiDigit(c) && rem >= 2 && IsAsciiAlpha(s[pos + 1])) {
+        size_t j = pos + 2;
+        while (j < n && IsAsciiAlpha(s[j])) {
+            ++j;
+        }
+        return j - pos;
+    }
+    return 0;
+}
+
+size_t MatchPunctOrWhitespace(const unsigned char* s, size_t n, size_t pos) noexcept
+{
+    const unsigned char c = s[pos];
+    const size_t rem = n - pos;
+    if (IsNonSpaceAlnum(c) || (c == ' ' && rem >= 2 && IsNonSpaceAlnum(s[pos + 1]))) {
+        size_t j = pos + (c == ' ' ? 2 : 1);
+        while (j < n && IsNonSpaceAlnum(s[j])) {
+            ++j;
+        }
+        while (j < n && IsNewline(s[j])) {
+            ++j;
+        }
+        return j - pos;
+    }
+    size_t ws_end = pos + 1;
+    size_t last_nl = IsNewline(c) ? pos : n;
+    while (ws_end < n && IsAsciiSpace(s[ws_end])) {
+        if (IsNewline(s[ws_end])) {
+            last_nl = ws_end;
+        }
+        ++ws_end;
+    }
+    if (last_nl != n) {
+        return last_nl + 1 - pos;
+    }
+    if (ws_end < n && ws_end - pos > 1) {
+        return ws_end - 1 - pos;
+    }
+    return ws_end - pos;
+}
+
+// Byte-level exact equivalent of D-10 pre-tokenizer regex under classic locale:
+// 's|'t|'re|'ve|'m|'ll|'d|[a-zA-Z]ü|[^\r\n[:alpha:][:digit:]]?[[:alpha:]]+|[[:digit:]]|
+//  ?[^\s[:alpha:][:digit:]]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+
+size_t MatchNextPiece(const unsigned char* s, size_t n, size_t pos) noexcept
+{
+    if (const size_t len = MatchContraction(s + pos, n - pos); len > 0) {
+        return len;
+    }
+    if (const size_t len = MatchAlphaOrPrefix(s, n, pos); len > 0) {
+        return len;
+    }
+    if (IsAsciiDigit(s[pos])) {
+        return 1;
+    }
+    return MatchPunctOrWhitespace(s, n, pos);
+}
+
+struct BpeNode {
+    int prev;
+    int next;
+    uint32_t ver;
+    bool alive;
+};
+
+struct BpeCandidate {
+    int rank;
+    int left;
+    int right;
+    int32_t merged_id;
+    uint32_t left_ver;
+    uint32_t right_ver;
+    bool operator>(const BpeCandidate& o) const noexcept { return rank != o.rank ? rank > o.rank : left > o.left; }
+};
+
+using BpeQueue = std::priority_queue<BpeCandidate, std::vector<BpeCandidate>, std::greater<BpeCandidate>>;
+
+uint64_t PackPairKey(int32_t a, int32_t b) noexcept
+{
+    return (static_cast<uint64_t>(static_cast<uint32_t>(a)) << 32u) | static_cast<uint32_t>(b);
+}
+
+template <typename CompactMergeVec>
+const typename CompactMergeVec::value_type* LookupCompactMerge(const CompactMergeVec& merges, int32_t a,
+                                                               int32_t b) noexcept
+{
+    if (a < 0 || b < 0 || merges.empty()) {
+        return nullptr;
+    }
+    const uint64_t key = PackPairKey(a, b);
+    const auto it = std::lower_bound(merges.begin(), merges.end(), key,
+                                     [](const auto& entry, uint64_t k) { return entry.pair_key < k; });
+    return (it != merges.end() && it->pair_key == key) ? &(*it) : nullptr;
+}
+
+template <typename CompactMergeVec>
+struct BpeMergeContext {
+    std::vector<int32_t>* word = nullptr;
+    const CompactMergeVec* merges = nullptr;
+    std::vector<BpeNode> nodes;
+    BpeQueue pq;
+};
+
+bool IsCandidateValid(const std::vector<BpeNode>& nodes, const BpeCandidate& c) noexcept
+{
+    return nodes[c.left].alive && nodes[c.right].alive && nodes[c.left].next == c.right &&
+           nodes[c.left].ver == c.left_ver && nodes[c.right].ver == c.right_ver;
+}
+
+template <typename CompactMergeVec>
+void PushBpePair(BpeMergeContext<CompactMergeVec>& ctx, int u, int v)
+{
+    if (u < 0 || v < 0 || !ctx.nodes[u].alive || !ctx.nodes[v].alive) {
+        return;
+    }
+    const auto* rule = LookupCompactMerge(*ctx.merges, (*ctx.word)[u], (*ctx.word)[v]);
+    if (rule != nullptr) {
+        ctx.pq.push(BpeCandidate{rule->rank, u, v, rule->merged_id, ctx.nodes[u].ver, ctx.nodes[v].ver});
+    }
+}
+
+template <typename CompactMergeVec>
+void ApplyBpeMerge(BpeMergeContext<CompactMergeVec>& ctx, int u, int v, int32_t merged_id, std::vector<int>& touched)
+{
+    (*ctx.word)[u] = merged_id;
+    ctx.nodes[v].alive = false;
+    ++ctx.nodes[u].ver;
+    const int nxt = ctx.nodes[v].next;
+    ctx.nodes[u].next = nxt;
+    if (nxt >= 0) {
+        ctx.nodes[nxt].prev = u;
+    }
+    touched.push_back(u);
+}
+
+template <typename CompactMergeVec>
+void ProcessRankBatch(BpeMergeContext<CompactMergeVec>& ctx, const BpeCandidate& first, std::vector<int>& touched)
+{
+    touched.clear();
+    ApplyBpeMerge(ctx, first.left, first.right, first.merged_id, touched);
+    while (!ctx.pq.empty() && ctx.pq.top().rank == first.rank) {
+        const BpeCandidate c = ctx.pq.top();
+        ctx.pq.pop();
+        if (IsCandidateValid(ctx.nodes, c)) {
+            ApplyBpeMerge(ctx, c.left, c.right, c.merged_id, touched);
+        }
+    }
+    for (const int u : touched) {
+        if (!ctx.nodes[u].alive) {
+            continue;
+        }
+        PushBpePair(ctx, ctx.nodes[u].prev, u);
+        PushBpePair(ctx, u, ctx.nodes[u].next);
+    }
+}
+
+template <typename CompactMergeVec>
+void FastBpeMerge(std::vector<int32_t>* word, const CompactMergeVec& merges)
+{
+    const size_t n = word->size();
+    if (n < 2u) {
+        return;
+    }
+    if (n == 2u) {
+        if (const auto* rule = LookupCompactMerge(merges, (*word)[0], (*word)[1]); rule != nullptr) {
+            (*word)[0] = rule->merged_id;
+            word->pop_back();
+        }
+        return;
+    }
+    BpeMergeContext<CompactMergeVec> ctx{word, &merges, std::vector<BpeNode>(n), {}};
+    for (size_t i = 0; i < n; ++i) {
+        ctx.nodes[i] = {static_cast<int>(i) - 1, (i + 1 < n) ? static_cast<int>(i + 1) : -1, 0u, true};
+    }
+    for (size_t i = 0; i + 1 < n; ++i) {
+        PushBpePair(ctx, static_cast<int>(i), static_cast<int>(i + 1));
+    }
+    std::vector<int> touched;
+    while (!ctx.pq.empty()) {
+        const BpeCandidate first = ctx.pq.top();
+        ctx.pq.pop();
+        if (IsCandidateValid(ctx.nodes, first)) {
+            ProcessRankBatch(ctx, first, touched);
+        }
+    }
+    std::vector<int32_t> out;
+    out.reserve(n);
+    for (int cur = 0; cur >= 0; cur = ctx.nodes[cur].next) {
+        if (ctx.nodes[cur].alive) {
+            out.push_back((*word)[cur]);
+        }
+    }
+    *word = std::move(out);
+}
+
+bool TryAppendCachedSpan(const std::unordered_map<std::string_view, std::pair<size_t, size_t>>& spans,
+                         std::string_view piece, std::vector<int>* outIds)
+{
+    const auto hit = spans.find(piece);
+    if (hit == spans.end()) {
+        return false;
+    }
+    const auto [first, last] = hit->second;
+    for (size_t i = first; i < last; ++i) {
+        const int id = (*outIds)[i];
+        outIds->push_back(id);
+    }
+    return true;
 }
 
 // ByteLevel byte→unicode 映射（GPT-2 标准）：可打印区间恒等，其余映射到
@@ -86,7 +324,7 @@ QwenTokenizer::QwenTokenizer(const TokenizerConfig& cfg, Status* status)
     const Status vocab_st = vocab_.load(src);
     specials_.configure(cfg, vocab_st.ok() ? vocab_.special_strip_ids() : std::vector<int>{});
     if (!vocab_st.ok()) {
-        if (status) {
+        if (status != nullptr) {
             *status = vocab_st;
         }
         return;
@@ -105,56 +343,125 @@ QwenTokenizer::QwenTokenizer(const TokenizerConfig& cfg, Status* status)
                           std::string(*vl).c_str(), lit.c_str());
         }
     }
-    // merges → wstring 域 rank 表（构造期一次性，用户拍板口径）
-    {
-        std::wstring a;
-        std::wstring b;
-        for (size_t i = 0; i < vocab_.merges().size(); ++i) {
-            const auto& m = vocab_.merges()[i];
-            if (!tokenizer_detail::Utf8ToWide(m.first, &a) || !tokenizer_detail::Utf8ToWide(m.second, &b)) {
-                if (status) {
-                    *status = Status::FAILURE; // merges 条目非法 UTF-8
-                }
-                return;
-            }
-            merge_ranks_.emplace(std::make_pair(a, b), static_cast<int>(i));
-        }
+    BuildCompactMerges(status);
+}
+
+namespace {
+
+int32_t ResolveCompactSym(const VocabStore& vocab, const std::string& tok,
+                          std::unordered_map<std::string, int32_t>& extra_syms, int32_t* next_extra)
+{
+    if (auto id = vocab.token_to_id(tok)) {
+        return static_cast<int32_t>(*id);
     }
-    if (status) {
+    const auto [it, inserted] = extra_syms.emplace(tok, *next_extra);
+    if (inserted) {
+        ++(*next_extra);
+    }
+    return it->second;
+}
+
+void FillByteSymIds(const VocabStore& vocab, std::array<int32_t, 256>& byte_sym_ids,
+                    std::unordered_map<std::string, int32_t>& extra_syms, int32_t* next_extra)
+{
+    const auto& byte_enc = ByteEncoder();
+    for (size_t b = 0; b < 256u; ++b) {
+        const std::wstring ws(1, static_cast<wchar_t>(byte_enc[b]));
+        std::string utf8;
+        tokenizer_detail::WideToUtf8(ws, &utf8);
+        byte_sym_ids[b] = ResolveCompactSym(vocab, utf8, extra_syms, next_extra);
+    }
+}
+
+} // namespace
+
+void QwenTokenizer::BuildCompactMerges(Status* status)
+{
+    std::unordered_map<std::string, int32_t> extra_syms;
+    int32_t next_extra = static_cast<int32_t>(vocab_.vocab_size());
+    FillByteSymIds(vocab_, byte_sym_ids_, extra_syms, &next_extra);
+
+    const auto& raw_merges = vocab_.merges();
+    compact_merges_.reserve(raw_merges.size());
+    std::wstring tmp_w;
+    for (size_t i = 0; i < raw_merges.size(); ++i) {
+        const auto& m = raw_merges[i];
+        if (!tokenizer_detail::Utf8ToWide(m.first, &tmp_w) || !tokenizer_detail::Utf8ToWide(m.second, &tmp_w)) {
+            if (status != nullptr) {
+                *status = Status::FAILURE;
+            }
+            return;
+        }
+        const int32_t id_a = ResolveCompactSym(vocab_, m.first, extra_syms, &next_extra);
+        const int32_t id_b = ResolveCompactSym(vocab_, m.second, extra_syms, &next_extra);
+        const int32_t merged_id = ResolveCompactSym(vocab_, m.first + m.second, extra_syms, &next_extra);
+        compact_merges_.push_back(CompactMerge{PackPairKey(id_a, id_b), static_cast<int32_t>(i), merged_id});
+    }
+    std::sort(compact_merges_.begin(), compact_merges_.end(), [](const CompactMerge& lhs, const CompactMerge& rhs) {
+        return lhs.pair_key != rhs.pair_key ? lhs.pair_key < rhs.pair_key : lhs.rank < rhs.rank;
+    });
+    auto uniq_end = std::unique(
+        compact_merges_.begin(), compact_merges_.end(),
+        [](const CompactMerge& lhs, const CompactMerge& rhs) { return lhs.pair_key == rhs.pair_key; });
+    compact_merges_.erase(uniq_end, compact_merges_.end());
+    compact_merges_.shrink_to_fit();
+    vocab_.ReleaseMerges();
+    if (status != nullptr) {
         *status = Status::SUCCESS;
     }
 }
 
 void QwenTokenizer::EncodePlainSegment(std::string_view text, std::optional<int> unk, std::vector<int>* outIds) const
 {
-    // ② D-10 正则预切分（字节级）
-    const char* begin = text.data();
-    const char* end = begin + text.size();
-    for (auto it = std::cregex_iterator(begin, end, PretokRegex()); it != std::cregex_iterator(); ++it) {
-        const std::string piece = it->str();
+    // ② D-10 正则预切分（字节级；经虚函数 Pretokenize 分派以保留 MiniCPMTokenizer 覆写）
+    const auto pieces = Pretokenize(text);
+    // Views borrow `pieces` for this segment only. Offsets survive output reallocations.
+    constexpr size_t maxPieces = 4096;
+    const bool reuse = text.size() >= 256;
+    const auto vocab_cap = static_cast<int32_t>(vocab_.vocab_size());
+    std::unordered_map<std::string_view, std::pair<size_t, size_t>> spans;
+    std::vector<int32_t> word;
+    for (const auto& piece_str : pieces) {
+        const std::string_view piece(piece_str);
         if (piece.empty()) {
             continue;
         }
-        // ③ 字节转 Unicode 映射：逐字节 → 码点 → wchar_t wtoken
-        std::vector<std::wstring> word;
+        if (reuse && TryAppendCachedSpan(spans, piece, outIds)) {
+            continue;
+        }
+        const size_t start = outIds->size();
+        word.clear();
         word.reserve(piece.size());
         for (const unsigned char byte : piece) {
-            word.emplace_back(1, static_cast<wchar_t>(ByteEncoder()[byte]));
+            word.push_back(byte_sym_ids_[byte]);
         }
-        // ④ BPE 合并（wstring 域，按 merges 优先级）
-        tokenizer_detail::BpeMerge(&word, merge_ranks_);
-        // ⑤ subword 转回 UTF-8 查表取 id（miss → unk；unk 未配置则跳过）
-        for (const auto& sub : word) {
-            std::string utf8;
-            tokenizer_detail::WideToUtf8(sub, &utf8);
-            if (auto id = vocab_.token_to_id(utf8)) {
-                outIds->push_back(*id);
+        FastBpeMerge(&word, compact_merges_);
+        for (const int32_t sym : word) {
+            if (sym >= 0 && sym < vocab_cap) {
+                outIds->push_back(sym);
             } else if (unk) {
                 outIds->push_back(*unk);
             }
-            // OOV 且无 unk：跳过（Qwen 实物 unk=null；ByteLevel 全字节入表，罕见）
+        }
+        if (reuse && spans.size() < maxPieces) {
+            spans.emplace(piece, std::make_pair(start, outIds->size()));
         }
     }
+}
+
+std::vector<std::string> QwenTokenizer::Pretokenize(std::string_view text) const
+{
+    std::vector<std::string> pieces;
+    const auto* s = reinterpret_cast<const unsigned char*>(text.data());
+    const size_t n = text.size();
+    pieces.reserve(n / 4 + 1);
+    size_t pos = 0;
+    while (pos < n) {
+        const size_t len = MatchNextPiece(s, n, pos);
+        pieces.emplace_back(text.data() + pos, len);
+        pos += len;
+    }
+    return pieces;
 }
 
 Status QwenTokenizer::encode(std::string_view text, const EncodeOptions& opts, std::vector<int>* out_ids)

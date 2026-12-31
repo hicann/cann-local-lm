@@ -9,6 +9,7 @@
 #pragma once
 
 #include "core/context.h"
+#include "core/component/dspark_speculator/dspark_speculator.h"
 #include "core/component/model_executor/model_executor.h"
 #include "core/component/sampler/sampler.h"
 #include "pipeline/preprocessor.h"
@@ -16,6 +17,7 @@
 #include "api/cpp/request_handle.h"
 #include "infra/status.h"
 #include "api/cpp/types.h"
+#include "core/component/text_embedding/modality_rows.h"
 
 #include <atomic>
 #include <cstdint>
@@ -24,11 +26,17 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 namespace cann_local_lm::engine {
 
-class TextEmbedding; // SR20260828001：构造注入的非拥有指针（定义见 text_embedding.h）
+class Mtp3Speculator;
+class TokenizerBase;
+class TextEmbedding;     // SR20260828001：构造注入的非拥有指针（定义见 text_embedding.h）
+class PleEmbeddingTable; // Host pread Per-Layer Embedding (PLE) table
+class ISpeculator;
+class DSparkSpeculator; // 可选原生单图 DSpark 投机解码器（非拥有指针，未启用时 nullptr）
 
 struct RequestId {
     uint64_t value = 0;
@@ -52,6 +60,8 @@ struct RequestImpl {
     int max_tokens = 0;
     /// id 终止集：生成 token 命中 → StopToken 终止。
     std::vector<TokenId> stop_token_ids;
+    /// 模型配置 eos_token_id（供 MTP3 verify_s4 在停词处精准截断提交，防止 KV/GDN 超前）。
+    int eos_token_id = -1;
     /// 字面量终止集：文本尾部命中 → StopString 终止（截去停止子串）。
     /// 依赖 detokenize 不剥离 special token（skip_special_tokens 已移出推理链路）。
     std::vector<std::string> stop_strings;
@@ -64,18 +74,56 @@ struct RequestImpl {
     std::size_t io_budget = SIZE_MAX;
 
     // ── PromptCache 请求级记账（design §4.4；worker 单线程写，无并发面）──
-    /// 排队期间取消可恢复原历史；占用 KV 工位后取消则清空缓存。
+    /// R10 回退快照：提交时台账副本（请求 Failed/Cancel 终态回退重灌）。
     std::vector<TokenId> history_snapshot;
+    /// 提交时池 total_written 快照（与 history_snapshot 同点拷贝；终态
+    /// RollbackTo 回退目标）。
     std::size_t pool_total_written_snapshot = 0;
+    uint64_t rollback_checkpoint_id = 0;
+    /// 提交时 DSpark per-context cursor 快照（零 tensor 拷贝；Failed/Canceled 回退目标）。
+    DSparkSpeculator::ContextSnapshot dspark_snapshot{};
+    bool has_dspark_snapshot = false;
+    /// 本轮全量输入 ids（REQ-2.1：首个 chunk prefill 完成点一次性追加台账；
+    /// R10 回退亦用其首 reusable 位对齐——快照语义已含）。
     std::vector<TokenId> prompt_ids;
+    ModalityRows modality_rows;
+    // Qwen4 M-RoPE per-request state (suffix [qwen4_mrope_base, prompt_ids.size())):
+    Qwen4MRoPEPositions qwen4_mrope;
+    std::size_t qwen4_mrope_base = 0;
+    bool has_qwen4_mrope = false;
+    int32_t mrope_prev_delta = 0;
+    int32_t mrope_delta = 0;
+    std::array<int, 3> mrope_section = {11, 11, 10};
+    struct Qwen4ImageSpan {
+        std::size_t begin = 0;
+        std::size_t end = 0;
+        std::array<int32_t, 3> grid_thw{0, 0, 0};
+        ImageIdentity identity{};
+        bool Same(const Qwen4ImageSpan& other) const noexcept
+        {
+            return begin == other.begin && end == other.end && grid_thw == other.grid_thw && identity.size != 0 &&
+                   identity.size == other.identity.size && identity.digest == other.identity.digest;
+        }
+    };
+    std::vector<Qwen4ImageSpan> qwen4_images;
+    bool has_qwen4_images = false;
+    /// 复用长（MatchCachedTokens 出参；REQ-2.1 台账追加起点 == 提交时台账长,
+    /// prefill 完成点从 reusable 追加到全量长）。
     std::size_t reusable_len = 0;
-    /// 命中的工位在首个 prefill 块开始时恢复到 reusable_len。
+    /// 预绑定 KV 工位：≥0 = 命中请求的台账登记工位（GenerateAsync 按台账
+    /// KvSlotId 预置，首个 prefill 块通过 ResumeSlot 恢复复用位置）。
+    /// -1 = miss/普通请求，走既有 AllocKvSlot 分配路径。
     int kv_slot_prefilled = -1;
-    /// 工位仍为 -1 时，调度器还没有改变 KV。
+    /// 实际占用工位（Step 期回写，命中预绑定/Alloc 分配两路皆覆盖；worker
+    /// 单线程无竞态）：pipeline 首个 prefill 完成记账点读此值回写台账
+    /// SetKvSlotId——使工位记录对 miss 请求也真实（而非恒 0 假设）。
     int kv_slot_actual = -1;
     /// 台账记账已落位标记（首个 prefill chunk 完成点一次性；无 PromptCache
     /// 台账的场景（R3）恒 false，防重入）。
     bool history_prefill_applied = false;
+    std::atomic<bool> kv_mutated{false};
+    bool linear_cache = false;
+    /// Failed/Canceled 请求仅在发布终态之前执行一次回退。
     std::function<void()> rollback_cache;
 
     // ── 推理耗时观测（worker 单线程写，无并发面）──
@@ -83,6 +131,14 @@ struct RequestImpl {
     /// 时写入，已在池/统计跳过重写）。0 = 尚未进入 decode 阶段（失败/
     /// 取消路径无观测意义，不补写）。Completed 终态点（RunLoop）消费。
     std::int64_t decode_start_us = 0;
+
+    // ── Online lossless adaptiveSpec state (worker single-thread, per request) ──
+    int adaptive_eval_steps = 0;
+    int adaptive_committed = 0;
+    int adaptive_epoch_committed = 0;
+    int adaptive_prev_neural_commit = -1;
+    bool neural_draft_throttled = false;
+    std::vector<TokenId> ngram_history_buf;
 
     // 输出（受 mutex 保护）
     std::vector<TokenId> token_ids;
@@ -132,15 +188,28 @@ private:
 
 /// 单次 iteration 的前向产出（Scheduler 填，pipeline 后处理消费）。
 struct StepOutput {
-    std::shared_ptr<ITensorBuffer> logits;           // batched logits（N slot）
-    std::vector<std::shared_ptr<RequestImpl>> slots; // slot i → 请求
+    std::shared_ptr<ITensorBuffer> logits;                     // batched logits（N slot）
+    std::vector<std::shared_ptr<ITensorBuffer>> logits_shards; // 可选分片 logits_part0..N-1（单图时为空或单元素）
+    std::vector<std::shared_ptr<RequestImpl>> slots;           // slot i → 请求
+    std::vector<TokenId> spec_tokens;                          // MTP3 speculative tokens (non-empty = multi-token emit)
     bool is_prefill = false;
+    int32_t greedy_token = -1;
     // prefill 末块（或单块）完成点：chunk 耗尽出队分支置位。诉求：中间块
     // 出口 logits 是对本块末位 prompt 真值的预测（下一块输入带真值），采样/
     // 记账/token_ids/text 均不适用——pipeline 以此旗短路（对齐参考实现
     // "块循环层纯 Forward"分界，详见 tmp_docs/fix_prefill_sample_cache_update_
     // 202610222233.md §3 S3）。失败/未就绪出口恒 false。
     bool is_prefill_last = false;
+    // Run on the worker after emitting the first nonterminal token and before the next step.
+    std::function<Status()> finish_mtp_prefill;
+    // 原生单图 DSpark 投机验证产出（未启用投机时恒 false，零行为变化）
+    bool is_speculative = false;
+    bool is_tree = false;
+    bool used_neural_draft = false;
+    std::vector<TokenId> spec_drafts;
+    DSparkTreePlan spec_tree_plan{};
+    SlotId spec_kv_slot = -1;
+    std::size_t spec_kv_start = 0;
 };
 
 /// 核心组件（需求 #3）：FIFO 任务队列、decode 池（容量 = max_batch_size）、
@@ -154,6 +223,19 @@ public:
     Scheduler(ModelExecutor* prefill_executor, ModelExecutor* decode_executor, Preprocessor* preprocessor,
               TextEmbedding* text_embedding, int max_batch_size);
     ~Scheduler();
+    Scheduler(const Scheduler&) = delete;
+    Scheduler& operator=(const Scheduler&) = delete;
+    Scheduler(Scheduler&&) noexcept = delete;
+    Scheduler& operator=(Scheduler&&) noexcept = delete;
+
+    /// 可选挂载原生单图 DSpark verify 执行器与投机组件（未挂载时 100% 走标准自回归 decode）。
+    /// Unified attachment for any ISpeculator backend (DSpark or MTP3).
+    void AttachSpeculator(ISpeculator* speculator, ModelExecutor* verify_executor = nullptr) noexcept;
+    void AttachPrefillBucket(ModelExecutor* executor, int rows);
+    void ClearPrefillBuckets() noexcept;
+    void AttachPrefillSmall(ModelExecutor* prefill_small_executor, int small_rows);
+    void AttachPrefillLarge(ModelExecutor* prefill_large_executor, int large_rows);
+    std::pair<ModelExecutor*, int> SelectPrefillBucket(std::size_t chunk_len) const;
 
     /// 提交请求：已预处理的 prefill chunks + 共享状态 RequestImpl。返回内部 RequestId。
     /// req->kv_slot_prefilled ≥ 0 时（PromptCache 命中请求）task 直接预绑定该
@@ -165,9 +247,12 @@ public:
     ///   → 准备输入（prefill：从队列取下个 chunk；decode：Preprocessor.PrepareDecodeStep 各 active 请求 last token）
     ///   → Executor.Forward → 填 StepOutput（logits + slot→req 映射）
     ///   无活任务返回 Status::INVALID_STATE（worker 可休眠，见 pipeline_executor.h）
-    Status Step(StepOutput* out);
+    Status Step(StepOutput* out, bool track_in_flight = false);
+    void EndStepPostprocess();
+    void CancelPrefetches() noexcept;
 
     /// 取消单请求（标记 canceled，当前 iteration 后退出池；部分 token 丢弃见需求 #3）
+    void Detach(const RequestImpl& req);
     Status Cancel(RequestId);
     /// 取消某 Context 所有在飞请求
     Status CancelContext(ContextId);
@@ -179,13 +264,40 @@ public:
     int ActiveDecodeCount() const noexcept;   // decode 池 active 数
     int PendingPrefillCount() const noexcept; // 待 prefill chunk 数
     int DecodeCapacity() const noexcept;      // = max_batch_size
+    void SetModelDir(std::string dir) { model_dir_ = std::move(dir); }
+    void SetTokenizer(TokenizerBase* tokenizer) noexcept { tokenizer_ = tokenizer; }
+
+    void SetRotaryTable(const uint16_t* table, std::size_t max_pos, const OnDemandRope* on_demand = nullptr) noexcept
+    {
+        rotary_table_ = table;
+        rotary_max_pos_ = max_pos;
+        on_demand_rope_ = on_demand;
+    }
 
 private:
     ModelExecutor* prefill_executor_;
     ModelExecutor* decode_executor_;
+    ModelExecutor* verify_executor_ = nullptr; // 可选投机 verify 执行器（非拥有）
+    DSparkSpeculator* speculator_ = nullptr;   // 可选 DSpark 投机器（非拥有）
     Preprocessor* preprocessor_;
     TextEmbedding* text_embedding_ = nullptr; // 非拥有（pipeline 传入）
     int max_batch_size_;
+    struct PrefillBucket {
+        ModelExecutor* executor = nullptr;
+        int rows = 0;
+    };
+    std::vector<PrefillBucket> prefill_buckets_;   // Extra prefill buckets sorted ascending by rows
+    ISpeculator* active_speculator_ = nullptr;     // Active speculative backend (non-owning)
+    Mtp3Speculator* mtp3_ = nullptr;               // Optional MTP3 speculative decoder (non-owning)
+    std::string model_dir_;                        // Model artifact dir for sibling PLE discovery
+    TokenizerBase* tokenizer_ = nullptr;           // Non-owning, for MTP3 stop_strings clamp (ENG-03)
+    std::unique_ptr<PleEmbeddingTable> ple_table_; // Host pread PLE table (lazy-init)
+    const uint16_t* rotary_table_ = nullptr;       // Non-owning [rotary_max_pos_, 128] FP16 table
+    const OnDemandRope* on_demand_rope_ = nullptr; // Non-owning 0-RAM on-demand FP16 RNE RoPE source
+    std::size_t rotary_max_pos_ = 0;
+
+    std::shared_ptr<KvCachePool> ActivePool() const noexcept;
+    bool IsDecodeOrVerifyReady() const noexcept;
 
     // ── 调度状态（mutex 保护）──
     struct PrefillTask {
@@ -200,13 +312,68 @@ private:
         std::int64_t first_chunk_start_us = 0;
     };
 
+    struct FillPleInputArgs {
+        ModelExecutor* exec = nullptr;
+        const TokenId* ids = nullptr;
+        std::size_t count = 0;
+        const TokenId* next_ids = nullptr;
+        std::size_t next_count = 0;
+        bool reset_table = false;
+        bool is_prefill = false;
+        ModelExecutor* next_direct_exec = nullptr;
+    };
+
+    Status FillPleInput(const FillPleInputArgs& args);
+    Status RunDecodeForwardStep(const std::shared_ptr<KvCachePool>& pool, const std::vector<TokenId>& batch_ids,
+                                const std::vector<SlotId>& slots,
+                                std::vector<std::shared_ptr<RequestImpl>>& active_reqs, StepOutput* out);
     Status PreparePrefillTask(PrefillTask& task, StepOutput* out);
-    Status FillPrefillInputs(const std::vector<TokenId>& chunk);
+    Status PreparePrefillInputs(ModelExecutor& exec, int graph_rows, const PrefillTask& task,
+                                const std::vector<TokenId>& chunk, ForwardOptions& opts);
+    Status FillPrefillInputs(ModelExecutor& exec, const std::vector<TokenId>& chunk, int graph_rows);
     void AdvancePrefill(PrefillTask& task, StepOutput* out);
-    void FailPrefillTask(const PrefillTask& task, StepOutput* out);
+    Status ApplyModalityRows(ModelExecutor& exec, const PrefillTask& task, ForwardOptions& opts);
+    void AttachQwen4MRoPEPrefillOpts_(const PrefillTask& task, std::size_t chunk_begin,
+                                      ForwardOptions& opts) const noexcept;
+    void AttachQwen4MRoPEDecodeOpts_(const std::vector<std::shared_ptr<RequestImpl>>& active_reqs,
+                                     ForwardOptions& opts) const noexcept;
+    void FailPrefillTask(const PrefillTask& task, StepOutput* out, ModelExecutor* exec = nullptr);
+    Status FillPrefillChunkPle_(ModelExecutor* exec, const PrefillTask& task, const std::vector<TokenId>& chunk);
+    Status PreparePrefillChunk_(ModelExecutor* exec, int graph_rows, const PrefillTask& task, ForwardOptions& opts);
+    std::pair<ModelExecutor*, int> ResolvePrefillExecutor_(const RequestImpl& req, std::size_t chunk_len) const;
+    static std::size_t ComputePrefillChunkBegin_(const PrefillTask& task) noexcept;
+    void StartNextChunkEmbeddingPrefetch_(ModelExecutor* active_prefill, const PrefillTask& task, bool plain_text);
+    void ReleaseOtherPrefillFeatureMaps_(const ModelExecutor* keep) noexcept;
+    void AdviseDropPrefillPageCache_(std::size_t chunk_len, bool is_last) const noexcept;
+    Status RunPrefillForward_(ModelExecutor* active_prefill, const PrefillTask& task, int32_t graph_rows,
+                              const ForwardOptions& opts, std::int64_t chunk_start);
+    void PrepareSpeculatorBeforePrefill_(ModelExecutor* active_prefill, const PrefillTask& task, std::size_t kv_before,
+                                         bool has_multimodal);
+    Status NotifySpeculatorPrefillChunk_(ModelExecutor* exec, const PrefillTask& task, std::size_t kv_before,
+                                         StepOutput* out);
     Status StepPrefill(StepOutput* out);
+    Status FailUnreadyTasks_(bool has_prefill, bool prefill_ready, bool has_decode, bool decode_ready);
+    void SweepDeferredCanceledDecodePool_(KvCachePool* pool,
+                                          std::vector<std::shared_ptr<RequestImpl>>* deferred_cancels);
+    bool TryCancelInDecodePool_(RequestId id, KvCachePool* pool, bool defer_to_worker,
+                                std::shared_ptr<RequestImpl>* evicted_out);
+    bool StepMtp3Decode(const std::shared_ptr<KvCachePool>& pool, const std::vector<SlotId>& slots,
+                        std::vector<std::shared_ptr<RequestImpl>>& active_reqs, StepOutput* out, Status* status_out);
+    void FinishPrefillStep(PrefillTask& task, ModelExecutor& executor, StepOutput* out);
+    bool CollectCanceledLinearDecode(StepOutput* out);
+    template <class Queue>
+    bool CancelQueuedContext(Queue& queue, ContextId cid, KvCachePool* pool, bool defer_all,
+                             std::vector<std::shared_ptr<RequestImpl>>* evicted_out);
     void CollectDecodeBatch(std::vector<TokenId>& batch_ids, std::vector<std::shared_ptr<RequestImpl>>& active_reqs,
                             std::vector<SlotId>& slots);
+    bool PrepareVerifyInputs(TokenId anchor, SlotId slot, const std::vector<TokenId>& drafts, ForwardOptions& opts);
+    bool TryStepTreeSpeculative(TokenId anchor, std::vector<std::shared_ptr<RequestImpl>>& active_reqs, SlotId kv_slot,
+                                std::size_t kv_start, StepOutput* out);
+    bool TryStepSpeculative(const std::vector<TokenId>& batch_ids,
+                            std::vector<std::shared_ptr<RequestImpl>>& active_reqs, const std::vector<SlotId>& slots,
+                            StepOutput* out);
+    Status StepSingleTokenViaVerify(TokenId last_token, std::vector<std::shared_ptr<RequestImpl>>& active_reqs,
+                                    SlotId kv_slot, StepOutput* out);
     void FillDecodeInputs(const std::vector<TokenId>& batch_ids, const KvCachePool* pool);
     void FailDecodeBatch(KvCachePool* pool, bool rollback);
     Status StepDecode(StepOutput* out);
@@ -221,6 +388,7 @@ private:
 
     /// prefill 完成后待入 decode 池的请求（携带 KV 槽）
     struct PendingEntry {
+        RequestId id{};
         std::shared_ptr<RequestImpl> req;
         SlotId kv_slot = -1;
     };
@@ -228,18 +396,18 @@ private:
     std::mutex mtx_;
     std::condition_variable cv_;
     std::atomic<uint64_t> next_id_{1};
-    std::deque<PrefillTask> prefill_queue_;   // FIFO
-    std::vector<DecodeSlot> decode_pool_;     // 容量 = max_batch_size
-    std::deque<PendingEntry> pending_decode_; // prefill 完成待入 decode 池
+    std::deque<PrefillTask> prefill_queue_;                    // FIFO
+    std::vector<DecodeSlot> decode_pool_;                      // 容量 = max_batch_size
+    std::deque<PendingEntry> pending_decode_;                  // prefill 完成待入 decode 池
+    std::vector<std::shared_ptr<RequestImpl>> in_flight_reqs_; // Worker postprocess guard (ENG-11)
 
-    // SetContext 切换缓存池时已持有 mtx_，不能再通过 HasActiveTasks 重复加锁。
-    bool HasActiveTasksLocked() const;
     /// 内部：清理终态/canceled slot，补位 pending_decode → 空位
     void ReclaimAndFill_();
     void FillDecodeSlots();
-    static void RollbackCache_(const std::shared_ptr<RequestImpl>& req);
+    bool HasActiveTasksLocked() const;
 
     friend class AutoregressivePipelineExecutor; // pipeline 需唤醒 cv_ + 访问 decode_pool_
+    friend struct PromptCacheTestPeer;
 };
 
 } // namespace cann_local_lm::engine

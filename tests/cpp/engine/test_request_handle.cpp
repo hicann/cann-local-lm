@@ -12,8 +12,10 @@
 #include "api/cpp/request_handle.h"
 #include "api/cpp/types.h"
 #include "infra/status.h"
+#include "pipeline/prompt_usage.h"
 
 #include <gtest/gtest.h>
+#include <thread>
 
 namespace cann_local_lm::engine {
 namespace {
@@ -79,6 +81,32 @@ TEST(RequestHandleTest, EmptyHandleWaitWithNullOutReturnsInvalidArgument_TC103)
     EXPECT_EQ(s_wait.code, Status::INVALID_ARGUMENT);
     auto s_try = handle.TryGetResult(nullptr);
     EXPECT_EQ(s_try.code, Status::INVALID_ARGUMENT);
+}
+
+TEST(RequestHandleTest, PromptUsageStaysOnWaitingThreadAndRestoresOuterScope)
+{
+    using internal::ExchangePromptUsage;
+    using internal::PromptUsageScope;
+    ASSERT_NE(ExchangePromptUsage, nullptr);
+    {
+        PromptUsageScope outer;
+        std::thread worker([] {
+            EXPECT_EQ(ExchangePromptUsage(nullptr), nullptr);
+            PromptUsageScope local;
+            EXPECT_EQ(ExchangePromptUsage(&local.counts), &local.counts);
+        });
+        worker.join();
+        {
+            PromptUsageScope inner;
+            EXPECT_EQ(ExchangePromptUsage(&inner.counts), &inner.counts);
+            RequestHandle empty;
+            Result result;
+            EXPECT_EQ(empty.Wait(&result).code, Status::INVALID_STATE);
+            EXPECT_FALSE(inner.counts.available);
+        }
+        EXPECT_EQ(ExchangePromptUsage(&outer.counts), &outer.counts);
+    }
+    EXPECT_EQ(ExchangePromptUsage(nullptr), nullptr);
 }
 
 } // namespace

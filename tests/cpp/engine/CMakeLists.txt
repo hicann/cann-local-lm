@@ -35,6 +35,12 @@ find_package(nlohmann_json REQUIRED)
 
 enable_testing()
 
+add_executable(ut_graph_interface_dry ${CMAKE_CURRENT_SOURCE_DIR}/test_graph_interface_dry.cpp)
+target_include_directories(ut_graph_interface_dry PRIVATE ${_ENGINE_DIR})
+target_link_libraries(ut_graph_interface_dry PRIVATE nlohmann_json::nlohmann_json)
+target_compile_options(ut_graph_interface_dry PRIVATE -UNDEBUG)
+add_test(NAME ut_graph_interface_dry COMMAND ut_graph_interface_dry)
+
 # ── 辅助函数：注册 UT 可执行 + ctest ──
 # CANN_LM_CROSS_BUILD=ON 时（OHOS 交叉编译）用 add_test 静态注册（不能运行目标二进制）
 if(NOT CANN_LM_CROSS_BUILD)
@@ -72,10 +78,17 @@ cannlm_add_engine_ut(ut_data_type_utils ${CMAKE_CURRENT_SOURCE_DIR}/test_data_ty
 
 # This group uses NDK stubs or replaces the NDK factories at link time.
 if(CANN_LM_ENGINE_BACKEND STREQUAL "CANN_KIT")
+add_executable(ut_tree_spec_and_tail_prefill ${CMAKE_CURRENT_SOURCE_DIR}/test_tree_spec_and_tail_prefill.cpp)
+target_include_directories(ut_tree_spec_and_tail_prefill PRIVATE ${_ENGINE_DIR})
+target_link_libraries(ut_tree_spec_and_tail_prefill PRIVATE cann_lm_engine)
+target_compile_options(ut_tree_spec_and_tail_prefill PRIVATE -Wall -Wextra -Wpedantic -UNDEBUG)
+add_test(NAME ut_tree_spec_and_tail_prefill COMMAND ut_tree_spec_and_tail_prefill)
+
 # ── model_executor UT（多源文件合一；原 model_executor/ 子目录已上移拍平）──
 add_executable(model_executor_ut
     ${CMAKE_CURRENT_SOURCE_DIR}/test_kv_cache_pool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/test_model_executor.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/test_cache_compatibility.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/test_dfx_collector.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/test_tensor_manager.cpp
 )
@@ -93,13 +106,22 @@ target_include_directories(ut_input_assembler PRIVATE ${_ENGINE_DIR})
 cannlm_register_tests(ut_input_assembler
     PROPERTIES ENVIRONMENT "CANN_LM_NDK_LIB_DIR=${CMAKE_BINARY_DIR}")
 
+# ── Native Single-Graph DSpark Speculator UT ──
+add_executable(ut_dspark_speculator ${CMAKE_CURRENT_SOURCE_DIR}/test_dspark_speculator.cpp)
+target_link_libraries(ut_dspark_speculator PRIVATE cann_lm_engine ${_GTEST_LIBS})
+target_compile_options(ut_dspark_speculator PRIVATE -Wall -Wextra -Wpedantic)
+target_include_directories(ut_dspark_speculator PRIVATE ${_ENGINE_DIR})
+cannlm_register_tests(ut_dspark_speculator
+    PROPERTIES ENVIRONMENT "CANN_LM_NDK_LIB_DIR=${CMAKE_BINARY_DIR}")
+
 # ── LinearStatePool UT（文件存在才注册）──
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test_linear_state_pool.cpp")
 add_executable(ut_linear_state_pool ${CMAKE_CURRENT_SOURCE_DIR}/test_linear_state_pool.cpp)
 target_link_libraries(ut_linear_state_pool PRIVATE cann_lm_engine ${_GTEST_LIBS})
 target_compile_options(ut_linear_state_pool PRIVATE -Wall -Wextra -Wpedantic)
 target_include_directories(ut_linear_state_pool PRIVATE ${_ENGINE_DIR})
-cannlm_register_tests(ut_linear_state_pool)
+cannlm_register_tests(ut_linear_state_pool
+    PROPERTIES ENVIRONMENT "CANN_LM_NDK_LIB_DIR=${CMAKE_BINARY_DIR}")
 endif()
 
 # ── 独立 UT targets ──
@@ -117,9 +139,22 @@ cannlm_register_tests(ut_engine_executor
 cannlm_add_engine_ut(ut_c_api           ${CMAKE_CURRENT_SOURCE_DIR}/test_c_api.cpp)
 cannlm_add_engine_ut(ut_scheduler       ${CMAKE_CURRENT_SOURCE_DIR}/test_scheduler.cpp)
 cannlm_add_engine_ut(ut_share_weights_executor ${CMAKE_CURRENT_SOURCE_DIR}/test_share_weights_executor.cpp)
+add_executable(ut_mtp3_speculator ${CMAKE_CURRENT_SOURCE_DIR}/test_mtp3_speculator.cpp)
+target_link_libraries(ut_mtp3_speculator PRIVATE cann_lm_engine ${_GTEST_LIBS})
+target_compile_options(ut_mtp3_speculator PRIVATE -Wall -Wextra -Wpedantic)
+target_include_directories(ut_mtp3_speculator PRIVATE ${_ENGINE_DIR})
+cannlm_register_tests(ut_mtp3_speculator
+    PROPERTIES ENVIRONMENT "CANN_LM_NDK_LIB_DIR=${CMAKE_BINARY_DIR}")
 
 # ── PromptCache UT（环形 KV 池/缓存台账/增量切块，docs/prompt_cache_spec.md）──
-cannlm_add_engine_ut(ut_prompt_cache ${CMAKE_CURRENT_SOURCE_DIR}/test_prompt_cache.cpp)
+add_executable(ut_prompt_cache ${CMAKE_CURRENT_SOURCE_DIR}/test_prompt_cache.cpp)
+target_link_libraries(ut_prompt_cache PRIVATE cann_lm_engine ${_GTEST_LIBS})
+target_compile_options(ut_prompt_cache PRIVATE -Wall -Wextra -Wpedantic)
+target_include_directories(ut_prompt_cache PRIVATE ${_ENGINE_DIR})
+target_compile_definitions(ut_prompt_cache PRIVATE
+    TOKENIZER_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tokenizer")
+cannlm_register_tests(ut_prompt_cache
+    PROPERTIES ENVIRONMENT "CANN_LM_NDK_LIB_DIR=${CMAKE_BINARY_DIR}")
 
 # ── Scheduler 多块 prefill 出口语义 UT（is_prefill_last 旗）──
 # 独立目标缘由（同 ut_share_weights_executor）：经链接期符号覆盖 hiai:: 工厂做
@@ -136,6 +171,18 @@ cannlm_add_engine_ut(ut_eos_stop ${CMAKE_CURRENT_SOURCE_DIR}/test_eos_stop.cpp)
 target_compile_definitions(ut_eos_stop PRIVATE
     EOS_TOKENIZER_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tokenizer")
 
+# ── Qwen4 M-RoPE + Vision C API + Multi-Turn + MTP3 管线级 UT ──
+cannlm_add_engine_ut(ut_qwen4_mrope ${CMAKE_CURRENT_SOURCE_DIR}/test_qwen4_mrope.cpp)
+target_compile_definitions(ut_qwen4_mrope PRIVATE
+    EOS_TOKENIZER_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tokenizer")
+
+# ── Qwen4 / MiniCPM-V Vision C API 动态输入输出形状 UT (stub NDK) ──
+add_executable(ut_qwen4_vision_api ${CMAKE_CURRENT_SOURCE_DIR}/test_qwen4_vision_api.cpp)
+target_link_libraries(ut_qwen4_vision_api PRIVATE cann_lm_engine ${_GTEST_LIBS})
+target_compile_options(ut_qwen4_vision_api PRIVATE -Wall -Wextra -Wpedantic)
+target_include_directories(ut_qwen4_vision_api PRIVATE ${_ENGINE_DIR})
+cannlm_register_tests(ut_qwen4_vision_api
+    PROPERTIES ENVIRONMENT "CANN_LM_NDK_LIB_DIR=${CMAKE_BINARY_DIR}")
 endif()
 
 # ── VocabStore L4 .bincache sidecar UT（perf_optimize.md §5 L4①-④）──
@@ -195,7 +242,7 @@ endif()
 # ── stub_ndk（host 回归：NDK 打桩 .so）──
 if(NOT CMAKE_CROSSCOMPILING AND CANN_LM_ENGINE_BACKEND STREQUAL "CANN_KIT")
     add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/stub_ndk stub_ndk_build EXCLUDE_FROM_ALL)
-    foreach(t model_executor_ut ut_input_assembler ut_text_embedding ut_engine_executor)
+    foreach(t model_executor_ut ut_input_assembler ut_dspark_speculator ut_text_embedding ut_engine_executor ut_linear_state_pool ut_prompt_cache ut_mtp3_speculator ut_qwen4_vision_api)
         if(TARGET ${t})
             add_dependencies(${t} stub_neural_network_core stub_hiai_foundation)
         endif()

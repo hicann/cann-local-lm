@@ -43,6 +43,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from cann_local_lm.config import load_config, print_resolved_paths  # noqa: E402  (package module; self-contained, pip-installed)
 
 import cann_local_lm  # noqa: E402
+from cann_local_lm.chat_template import (  # noqa: E402
+    SUPPORTED_REASONING_EFFORTS,
+    normalize_thinking_controls,
+    render_qwen4_chat_prompt,
+)
 
 
 def resolve_request(cfg, *, prompt=None, max_tokens=None, stop_strings=None):
@@ -87,6 +92,38 @@ def add_args(p):
         action="store_true",
         help="print the config's resolved paths + on-disk existence, then exit (no .so, no Engine)",
     )
+    p.add_argument(
+        "--chat-template",
+        choices=("plain", "qwen4"),
+        default=None,
+        help="optional chat template wrapper: plain (raw prompt) or qwen4 (official Qwen4 4-tier thinking)",
+    )
+    p.add_argument(
+        "--reasoning-effort",
+        choices=SUPPORTED_REASONING_EFFORTS,
+        default=None,
+        help="Qwen4 thinking intensity tier (xhigh | high | low | off); implies --chat-template qwen4",
+    )
+    thinking_grp = p.add_mutually_exclusive_group()
+    thinking_grp.add_argument(
+        "--enable-thinking",
+        dest="enable_thinking",
+        action="store_true",
+        default=None,
+        help="explicitly enable Qwen4 thinking (defaults effort to high); implies --chat-template qwen4",
+    )
+    thinking_grp.add_argument(
+        "--no-thinking",
+        dest="enable_thinking",
+        action="store_false",
+        help="disable Qwen4 thinking (equivalent to --reasoning-effort off); implies --chat-template qwen4",
+    )
+    p.add_argument(
+        "--system",
+        default=None,
+        metavar="TEXT",
+        help="optional system prompt message when using --chat-template qwen4",
+    )
 
 
 def run(args):
@@ -100,6 +137,24 @@ def run(args):
     if getattr(args, "show_paths", False):
         missing = print_resolved_paths(cfg)
         return 1 if missing else 0
+
+    raw_template = getattr(args, "chat_template", None)
+    reasoning_effort = getattr(args, "reasoning_effort", None)
+    enable_thinking = getattr(args, "enable_thinking", None)
+    system_prompt = getattr(args, "system", None)
+    use_qwen4 = raw_template == "qwen4" or (
+        raw_template is None
+        and (reasoning_effort is not None or enable_thinking is not None)
+    )
+    if use_qwen4:
+        try:
+            normalize_thinking_controls(
+                enable_thinking=enable_thinking,
+                reasoning_effort=reasoning_effort,
+            )
+        except ValueError as e:
+            print(f"cann_local_lm generate: {e}", file=sys.stderr)
+            return 2
 
     # 2. engine-library gate — surface the real load failure (missing .so, or
     #    .so found but its runtime deps absent from LD_LIBRARY_PATH, or wrong arch)
@@ -118,6 +173,17 @@ def run(args):
         max_tokens=args.max_tokens,
         stop_strings=args.stop_strings,
     )
+    if use_qwen4:
+        messages = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": prompt})
+        prompt = render_qwen4_chat_prompt(
+            messages,
+            add_generation_prompt=True,
+            enable_thinking=enable_thinking,
+            reasoning_effort=reasoning_effort,
+        )
     s0 = cfg["sentences"][0]
     sp = cann_local_lm.build_sampling_params(
         temperature=s0["temperature"],

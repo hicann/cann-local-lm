@@ -19,6 +19,7 @@ The reference implementation is based on the CANN inference framework (TND/BNSD 
 3. [torchair GE converter mapping](#3-torchair-ge-converter-mapping)
 4. [Gemma-4 Fused Operators](#4-gemma-4-fused-operators) — 4.1 Reference implementation survey (15 ops) / 4.2 modeling replacement analysis / 4.3 Benefit ranking / 4.4 OM operator table comparison
 5. [Qwen3.5 Fused Operators](#5-qwen35-fused-operators) — 5.1 Reference implementation survey (22 ops) / 5.2 modeling replacement analysis / 5.3 Benefit ranking / 5.4 OM operator table comparison / 5.5 platform differences quick reference
+6. [Qwen4 prefill on Kirin X90](#qwen4-x90-prefill)
 
 ---
 
@@ -619,3 +620,58 @@ Ranked by "resolve export segfault / speed up real-machine inference":
 > inference + export both go through `cann_local_lm::chunk_gated_delta_rule` (segfault resolved, OM hits 18); 950
 > reference impl goes pure-torch fallback, but 950 pure-torch still segfaults at export, needs a 950-specific
 > solution or keeping the `ge.ChunkGatedDeltaRule` mapping so 950 can also use the GE op.
+
+<a id="qwen4-x90-prefill"></a>
+
+## 6. Qwen4 prefill on Kirin X90
+
+`moe_routed_swiglu_down_w4a8_local_lm` validates routes by page. Full pages retain batched validation
+when the last page is short. Gate and Up outputs occupy the first temporary buffer during writeback.
+The next two matrix multiplication groups use the accumulator and the second temporary buffer.
+Only the third group waits for writeback before reusing the first buffer. The operator inputs, outputs
+and weight layout stay unchanged.
+
+Use a configured Qwen4 256K AIR build environment with matching weights, compiler and full X90 provider set.
+To check the operator build in isolation, point `OUT_OPP_DIR` at a separate build directory and run
+the following command from the repository root.
+
+```bash
+bash cann_local_lm/models/qwen4/fused_ops/build_ops.sh moe_routed_swiglu_down_w4a8_local_lm
+```
+
+For the model build, include the rebuilt operator in the full provider set. The wrapper reuses
+`PROVIDERS_OUT` if that directory already contains `providers.json`. Select fresh `OUT_RUN` and `OUT_PKG`
+paths and add these settings to your existing build configuration.
+
+```bash
+AIR=1 PREFILL_ROWS=2048 EXTRA_PREFILL_ROWS=8192,128 DRAFT_PREFILL_ROWS=2048 \
+  bash cann_local_lm/models/qwen4/build_qwen4_single_omc.sh
+```
+
+`DRAFT_PREFILL_ROWS` passes `--draft-prefill-rows` to the builder and sets the row count of
+`draft_prefill.omc` only. For an 8192-token target prefill, MTP3 can run the 2048-row draft graph
+four times. If unset, the builder uses the largest target width, capped at 8192 rows.
+This setting preserves the first-token callback policy. When benchmarking, keep the decode settings
+fixed and compare generated token IDs, time to first token, the first-to-second token interval and
+decode throughput.
+
+### 6.1 Kirin X90 Qwen4 Prefill & Vision Fused Operators
+
+| Operator (`OpDef`) | Package Directory (`cann_local_lm/models/qwen4/fused_ops/`) | Role |
+|---|---|---|
+| `GdnOutFusedW4a8LocalLM` | `gdn_out_fused_w4a8_local_lm` | Fused GDN RMSNorm + SiLU-gated multiply + dynamic A8 quant + W4A8 output projection |
+| `QsaOutFusedW4a8LocalLM` | `qsa_out_fused_w4a8_local_lm` | Fused QSA sigmoid-gated multiply + dynamic A8 quant + W4A8 output projection |
+| `W4a8QsaQGateNormRopeLocalLM` | `w4a8_qsa_q_gate_norm_rope_local_lm` | Fused W4A8 QSA Q+Gate projection + Q RMSNorm + RoPE |
+| `W4a8QsaKvNormRopeAppendLocalLM` | `w4a8_qsa_kv_norm_rope_append_local_lm` | Fused W4A8 QSA KV projection + K RMSNorm + RoPE + INT8 KV cache quant & append |
+| `Fp16QsaIdxPrepAppendLocalLM` | `fp16_qsa_idx_prep_append_local_lm` | Fused FP16 QSA index Q/K/weight projection + RMSNorm + RoPE + 4-token compression & index cache append |
+| `MatmulFp16GdnGateLocalLM` | `matmul_fp16_live_local_lm` | Fused FP16 GDN gate (`a`, `b`) matmul + beta sigmoid + decay softplus/exp |
+| `MtpDualRmsNormMatmulLocalLM` | `mtp_dual_rms_norm_matmul_local_lm` | Fused MTP dual RMSNorm (hidden + embedding) + concat + FP16 projection |
+| `MtpQsaKvProjRopeLocalLM` | `mtp_qsa_kv_proj_rope_local_lm` | Fused MTP QSA KV projection + K RMSNorm + RoPE |
+| `VisionLayerNormLocalLM` | `vision_layer_norm_local_lm` | Kirin X90 Vision ViT V2 12-row unrolled FP32 LayerNorm (`eps=1e-6`, arbitrary `M`) |
+| `VisionLinearLocalLM` | `vision_linear_local_lm` | Kirin X90 Vision ViT V2 N=128 Panel-NZ FP16 GEMM + FP32 bias + fused GELU/residual + zero-copy 2x2 merge (`row_div`) |
+| `VisionRopeAttnLocalLM` | `vision_rope_attn_local_lm` | Kirin X90 Vision ViT V2 fused 2D RoPE + head transpose + 72->80 pad + L1-resident bidirectional FlashAttention |
+| `PleDecodeFusedLocalLM` | `ple_decode_fused_local_lm` | Fused decode PLE per-stream RMSNorm + causal stream gating + dilated Conv1d + 5-slot checkpoint update (6 launches -> 1) |
+| `GdnRecurrentFusedLocalLM` | `gdn_recurrent_fused_local_lm` | Fused decode GDN QKV split/L2-norm + gate/beta/decay + 4-slot FP32 `committed_slot` recurrence + RMSNorm/Sigmoid-gate/A8 quant (4x30 launches -> 1x30) |
+| `QsaIndexTopkDecodeFusedLocalLM` | `qsa_index_topk_decode_fused_local_lm` | Fused decode QSA index key compress + in-place 256 B column RMW cache append + dense short-circuit / `dhistv2` Top-K |
+| `QsaSparseAttnDecodeLocalLM` | `qsa_sparse_attn_decode_local_lm` | Fused decode QSA direct K8V8 UB dequant + cross-batch pool union + M=16 Cube attention + Sigmoid gate + optional A8 quant |
+| `MoeRouterDispatchSharedDecodeLocalLM` | `moe_router_dispatch_shared_decode_local_lm` | Fused narrow-decode (`rows=1..4`) dynamic INT8 quant + Top-8 router/shared-gate GEMM & dispatch + shared-expert FP16 SwiGLU FFN sharing prefill NZ weights (3 ops -> 1) |

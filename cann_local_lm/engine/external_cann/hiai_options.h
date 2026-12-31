@@ -648,6 +648,23 @@ typedef enum {
  */
 OH_NN_ReturnCode HMS_HiAIOptions_SetOmOptions(OH_NNCompilation* compilation, HiAI_OmType type, const char* outputDir)
     __attribute__((__availability__(ohos, introduced = 18.0.0)));
+
+/**
+ * @brief Sets an operating and maintenance attribute for model loading.
+ *
+ * This API is optional and takes effect during model loading. It is used together with
+ * {@link HMS_HiAIOptions_SetOmOptions} to pass profiling attributes such as open_pmu and pmu_items.
+ *
+ * @param compilation Pointer to {@link OH_NNCompilation}. The value cannot be null. Otherwise, an error code will
+ * be returned.
+ * @param key Attribute name. The value cannot be null or empty.
+ * @param value Attribute value. The value cannot be null or empty.
+ * @return Function execution result. If the operation is successful, OH_NN_SUCCESS is returned. If the operation fails,
+ * an error code is returned. For details about the error codes, please refer to {@link OH_NN_ReturnCode}.
+ * @since 6.1.0(21)
+ */
+OH_NN_ReturnCode HMS_HiAIOptions_SetOmAttr(OH_NNCompilation* compilation, const char* key, const char* value)
+    __attribute__((__availability__(ohos, introduced = 21.0.0)));
 #ifdef __cplusplus
 }
 #endif

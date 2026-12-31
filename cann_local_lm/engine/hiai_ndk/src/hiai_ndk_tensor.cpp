@@ -1,5 +1,5 @@
 /**
- * Copyright 2024-2024 Huawei Technologies Co., Ltd
+ * Copyright (c) 2024-2024 Huawei Technologies Co., Ltd. All rights reserved.
  */
 
 #include "model_manager/general_model_manager/ndk/hiai_ndk/hiai_ndk_tensor.h"
@@ -15,7 +15,7 @@ Status HIAI_NDK_HiAITensor_SetCacheStatus(NN_Tensor* tensor, uint8_t cacheStatus
         CANN_LLM_LOGE("tensornull, return FAIL.");
         return hiai::FAILURE;
     }
-    auto setCacheStatusFunc = reinterpret_cast<decltype(HMS_HiAITensor_SetCacheStatus)*>(
+    static const auto setCacheStatusFunc = reinterpret_cast<decltype(HMS_HiAITensor_SetCacheStatus)*>(
         NDKProxy::GetSymbol("HMS_HiAITensor_SetCacheStatus"));
     if ((setCacheStatusFunc) == nullptr) {
         CANN_LLM_LOGE("setCacheStatusFuncnull, return FAIL.");
@@ -38,7 +38,7 @@ Status HIAI_NDK_HiAITensor_GetCacheStatus(NN_Tensor* tensor, uint8_t* cacheStatu
         CANN_LLM_LOGE("cacheStatusnull, return FAIL.");
         return hiai::FAILURE;
     }
-    auto getCacheStatusFunc = reinterpret_cast<decltype(HMS_HiAITensor_GetCacheStatus)*>(
+    static const auto getCacheStatusFunc = reinterpret_cast<decltype(HMS_HiAITensor_GetCacheStatus)*>(
         NDKProxy::GetSymbol("HMS_HiAITensor_GetCacheStatus"));
     if ((getCacheStatusFunc) == nullptr) {
         CANN_LLM_LOGE("getCacheStatusFuncnull, return FAIL.");

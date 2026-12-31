@@ -51,6 +51,7 @@ public:
 
 private:
     // forbiden copy assignment, use CopyFrom
+    BaseBuffer(BaseBuffer&& other) noexcept = delete;
     BaseBuffer& operator=(const BaseBuffer& other) = delete;
     BaseBuffer& operator=(BaseBuffer&& other) = delete;
 

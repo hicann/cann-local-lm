@@ -1,5 +1,5 @@
 /**
- * Copyright 2024-2024 Huawei Technologies Co., Ltd
+ * Copyright (c) 2024-2024 Huawei Technologies Co., Ltd. All rights reserved.
  */
 
 #ifndef HIAI_FOUNDATION_HIAI_NDK_HIAI_NDK_TENSOR_H

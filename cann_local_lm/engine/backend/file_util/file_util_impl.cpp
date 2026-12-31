@@ -115,6 +115,12 @@ Status FileUtilImpl::LoadFileToBuffer(const std::string& fileName, std::shared_p
         callStatus != hiai::SUCCESS) {
         return callStatus;
     }
+#if defined(__linux__) || defined(__OHOS__)
+    const int fd = ::fileno(fp.get());
+    if (fd >= 0) {
+        static_cast<void>(::posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED));
+    }
+#endif
     return hiai::SUCCESS;
 }
 

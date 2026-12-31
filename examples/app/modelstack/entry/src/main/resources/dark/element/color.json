@@ -1,0 +1,236 @@
+{
+  "color": [
+    {
+      "name": "start_window_background",
+      "value": "#081426"
+    },
+    {
+      "name": "bg_page",
+      "value": "#081426"
+    },
+    {
+      "name": "bg_surface",
+      "value": "#10213B"
+    },
+    {
+      "name": "bg_surface_alt",
+      "value": "#152B4A"
+    },
+    {
+      "name": "bg_sidebar",
+      "value": "#0B1A30"
+    },
+    {
+      "name": "bg_hover",
+      "value": "#1B365C"
+    },
+    {
+      "name": "bg_active",
+      "value": "#214575"
+    },
+    {
+      "name": "border",
+      "value": "#213A5C"
+    },
+    {
+      "name": "border_strong",
+      "value": "#31547E"
+    },
+    {
+      "name": "text_primary",
+      "value": "#EDF4FF"
+    },
+    {
+      "name": "text_secondary",
+      "value": "#A9C0DE"
+    },
+    {
+      "name": "text_tertiary",
+      "value": "#849EBC"
+    },
+    {
+      "name": "text_inverse",
+      "value": "#081426"
+    },
+    {
+      "name": "brand",
+      "value": "#5AA2FF"
+    },
+    {
+      "name": "brand_hover",
+      "value": "#7CB8FF"
+    },
+    {
+      "name": "brand_soft",
+      "value": "#122C4F"
+    },
+    {
+      "name": "brand_soft_strong",
+      "value": "#163256"
+    },
+    {
+      "name": "brand_border",
+      "value": "#2D5B96"
+    },
+    {
+      "name": "accent",
+      "value": "#38C6FF"
+    },
+    {
+      "name": "accent_soft",
+      "value": "#0C2C44"
+    },
+    {
+      "name": "info",
+      "value": "#5AA2FF"
+    },
+    {
+      "name": "info_soft",
+      "value": "#12304F"
+    },
+    {
+      "name": "success",
+      "value": "#4AD8B0"
+    },
+    {
+      "name": "success_soft",
+      "value": "#12362C"
+    },
+    {
+      "name": "success_border",
+      "value": "#266B56"
+    },
+    {
+      "name": "warning",
+      "value": "#F09A7A"
+    },
+    {
+      "name": "warning_soft",
+      "value": "#3A231B"
+    },
+    {
+      "name": "warning_border",
+      "value": "#6B3C2C"
+    },
+    {
+      "name": "danger",
+      "value": "#FF9580"
+    },
+    {
+      "name": "danger_soft",
+      "value": "#3D211B"
+    },
+    {
+      "name": "danger_border",
+      "value": "#6E382E"
+    },
+    {
+      "name": "scrim",
+      "value": "#99040A14"
+    },
+    {
+      "name": "hero_start",
+      "value": "#0E3AB5"
+    },
+    {
+      "name": "hero_end",
+      "value": "#0A2E8C"
+    },
+    {
+      "name": "hero_text",
+      "value": "#F2F8FF"
+    },
+    {
+      "name": "hero_text_soft",
+      "value": "#D2E6FF"
+    },
+    {
+      "name": "hero_button_bg",
+      "value": "#F2F8FF"
+    },
+    {
+      "name": "hero_button_text",
+      "value": "#0E3AB5"
+    },
+    {
+      "name": "hero_button_border",
+      "value": "#4DF2F8FF"
+    },
+    {
+      "name": "code_bg",
+      "value": "#071325"
+    },
+    {
+      "name": "code_text",
+      "value": "#E6F0FF"
+    },
+    {
+      "name": "code_muted",
+      "value": "#8EA8C8"
+    },
+    {
+      "name": "code_border",
+      "value": "#213A5C"
+    },
+    {
+      "name": "code_header_bg",
+      "value": "#0E2038"
+    },
+    {
+      "name": "code_button_hover",
+      "value": "#213A5C"
+    },
+    {
+      "name": "code_keyword",
+      "value": "#7FB8FF"
+    },
+    {
+      "name": "code_function",
+      "value": "#5AD6F5"
+    },
+    {
+      "name": "code_string",
+      "value": "#E4C07C"
+    },
+    {
+      "name": "code_number",
+      "value": "#F1B25A"
+    },
+    {
+      "name": "code_type",
+      "value": "#A9C8FF"
+    },
+    {
+      "name": "code_comment",
+      "value": "#8EA8C8"
+    },
+    {
+      "name": "code_punct",
+      "value": "#B7CBE4"
+    },
+    {
+      "name": "track",
+      "value": "#1D3556"
+    },
+    {
+      "name": "white",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "black",
+      "value": "#000000"
+    },
+    {
+      "name": "danger_on",
+      "value": "#2E0D09"
+    },
+    {
+      "name": "bubble_user_bg",
+      "value": "#1A5CE8"
+    },
+    {
+      "name": "bubble_user_text",
+      "value": "#FFFFFF"
+    }
+  ]
+}

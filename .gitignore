@@ -47,6 +47,16 @@ output/
 deps/
 .cache/
 
+# 本地签名材料与安装包（绝不入库）
+*.p12
+*.p7b
+*.cer
+*.pem
+*.p8
+*.jks
+*.keystore
+*.hap
+
 # 鸿蒙签名工具 (12MB 商业工具, 不入库)
 tools/binary-sign-tool.jar
 
@@ -113,6 +123,9 @@ examples/test_converter/export_llm_model/cann_lm_cli_export/extract_node_weight.
 build_smoke/
 deploy_ohos/
 tmp_docs
+
+# 内部示例应用与评审/调研资料（不随开源分支发布，本地保留）
+/demo/
 .venv/
 build/
 deps/

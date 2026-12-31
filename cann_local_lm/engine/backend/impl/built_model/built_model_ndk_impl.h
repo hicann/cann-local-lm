@@ -29,6 +29,9 @@ public:
 
     uint64_t GetBuiltModelId() { return builtModelId_; }
     std::shared_ptr<OH_NNCompilation> GetNNCompilation();
+    bool IsCompiled() const noexcept { return isCompiled_; }
+    Status EnsureCompiled();
+    void ReleaseModelMapping();
 
 private:
     Status RestoreFromBuffer(const std::shared_ptr<IBuffer>& buffer) override;
@@ -49,6 +52,9 @@ private:
     std::shared_ptr<BaseBuffer> buffer_{nullptr};
     CustomModelData customModelData_;
     std::shared_ptr<IBuffer> modelBuffer_{nullptr};
+    void* mappedData_{nullptr};
+    size_t mappedSize_{0};
+    bool isCompiled_{false};
     uint64_t builtModelId_{0};
 
     std::string modelName_{""};

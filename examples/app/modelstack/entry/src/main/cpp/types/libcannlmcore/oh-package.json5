@@ -1,0 +1,6 @@
+{
+  "name": "libcannlmcore.so",
+  "types": "./index.d.ts",
+  "version": "1.0.0",
+  "description": "infiniLLM推理器 native bridge over cann_local_lm engine C ABI"
+}

@@ -1,0 +1,145 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+#include "register/op_def_registry.h"
+#include "qwen4_host_utils.h"
+#include "w8a8_dense_tiling.h"
+
+namespace {
+constexpr int64_t kChannels = 8192;
+constexpr int64_t kInput = 2048;
+
+bool ValidPacked(const gert::Shape* history, const gert::Shape* filter, const gert::Shape* slot)
+{
+    return history && filter && slot && *history == gert::Shape({4, kChannels, 4}) &&
+           *filter == gert::Shape({kChannels, 1, 4}) && *slot == gert::Shape({1});
+}
+
+bool Valid(const gert::Shape* x, const gert::Shape* packed, const gert::Shape* bias, const gert::Shape* tokenScale,
+           const gert::Shape* weightScale)
+{
+    if (!x || !packed || !bias || !tokenScale || !weightScale || x->GetDimNum() != 2) {
+        return false;
+    }
+    const int64_t m = x->GetDim(0);
+    return m >= 1 && m <= 4 && *x == gert::Shape({m, kInput}) && *packed == gert::Shape({kChannels, kInput}) &&
+           *bias == gert::Shape({kChannels}) && *tokenScale == gert::Shape({m}) &&
+           *weightScale == gert::Shape({kChannels});
+}
+} // namespace
+
+namespace optiling {
+static ge::graphStatus TileGemv(gert::TilingContext* context)
+{
+    uint32_t coreNum = 0U;
+    if (!qwen4_host::ValidatePlatformCoreNum(context, coreNum)) {
+        return ge::GRAPH_FAILED;
+    }
+    const auto* x = context->GetInputShape(0);
+    const auto* pack = context->GetInputShape(1);
+    const auto* bias = context->GetInputShape(2);
+    const auto* s1 = context->GetInputShape(3);
+    const auto* s2 = context->GetInputShape(4);
+    const auto* history = context->GetInputShape(5);
+    const auto* filter = context->GetInputShape(6);
+    const auto* slot = context->GetInputShape(7);
+    if (!history || !filter || !slot ||
+        !ValidPacked(&history->GetStorageShape(), &filter->GetStorageShape(), &slot->GetStorageShape())) {
+        OP_LOGE(context, "invalid conv state or filter shape");
+        return ge::GRAPH_FAILED;
+    }
+    auto* plan = context->GetTilingData<W8a8DenseTiling>();
+    if (!x || !pack || !bias || !s1 || !s2 || !plan ||
+        !Valid(&x->GetStorageShape(), &pack->GetStorageShape(), &bias->GetStorageShape(), &s1->GetStorageShape(),
+               &s2->GetStorageShape())) {
+        OP_LOGE(context, "invalid tiling parameters");
+        return ge::GRAPH_FAILED;
+    }
+    *plan = {static_cast<uint32_t>(x->GetStorageShape().GetDim(0)), kChannels, kInput, 1U};
+    if (context->SetBlockDim(1U) != ge::GRAPH_SUCCESS) {
+        OP_LOGE(context, "SetBlockDim failed");
+        return ge::GRAPH_FAILED;
+    }
+    auto* ws = context->GetWorkspaceSizes(1);
+    if (ws == nullptr) {
+        OP_LOGE(context, "GetWorkspaceSizes returned nullptr");
+        return ge::GRAPH_FAILED;
+    }
+    ws[0] = 0U;
+    return ge::GRAPH_SUCCESS;
+}
+} // namespace optiling
+
+namespace ge {
+static graphStatus InferShapeGemv(gert::InferShapeContext* context)
+{
+    if (context == nullptr) {
+        OP_LOGE("W8a8QkvConv1dDecodeLocalLM", "context is nullptr");
+        return ge::GRAPH_FAILED;
+    }
+    auto* y = context->GetOutputShape(0);
+    auto* next = context->GetOutputShape(1);
+    const auto* history = context->GetInputShape(5);
+    if (!next || !ValidPacked(history, context->GetInputShape(6), context->GetInputShape(7))) {
+        OP_LOGE(context, "invalid conv state or filter shape");
+        return GRAPH_FAILED;
+    }
+    if (!y || !Valid(context->GetInputShape(0), context->GetInputShape(1), context->GetInputShape(2),
+                     context->GetInputShape(3), context->GetInputShape(4))) {
+        OP_LOGE(context, "invalid input shape");
+        return GRAPH_FAILED;
+    }
+    *next = *history;
+    *y = gert::Shape({1, context->GetInputShape(0)->GetDim(0), context->GetInputShape(2)->GetDim(0)});
+    return GRAPH_SUCCESS;
+}
+
+static graphStatus InferTypeGemv(gert::InferDataTypeContext* context)
+{
+    if (context == nullptr) {
+        OP_LOGE("W8a8QkvConv1dDecodeLocalLM", "context is nullptr");
+        return ge::GRAPH_FAILED;
+    }
+    if (context->GetInputDataType(0) != DT_INT8 || context->GetInputDataType(1) != DT_INT8 ||
+        context->GetInputDataType(2) != DT_FLOAT16 || context->GetInputDataType(3) != DT_FLOAT ||
+        context->GetInputDataType(4) != DT_UINT64 || context->GetInputDataType(5) != DT_FLOAT16 ||
+        context->GetInputDataType(6) != DT_FLOAT16 || context->GetInputDataType(7) != DT_INT32) {
+        OP_LOGE(context, "invalid input data type");
+        return GRAPH_FAILED;
+    }
+    if (context->SetOutputDataType(0, DT_FLOAT16) != GRAPH_SUCCESS ||
+        context->SetOutputDataType(1, DT_FLOAT16) != GRAPH_SUCCESS) {
+        OP_LOGE(context, "SetOutputDataType failed");
+        return GRAPH_FAILED;
+    }
+    return GRAPH_SUCCESS;
+}
+} // namespace ge
+
+namespace ops {
+class W8a8QkvConv1dDecodeLocalLM : public OpDef {
+public:
+    explicit W8a8QkvConv1dDecodeLocalLM(const char* name) : OpDef(name)
+    {
+        Input("x1").ParamType(REQUIRED).DataType({ge::DT_INT8}).Format({ge::FORMAT_ND});
+        Input("packed_x2").ParamType(REQUIRED).DataType({ge::DT_INT8}).Format({ge::FORMAT_ND});
+        Input("bias").ParamType(REQUIRED).DataType({ge::DT_FLOAT16}).Format({ge::FORMAT_ND});
+        Input("x1_scale").ParamType(REQUIRED).DataType({ge::DT_FLOAT}).Format({ge::FORMAT_ND});
+        Input("x2_scale").ParamType(REQUIRED).DataType({ge::DT_UINT64}).Format({ge::FORMAT_ND});
+        Input("state").ParamType(REQUIRED).DataType({ge::DT_FLOAT16}).Format({ge::FORMAT_ND});
+        Input("filter").ParamType(REQUIRED).DataType({ge::DT_FLOAT16}).Format({ge::FORMAT_ND});
+        Input("committed_slot").ParamType(REQUIRED).DataType({ge::DT_INT32}).Format({ge::FORMAT_ND});
+        Output("y").ParamType(REQUIRED).DataType({ge::DT_FLOAT16}).Format({ge::FORMAT_ND});
+        Output("next_state").ParamType(REQUIRED).DataType({ge::DT_FLOAT16}).Format({ge::FORMAT_ND});
+        SetInferShape(ge::InferShapeGemv).SetInferDataType(ge::InferTypeGemv);
+        AICore().SetTiling(optiling::TileGemv);
+        AICore().AddConfig("kirinx90");
+    }
+};
+OP_ADD(W8a8QkvConv1dDecodeLocalLM);
+} // namespace ops

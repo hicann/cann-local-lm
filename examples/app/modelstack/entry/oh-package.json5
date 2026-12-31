@@ -1,0 +1,11 @@
+{
+  "name": "entry",
+  "version": "1.1.0",
+  "description": "infiniLLM推理器：本地大模型 · 无限推理",
+  "main": "",
+  "author": "infiniLLM推理器",
+  "license": "CANN Open Software License Agreement Version 2.0",
+  "dependencies": {
+    "libcannlmcore.so": "file:./src/main/cpp/types/libcannlmcore"
+  }
+}

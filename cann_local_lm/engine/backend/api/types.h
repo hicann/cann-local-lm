@@ -86,15 +86,24 @@ enum class ModelCacheStrategy {
     ON = 1,
 };
 
+enum class DeviceMemoryReusePlan {
+    UNSET = 0,
+    LOW = 1,
+    HIGH = 2,
+};
+
 struct ModelInitOptions {
     PerfMode perfMode = PerfMode::MIDDLE;
     PerfMode bandMode = PerfMode::UNSET; /* only support [UNSET, HIGH] mode */
     ModelCacheStrategy modelCacheStrategy = ModelCacheStrategy::OFF;
+    DeviceMemoryReusePlan deviceMemoryReusePlan = DeviceMemoryReusePlan::UNSET;
     // 权重共享绑定：0=不绑定（默认，行为不变）；>0=源模型 GetModelID() 返回值。
     // 绑定后本模型按自身 weightDir InitWeights（与源模型 weightDir 可不同，
     // docs/seperate_pd_weights.md §2）；哪些权值复用源模型已加载份由底层同源
     // 规则决定（部分共享），上层无需感知复用细节。
     uint32_t shareWeightsModelId = 0;
+    // Opt-in async executor mode for RunAsync/WaitAsync CPU/NPU overlap (default false).
+    bool enableAsyncRun = false;
 #ifdef CANN_LM_USE_CANN_ACL
     std::string weightDir;
 #endif

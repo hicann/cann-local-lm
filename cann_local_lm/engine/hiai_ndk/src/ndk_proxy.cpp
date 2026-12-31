@@ -1,3 +1,11 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
 /**
  * cann_llm hiai_ndk: NDK 动态加载代理实现（多路径探测 dlopen，参考 cann_llm hiai_acl/ndk 方式）。
  */
@@ -33,10 +41,9 @@ void* DlopenFirstFound(const std::vector<std::string>& dirs, const std::string& 
 std::vector<std::string> ResolveNdkSearchDirs()
 {
     std::vector<std::string> dirs = hiai_ndk::GetNdkSearchPaths();
-    if (const char* env = std::getenv("CANN_LM_NDK_LIB_DIR")) {
-        if (env[0] != '\0') {
-            dirs.insert(dirs.begin(), env);
-        }
+    const char* env = std::getenv("CANN_LM_NDK_LIB_DIR");
+    if (env != nullptr && env[0] != '\0') {
+        dirs.insert(dirs.begin(), env);
     }
     return dirs;
 }

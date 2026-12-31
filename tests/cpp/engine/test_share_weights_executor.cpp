@@ -38,6 +38,7 @@
 #include <gtest/gtest.h>
 
 #include <cstddef>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <vector>
@@ -245,6 +246,100 @@ TEST(ShareWeightsExecutorTest, LoadPassesWeightDirToInitWeights_TC007)
                           /*share_weights_model_id=*/0xC0FFEEu)
                     .ok());
     EXPECT_EQ(sw_exec_mock::MockModelManager::last_init_weights_dir, kDecodeWeight);
+}
+
+// UT-TC-SW-008: deviceMemoryReusePlan defaults to HIGH when sharing weights or deferring weights,
+// stays UNSET otherwise, and always honors explicit CANN_LM_MEMREUSE overrides.
+TEST(ShareWeightsExecutorTest, DeviceMemoryReusePlanDefaultsHighForSharedOrDeferredAndRespectsEnv_TC008)
+{
+    struct EnvGuard {
+        const char* name;
+        bool had = false;
+        std::string prev;
+        explicit EnvGuard(const char* n) : name(n)
+        {
+            if (const char* v = std::getenv(name); v != nullptr) {
+                had = true;
+                prev = v;
+            }
+        }
+        ~EnvGuard()
+        {
+            if (had) {
+                ::setenv(name, prev.c_str(), 1);
+            } else {
+                ::unsetenv(name);
+            }
+        }
+    };
+    EnvGuard guard("CANN_LM_MEMREUSE");
+    ::unsetenv("CANN_LM_MEMREUSE");
+
+    using LoadOptions = cann_local_lm::engine::ModelExecutor::LoadOptions;
+
+    // Plain load: default UNSET.
+    {
+        sw_exec_mock::ResetMocks();
+        cann_local_lm::engine::ModelExecutor exec(nullptr, nullptr, nullptr);
+        ASSERT_TRUE(exec.Load(sw_exec_mock::MakeOmc(), sw_exec_mock::kWeight, sw_exec_mock::MakeConfig(),
+                              LoadOptions{1, 0u, false, false})
+                        .ok());
+        EXPECT_EQ(sw_exec_mock::MockModelManager::last_init_opts.deviceMemoryReusePlan,
+                  hiai::DeviceMemoryReusePlan::UNSET);
+    }
+    // Weight-sharing bucket: defaults to HIGH.
+    {
+        sw_exec_mock::ResetMocks();
+        cann_local_lm::engine::ModelExecutor exec(nullptr, nullptr, nullptr);
+        ASSERT_TRUE(exec.Load(sw_exec_mock::MakeOmc(), sw_exec_mock::kWeight, sw_exec_mock::MakeConfig(),
+                              LoadOptions{1, 77u, false, false})
+                        .ok());
+        EXPECT_EQ(sw_exec_mock::MockModelManager::last_init_opts.deviceMemoryReusePlan,
+                  hiai::DeviceMemoryReusePlan::HIGH);
+    }
+    // Deferred-weights bucket: defaults to HIGH.
+    {
+        sw_exec_mock::ResetMocks();
+        cann_local_lm::engine::ModelExecutor exec(nullptr, nullptr, nullptr);
+        ASSERT_TRUE(exec.Load(sw_exec_mock::MakeOmc(), sw_exec_mock::kWeight, sw_exec_mock::MakeConfig(),
+                              LoadOptions{1, 0u, true, false})
+                        .ok());
+        EXPECT_EQ(sw_exec_mock::MockModelManager::last_init_opts.deviceMemoryReusePlan,
+                  hiai::DeviceMemoryReusePlan::HIGH);
+    }
+    // Explicit CANN_LM_MEMREUSE=off overrides shared-weights HIGH default.
+    {
+        ::setenv("CANN_LM_MEMREUSE", "off", 1);
+        sw_exec_mock::ResetMocks();
+        cann_local_lm::engine::ModelExecutor exec(nullptr, nullptr, nullptr);
+        ASSERT_TRUE(exec.Load(sw_exec_mock::MakeOmc(), sw_exec_mock::kWeight, sw_exec_mock::MakeConfig(),
+                              LoadOptions{1, 77u, false, false})
+                        .ok());
+        EXPECT_EQ(sw_exec_mock::MockModelManager::last_init_opts.deviceMemoryReusePlan,
+                  hiai::DeviceMemoryReusePlan::UNSET);
+    }
+    // Explicit CANN_LM_MEMREUSE=low overrides deferred-weights HIGH default.
+    {
+        ::setenv("CANN_LM_MEMREUSE", "low", 1);
+        sw_exec_mock::ResetMocks();
+        cann_local_lm::engine::ModelExecutor exec(nullptr, nullptr, nullptr);
+        ASSERT_TRUE(exec.Load(sw_exec_mock::MakeOmc(), sw_exec_mock::kWeight, sw_exec_mock::MakeConfig(),
+                              LoadOptions{1, 0u, true, false})
+                        .ok());
+        EXPECT_EQ(sw_exec_mock::MockModelManager::last_init_opts.deviceMemoryReusePlan,
+                  hiai::DeviceMemoryReusePlan::LOW);
+    }
+    // Explicit CANN_LM_MEMREUSE=high applies to plain load.
+    {
+        ::setenv("CANN_LM_MEMREUSE", "high", 1);
+        sw_exec_mock::ResetMocks();
+        cann_local_lm::engine::ModelExecutor exec(nullptr, nullptr, nullptr);
+        ASSERT_TRUE(exec.Load(sw_exec_mock::MakeOmc(), sw_exec_mock::kWeight, sw_exec_mock::MakeConfig(),
+                              LoadOptions{1, 0u, false, false})
+                        .ok());
+        EXPECT_EQ(sw_exec_mock::MockModelManager::last_init_opts.deviceMemoryReusePlan,
+                  hiai::DeviceMemoryReusePlan::HIGH);
+    }
 }
 
 } // namespace

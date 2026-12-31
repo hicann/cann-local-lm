@@ -9,7 +9,11 @@
 #ifndef CANN_LLM_SUPPORT_SECUREC_H
 #define CANN_LLM_SUPPORT_SECUREC_H
 /* host 环境无华为 securec 库时的最小兼容层。仅当 CMake 检测不到系统 securec.h 时编入。 */
+#ifdef __cplusplus
+#include <cstddef>
+#else
 #include <stddef.h>
+#endif
 
 #ifdef __cplusplus
 extern "C" {

@@ -25,7 +25,13 @@
 // src/framework
 #include "built_model/customdata_util.h"
 
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
 #include <functional>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include "securec.h"
 
 namespace hiai {
@@ -34,14 +40,54 @@ std::atomic<uint64_t> BuiltModelNDKImpl::idGenerator_{0};
 BuiltModelNDKImpl::BuiltModelNDKImpl() { builtModelId_ = idGenerator_.fetch_add(1); }
 
 BuiltModelNDKImpl::BuiltModelNDKImpl(std::shared_ptr<OH_NNCompilation> builtModel, std::shared_ptr<IBuffer> modelBuffer)
-    : nnCompilation_(std::move(builtModel)), modelBuffer_(modelBuffer)
+    : nnCompilation_(std::move(builtModel)), modelBuffer_(modelBuffer), isCompiled_(nnCompilation_ != nullptr)
 {
     builtModelId_ = idGenerator_.fetch_add(1);
 }
 
-BuiltModelNDKImpl::~BuiltModelNDKImpl() {}
+BuiltModelNDKImpl::~BuiltModelNDKImpl() { ReleaseModelMapping(); }
+
+void BuiltModelNDKImpl::ReleaseModelMapping()
+{
+    if (mappedData_ != nullptr && mappedSize_ > 0) {
+#if defined(__linux__) || defined(__OHOS__)
+        static_cast<void>(::madvise(mappedData_, mappedSize_, MADV_DONTNEED));
+#endif
+        ::munmap(mappedData_, mappedSize_);
+        mappedData_ = nullptr;
+        mappedSize_ = 0;
+    }
+#if defined(__linux__) || defined(__OHOS__)
+    if (!modelPath_.empty()) {
+        const int fd = ::open(modelPath_.c_str(), O_RDONLY);
+        if (fd >= 0) {
+            static_cast<void>(::posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED));
+            ::close(fd);
+        }
+    }
+#endif
+    modelBuffer_.reset();
+    buffer_.reset();
+}
 
 std::shared_ptr<OH_NNCompilation> BuiltModelNDKImpl::GetNNCompilation() { return nnCompilation_; }
+
+Status BuiltModelNDKImpl::EnsureCompiled()
+{
+    if (nnCompilation_ == nullptr) {
+        CANN_LLM_LOGE("nnCompilation_ is null, return FAIL.");
+        return hiai::FAILURE;
+    }
+    if (isCompiled_) {
+        return SUCCESS;
+    }
+    if (HIAI_NDK_NNCompilation_Build(nnCompilation_.get()) != SUCCESS) {
+        CANN_LLM_LOGE("HIAI_NDK_NNCompilation_Build failed");
+        return FAILURE;
+    }
+    isCompiled_ = true;
+    return SUCCESS;
+}
 
 namespace {
 std::string GetModelNamefromModel(const std::shared_ptr<IBuffer> buffer)
@@ -52,11 +98,14 @@ std::string GetModelNamefromModel(const std::shared_ptr<IBuffer> buffer)
     }
 
     std::string namePrefix = "default_";
+    // reinterpret_cast: raw buffer/ABI pointer conversion
     ModelFileHeader header = *reinterpret_cast<const ModelFileHeader*>(buffer->GetData());
     if (header.magic != MODEL_FILE_MAGIC_NUM) {
         return "";
     }
+    // reinterpret_cast: raw buffer/ABI pointer conversion
     int32_t nameLen = static_cast<int32_t>(strlen(reinterpret_cast<const char*>(header.name)));
+    // reinterpret_cast: raw buffer/ABI pointer conversion
     std::string modelName = namePrefix + std::string(reinterpret_cast<const char*>(header.name), std::min(nameLen, 32));
     return modelName;
 }
@@ -130,69 +179,126 @@ Status BuiltModelNDKImpl::RestoreFromBuffer(const std::shared_ptr<IBuffer>& buff
     modelBuffer_ = outBuffer;
 
     OH_NNCompilation* nnCompilation = HIAI_NDK_NNCompilation_ConstructWithOfflineModelBuffer(
+        // reinterpret_cast: raw buffer/ABI pointer conversion
         reinterpret_cast<void*>(reinterpret_cast<char*>(outBuffer->GetData())), outBuffer->GetSize());
     if ((nnCompilation) == nullptr) {
         CANN_LLM_LOGE("nnCompilationnull, return FAIL.");
         return hiai::FAILURE;
     }
 
-    if (HIAI_NDK_NNCompilation_Build(nnCompilation) != SUCCESS) {
-        HIAI_NDK_NNCompilation_Destroy(&nnCompilation);
-        return FAILURE;
-    }
-
     nnCompilation_.reset(nnCompilation, [](OH_NNCompilation* p) { HIAI_NDK_NNCompilation_Destroy(&p); });
-    if ((nnCompilation_) == nullptr) {
+    if (nnCompilation_ == nullptr) {
         CANN_LLM_LOGE("nnCompilation_null, return FAIL.");
         return hiai::FAILURE;
     }
+    isCompiled_ = false;
 
     modelName_ = GetModelNamefromModel(modelBuffer_);
     return SUCCESS;
 }
 
+namespace {
+
+struct MappedModelState {
+    void* mappedData = nullptr;
+    size_t mappedSize = 0;
+    std::shared_ptr<BaseBuffer> buffer;
+    OH_NNCompilation* compilation = nullptr;
+    std::string modelName;
+};
+
+bool TryOpenOfflineModelMmap(const char* file, MappedModelState& out)
+{
+    int fd = ::open(file, O_RDONLY);
+    if (fd < 0) {
+        return false;
+    }
+    struct stat st {};
+    uint32_t magic = 0;
+    const bool valid = ::fstat(fd, &st) == 0 && st.st_size > 0 &&
+                       ::pread(fd, &magic, sizeof(magic), 0) == static_cast<ssize_t>(sizeof(magic)) &&
+                       magic == MODEL_FILE_MAGIC_NUM;
+    if (!valid) {
+        ::close(fd);
+        return false;
+    }
+    const size_t fileSize = static_cast<size_t>(st.st_size);
+    void* mapped = ::mmap(nullptr, fileSize, PROT_READ, MAP_PRIVATE, fd, 0);
+    ::close(fd);
+    if (mapped != MAP_FAILED && mapped != nullptr) {
+        out.mappedData = mapped;
+        out.mappedSize = fileSize;
+        out.compilation = HIAI_NDK_NNCompilation_ConstructWithOfflineModelBuffer(out.mappedData, out.mappedSize);
+    } else {
+        out.buffer = FileUtil::LoadToBuffer(file);
+        if (out.buffer != nullptr) {
+            out.compilation = HIAI_NDK_NNCompilation_ConstructWithOfflineModelBuffer(out.buffer->MutableData(),
+                                                                                     out.buffer->GetSize());
+        }
+    }
+    if (out.compilation == nullptr) {
+        out.compilation = HIAI_NDK_NNCompilation_ConstructWithOfflineModelFile(file);
+    }
+    if (out.mappedData != nullptr && out.mappedSize >= sizeof(ModelFileHeader)) {
+        // reinterpret_cast: raw buffer/ABI pointer conversion
+        const auto header = *reinterpret_cast<const ModelFileHeader*>(out.mappedData);
+        if (header.magic == MODEL_FILE_MAGIC_NUM) {
+            // reinterpret_cast: raw buffer/ABI pointer conversion
+            int32_t nameLen = static_cast<int32_t>(strnlen(reinterpret_cast<const char*>(header.name), 32));
+            // reinterpret_cast: raw buffer/ABI pointer conversion
+            out.modelName = "default_" + std::string(reinterpret_cast<const char*>(header.name), nameLen);
+        }
+    }
+    return true;
+}
+
+} // namespace
+
 Status BuiltModelNDKImpl::RestoreFromFile(const char* file)
 {
-    if (!(file != nullptr && std::string(file) != "")) {
-        CANN_LLM_LOGE("%s is false, return FAIL.", "file != nullptr && std::string(file) != \"\"");
-        return hiai::FAILURE;
-    }
-    if (!(nnCompilation_ == nullptr)) {
-        CANN_LLM_LOGE("%s is false, return FAIL.", "nnCompilation_ == nullptr");
+    if (file == nullptr || std::string(file).empty() || nnCompilation_ != nullptr) {
+        CANN_LLM_LOGE("RestoreFromFile: invalid file or already compiled, return FAIL.");
         return hiai::FAILURE;
     }
 
     if (CustomDataUtil::HasCustomData(file)) {
         buffer_ = FileUtil::LoadToBuffer(file);
-        if ((buffer_) == nullptr) {
-            CANN_LLM_LOGE("buffer_null, return FAIL.");
+        if (buffer_ == nullptr) {
+            CANN_LLM_LOGE("buffer_ is null, return FAIL.");
             return hiai::FAILURE;
         }
-
         std::shared_ptr<hiai::IBuffer> buffer = CreateLocalBuffer(static_cast<void*>(buffer_->MutableData()),
                                                                   buffer_->GetSize(), false);
-
         return RestoreFromBuffer(buffer);
+    }
+
+    MappedModelState mappedState;
+    if (TryOpenOfflineModelMmap(file, mappedState)) {
+        mappedData_ = mappedState.mappedData;
+        mappedSize_ = mappedState.mappedSize;
+        buffer_ = std::move(mappedState.buffer);
+        if (mappedState.compilation == nullptr) {
+            ReleaseModelMapping();
+            return FAILURE;
+        }
+        modelPath_ = std::string(file);
+        nnCompilation_.reset(mappedState.compilation, [](OH_NNCompilation* p) { HIAI_NDK_NNCompilation_Destroy(&p); });
+        isCompiled_ = false;
+        if (!mappedState.modelName.empty()) {
+            modelName_ = std::move(mappedState.modelName);
+        }
+        return SUCCESS;
     }
 
     modelPath_ = std::string(file);
     OH_NNCompilation* compilation = HIAI_NDK_NNCompilation_ConstructForCache();
-    if ((compilation) == nullptr) {
-        CANN_LLM_LOGE("compilationnull, return FAIL.");
+    if (compilation == nullptr) {
+        CANN_LLM_LOGE("compilation is null, return FAIL.");
         return hiai::FAILURE;
     }
     HIAI_NDK_NNCompilation_SetCache(compilation, modelPath_.c_str(), 0);
-    if (HIAI_NDK_NNCompilation_Build(compilation) != SUCCESS) {
-        HIAI_NDK_NNCompilation_Destroy(&compilation);
-        CANN_LLM_LOGE("HIAI_NDK_NNCompilation_Build failed");
-        return FAILURE;
-    }
-
     nnCompilation_.reset(compilation, [](OH_NNCompilation* p) { HIAI_NDK_NNCompilation_Destroy(&p); });
-    if ((nnCompilation_) == nullptr) {
-        CANN_LLM_LOGE("nnCompilation_null, return FAIL.");
-        return hiai::FAILURE;
-    }
+    isCompiled_ = false;
     return SUCCESS;
 }
 
@@ -203,6 +309,11 @@ std::shared_ptr<OH_NNExecutor> BuiltModelNDKImpl::GetExecutor() const
         return nullptr;
     }
 
+    if (const_cast<BuiltModelNDKImpl*>(this)->EnsureCompiled() != SUCCESS) {
+        return nullptr;
+    }
+
+    // reinterpret_cast: raw buffer/ABI pointer conversion
     OH_NNCompilation* compilation = reinterpret_cast<OH_NNCompilation*>(nnCompilation_.get());
     ExecutorContainer* container = ExecutorContainer::GetInstance();
     if ((container) == nullptr) {
@@ -218,6 +329,7 @@ std::shared_ptr<OH_NNExecutor> BuiltModelNDKImpl::GetExecutor() const
             return nullptr;
         }
         container->AddExecutor(builtModelId_, nnExecutor);
+        const_cast<BuiltModelNDKImpl*>(this)->ReleaseModelMapping();
     }
     return nnExecutor;
 }

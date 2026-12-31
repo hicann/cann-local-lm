@@ -1,0 +1,24 @@
+--- a/core/component/kv_cache_pool/kv_cache_pool.cpp
++++ b/core/component/kv_cache_pool/kv_cache_pool.cpp
+@@ -187,6 +187,21 @@
+     const auto& expect = expect_dims_[static_cast<std::size_t>(position)];
+     // kv_len（dims[2]）/ batch（dims[0]）失配 → 致命终止。
+     // 判次序：先报 batch 还是 kv_len 只影响日志文案，两维任一失配即 fatal。
++    // ── 临时适配（本地补丁，未上库）：部分社区/AI 工具链导出的 om 图 KV 工位使用
++    //    「长度在前」布局 [kv_len, heads, batch, dim]（本机 DeepSeek 包实测
++    //    past_key_in* = [4096,2,1,128]）。引擎默认只认 HF 序 [batch, heads, len, dim]。
++    //    两者在 batch=1 时可无损映射：kv_len↔dims[0]、batch↔dims[2]。
++    //    host 不直接寻址 KV 内存（om 为形状权威），tensor 按图 desc 建形即可。
++    if (desc.dims[0] == expect[2] && desc.dims[2] == expect[0] &&
++        desc.dims[1] == expect[1] && desc.dims[3] == expect[3]) {
++        static constexpr uint32_t WARN_LEN_FIRST = 1u << 3;
++        const uint32_t seenLenFirst = warned_.fetch_or(WARN_LEN_FIRST, std::memory_order_relaxed);
++        if (!(seenLenFirst & WARN_LEN_FIRST)) {
++            CANN_LLM_LOGW("kv_pool.ensure: len-first KV layout accepted (layer=%d, %s, dims=[%s]) "
++                          "— 本地兼容补丁", layer, is_value ? "V" : "K", FormatDimsForLog(desc.dims).c_str());
++        }
++        return Status::SUCCESS;
++    }
+     if (desc.dims[2] != expect[2]) {
+         CANN_LLM_LOGE("kv_pool.ensure: kv_len dim mismatch (layer=%d, %s) — "
+                       "expect %d (meta kv_cache_max_len), graph dims[%d]；光标容量/"

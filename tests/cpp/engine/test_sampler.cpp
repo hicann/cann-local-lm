@@ -146,6 +146,29 @@ TEST(SamplerTest, BFloat16LogitsUseBFloat16ForGreedyAndPenalties)
     EXPECT_EQ(token, 1u);
 }
 
+TEST(SamplerTest, BFloat16ShardsRespectPhysicalStridePaddingAndPenalty)
+{
+    TensorDesc desc;
+    desc.dataType = DataType::BFLOAT16;
+    desc.dims = {2, 2};
+    HostTensorBuffer left(desc);
+    HostTensorBuffer right(desc);
+    const uint16_t left_rows[] = {0, 0, 0x3f80, 0x4040};  // 1, 3
+    const uint16_t right_rows[] = {0, 0, 0x4080, 0x4100}; // 4, 8 (padding)
+    const auto* lhs = reinterpret_cast<const uint8_t*>(left_rows);
+    const auto* rhs = reinterpret_cast<const uint8_t*>(right_rows);
+    left.mutable_data().assign(lhs, lhs + sizeof(left_rows));
+    right.mutable_data().assign(rhs, rhs + sizeof(right_rows));
+    Sampler sampler(3);
+    SamplingParams params;
+    TokenId token;
+    ASSERT_TRUE(sampler.SampleSharded({&left, &right}, 1, params, {}, &token).ok());
+    EXPECT_EQ(token, 2u);
+    params.repetition_penalty = 2.0f;
+    ASSERT_TRUE(sampler.SampleSharded({&left, &right}, 1, params, {2}, &token).ok());
+    EXPECT_EQ(token, 1u);
+}
+
 TEST(SamplerVocabTest, PaddedRowsUsePhysicalStrideAndLogicalVocabulary)
 {
     for (auto dtype : {DataType::FLOAT32, DataType::FLOAT16}) {
@@ -553,8 +576,8 @@ TEST(SamplerTest, RequestRandomStateAdvancesAndReproducesAcrossRequests)
     for (int i = 0; i < 16; ++i) {
         TokenId first = 0;
         TokenId second = 0;
-        ASSERT_TRUE(sampler.Sample(logits, 0, params, {}, &first, firstRequest).ok());
-        ASSERT_TRUE(sampler.Sample(logits, 0, params, {}, &second, secondRequest).ok());
+        ASSERT_TRUE(sampler.Sample(logits, 0, params, {{}, firstRequest}, &first).ok());
+        ASSERT_TRUE(sampler.Sample(logits, 0, params, {{}, secondRequest}, &second).ok());
         EXPECT_EQ(first, draw(expected) < 0.5f ? 0u : 1u);
         EXPECT_EQ(second, first);
     }
@@ -567,13 +590,13 @@ TEST(SamplerTest, RequestRandomStateIsLazyWithoutSeed)
     FixedTensorBuffer logits({0.0f, 0.0f});
     Sampler::RandomState random;
     TokenId token = 0;
-    ASSERT_TRUE(sampler.Sample(logits, 0, params, {}, &token, random).ok());
+    ASSERT_TRUE(sampler.Sample(logits, 0, params, {{}, random}, &token).ok());
     EXPECT_FALSE(random.has_value());
     params.temperature = 0.8f;
-    ASSERT_TRUE(sampler.Sample(logits, 0, params, {}, &token, random).ok());
+    ASSERT_TRUE(sampler.Sample(logits, 0, params, {{}, random}, &token).ok());
     ASSERT_TRUE(random.has_value());
     const auto previous = *random;
-    ASSERT_TRUE(sampler.Sample(logits, 0, params, {}, &token, random).ok());
+    ASSERT_TRUE(sampler.Sample(logits, 0, params, {{}, random}, &token).ok());
     EXPECT_NE(*random, previous);
 }
 
@@ -780,6 +803,52 @@ TEST(SamplerZeroTemperatureTest, EngineAdapterUsesGreedyAtZeroTemperature)
         ASSERT_EQ(sampler.Sample(*logits, 0, params, {}, &token).code, Status::SUCCESS);
         EXPECT_EQ(token, 1u);
     }
+}
+
+TEST(SamplerZeroTemperatureTest, TopKAndRepetitionPenaltyMatchUnseenSeenAndSubUnit)
+{
+    Sampler sampler;
+    auto logits = MakeLogits({1, 5}, {1.5f, 4.0f, 3.0f, -2.0f, 0.25f});
+    SamplingParams params;
+    params.temperature = 0.0f;
+    params.top_k = 2;
+    params.top_p = 1.0f;
+    params.repetition_penalty = 2.0f;
+
+    // 原始 argmax (1) 未在 generated_ids 中 → 命中贪心快路径，返回 1
+    TokenId out = 99;
+    ASSERT_EQ(sampler.Sample(*logits, 0, params, {0, 2, 3}, &out).code, Status::SUCCESS);
+    EXPECT_EQ(out, 1u);
+
+    // 原始 argmax (1) 在 generated_ids 中 → 4.0/2.0=2.0 < 3.0 → 回落惩罚路径返回 2
+    ASSERT_EQ(sampler.Sample(*logits, 0, params, {1}, &out).code, Status::SUCCESS);
+    EXPECT_EQ(out, 2u);
+
+    // 0 < repetition_penalty < 1.0 会抬高已生成正分数 → 必须不短路（3.0/0.5=6.0 > 4.0）
+    params.repetition_penalty = 0.5f;
+    ASSERT_EQ(sampler.Sample(*logits, 0, params, {2}, &out).code, Status::SUCCESS);
+    EXPECT_EQ(out, 2u);
+
+    // 多分片路径验证同等语义
+    auto s0 = MakeLogits({1, 2}, {1.5f, 4.0f});
+    auto s1 = MakeLogits({1, 3}, {3.0f, -2.0f, 0.25f});
+    params.repetition_penalty = 2.0f;
+    ASSERT_EQ(sampler.SampleSharded({s0.get(), s1.get()}, 0, params, {0, 2}, &out).code, Status::SUCCESS);
+    EXPECT_EQ(out, 1u);
+    ASSERT_EQ(sampler.SampleSharded({s0.get(), s1.get()}, 0, params, {1}, &out).code, Status::SUCCESS);
+    EXPECT_EQ(out, 2u);
+}
+
+TEST(SamplerAlgoTest, ApplyTopPAfterTopKPreservesNucleusOverFiniteEntries)
+{
+    std::vector<float> logits = {-INFINITY, 4.0f, 3.5f, -INFINITY, 0.1f, -INFINITY};
+    auto out = Sampler::ApplyTopP(logits, 0.7f);
+    EXPECT_TRUE(std::isfinite(out[1]));
+    EXPECT_TRUE(std::isfinite(out[2]));
+    EXPECT_EQ(out[0], -INFINITY);
+    EXPECT_EQ(out[3], -INFINITY);
+    EXPECT_EQ(out[4], -INFINITY);
+    EXPECT_EQ(out[5], -INFINITY);
 }
 
 } // namespace

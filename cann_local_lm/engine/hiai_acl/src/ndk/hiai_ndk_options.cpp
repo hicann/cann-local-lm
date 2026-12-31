@@ -152,4 +152,13 @@ aclError HIAI_NDK_HiAIOptions_SetOmOptions(OH_NNCompilation* compilation, HiAI_O
     return retCode == OH_NN_SUCCESS ? ACL_SUCCESS : ACL_ERROR_FAILURE;
 }
 
+aclError HIAI_NDK_HiAIOptions_SetOmAttr(OH_NNCompilation* compilation, const char* key, const char* value)
+{
+    auto setOmAttrFunc = reinterpret_cast<decltype(HMS_HiAIOptions_SetOmAttr)*>(
+        NDKProxy::GetSymbol("HMS_HiAIOptions_SetOmAttr"));
+    ACL_EXPECT_NOT_NULL(setOmAttrFunc);
+    OH_NN_ReturnCode retCode = setOmAttrFunc(compilation, key, value);
+    return retCode == OH_NN_SUCCESS ? ACL_SUCCESS : ACL_ERROR_FAILURE;
+}
+
 } // namespace hiai

@@ -317,6 +317,17 @@ the vocab):**
 
 ---
 
+## Optional settings for Qwen4 streaming inference
+
+The tokenizer filters added tokens by their leading byte and retains the original longest-first order within each bucket. Set any of the following environment variables to `1` before starting the process. Each is independent and off by default.
+
+| Variable | Scope and behavior |
+|---|---|
+| `CANN_LM_DEFER_MTP_PREFILL` | For MTP3 streaming requests, emit the first nonterminal target token before completing the final draft prefill chunk on the same worker. Terminal tokens still wait for draft completion. If the draft fails, the request ends in error and the caller may already have received one token. |
+| `CANN_LM_MTP3_STRIDE_DRAFT` | Requires MTP3 history lookup and strict verification. Look for three equal-length segments at the end of the generated sequence. If only one column changes by a constant ID delta, propose the next segment. The target model verifies every proposal. On a miss, use the existing lookup and draft paths. |
+
+Keep the prompt, sampling settings, generation length and clock rates fixed. Compare submission to first callback, first to second callback, total time and output IDs. Deferring the last draft chunk can lengthen the first-to-second interval and reduce throughput measured after the first callback for short answers. Leave it off for short replies or latency-sensitive streaming. ID spacing has no inherent semantic meaning. Measure free-form text separately from regular sequences.
+
 ## 7. Appendix: end-to-end steps for a working model
 
 1. **Export**: `python -m cann_lm.converter.cann_lm_converter --hf-path <hf> --output-dir <out> --mode prefill-decode --use-embeddings --seq-len 64 --num-layers <N> --target-soc KirinX90`

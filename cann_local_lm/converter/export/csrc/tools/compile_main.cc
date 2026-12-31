@@ -86,6 +86,9 @@ std::map<ge::AscendString, ge::AscendString> GlobalOptionsWithSoc(const std::str
     if (const char* v = std::getenv("GE_FUSION_SWITCH_FILE")) {
         opts.emplace(ge::AscendString("ge.fusionSwitchFile"), ge::AscendString(v));
     }
+    if (const char* cache = std::getenv("GE_OP_COMPILER_CACHE_DIR"); cache && *cache) {
+        opts.emplace(ge::AscendString("ge.op_compiler_cache_dir"), ge::AscendString(cache));
+    }
     if (const char* v = std::getenv("GE_JIT_COMPILE")) {
         opts.emplace(ge::AscendString("ge.jit_compile"), ge::AscendString(v));
     }
@@ -193,10 +196,17 @@ int main(int argc, char* argv[])
     // 解析: --tap "a;b;c" (单条 flag, ;/, 分隔) + 位置参数 [model_json] [weights_index] [output_name]
     std::vector<std::string> tap_outputs;
     std::vector<std::string> positional;
+    std::string export_air;
     bool tap_seen = false;
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
-        if (arg == "--tap" || arg.rfind("--tap=", 0) == 0) {
+        if (arg == "--export-air") {
+            if (!export_air.empty() || i + 1 >= argc || argv[i + 1][0] == '\0') {
+                std::cerr << "[ERROR] --export-air requires one output path" << std::endl;
+                std::quick_exit(EXIT_FAILURE);
+            }
+            export_air = argv[++i];
+        } else if (arg == "--tap" || arg.rfind("--tap=", 0) == 0) {
             if (tap_seen) {
                 std::cerr << "[ERROR] multiple --tap not allowed; use ONE --tap with ';' / ',' separated list,"
                           << " e.g. --tap \"mm;add_1\"" << std::endl;
@@ -224,13 +234,17 @@ int main(int argc, char* argv[])
         }
     }
 
-    if (positional.size() < 2) {
+    if (positional.size() < 2 || (!export_air.empty() && positional.size() != 2)) {
         std::cerr << "[ERROR] Usage: " << argv[0]
                   << " <model_json_path> <weights_index_path> [output_name] [--tap \"<name>;<name>...\"]" << std::endl;
+        std::cerr << "  or: " << argv[0] << " --export-air <path> <model_json_path> <weights_index_path>" << std::endl;
         std::cerr << "  output_name defaults to the model_json filename stem" << std::endl;
         std::cerr << "  --tap \"n1;n2\"  tap intermediate FX output tensors as extra graph outputs"
                   << " (ONE --tap, ';' / ',' separated; single-output node uses node.name, e.g. \"mm;add_1\")"
                   << std::endl;
+        if (!export_air.empty()) {
+            std::quick_exit(EXIT_FAILURE);
+        }
         return -1;
     }
 
@@ -302,7 +316,7 @@ int main(int argc, char* argv[])
     // dir prefix in the FileConstant location that the load side prepends again
     // (file_constant_kernel) -> aclmdlLoadFromFile 500002.
     std::string weight_dir_path;
-    if (!external_weight.empty() && external_weight != "0" && is_kirin) {
+    if (export_air.empty() && !external_weight.empty() && external_weight != "0" && is_kirin) {
         std::filesystem::path weight_dir = std::filesystem::path(output_name).parent_path() / "weight";
         std::filesystem::create_directories(weight_dir);
         weight_dir_path = weight_dir.string();
@@ -347,21 +361,25 @@ int main(int argc, char* argv[])
 
     // 可选: 保存编译前 GE 图为 .air (ge::Graph::SaveToFile, 二进制 protobuf).
     // env SAVE_AIR_FILE=<path> 触发; 若仅设 SAVE_AIR=1 则用 <output_name>.air.
-    if (const char* air_env = std::getenv("SAVE_AIR_FILE"); air_env != nullptr && air_env[0] != '\0') {
-        const std::string air_path = air_env;
-        const ge::graphStatus save_status = graph.SaveToFile(air_path.c_str());
-        if (save_status == ge::GRAPH_SUCCESS) {
-            std::cout << "[PASS] graph.SaveToFile saved: " << air_path << std::endl;
-        } else {
-            std::cerr << "[WARN] graph.SaveToFile failed: " << save_status << std::endl;
-        }
+    std::string air_path = export_air;
+    if (!export_air.empty()) {
+        PrintStage(3, kTotalStages, "Export AIR");
+    } else if (const char* air_env = std::getenv("SAVE_AIR_FILE"); air_env != nullptr && air_env[0] != '\0') {
+        air_path = air_env;
     } else if (const char* air = std::getenv("SAVE_AIR"); air != nullptr && air[0] == '1') {
-        const std::string air_path = output_name + ".air";
+        air_path = output_name + ".air";
+    }
+    if (!air_path.empty()) {
         const ge::graphStatus save_status = graph.SaveToFile(air_path.c_str());
         if (save_status == ge::GRAPH_SUCCESS) {
             std::cout << "[PASS] graph.SaveToFile saved: " << air_path << std::endl;
         } else {
-            std::cerr << "[WARN] graph.SaveToFile failed: " << save_status << std::endl;
+            std::cerr << (export_air.empty() ? "[WARN]" : "[ERROR]") << " graph.SaveToFile failed: " << save_status
+                      << std::endl;
+        }
+        if (!export_air.empty()) {
+            ge::aclgrphBuildFinalize();
+            std::quick_exit(save_status == ge::GRAPH_SUCCESS ? EXIT_SUCCESS : EXIT_FAILURE);
         }
     }
 
@@ -389,6 +407,11 @@ int main(int argc, char* argv[])
         std::cout
             << "[INFO] ge.externalWeight 未设置: 权重内嵌进 OM (设置 GE_EXTERNAL_WEIGHT=2 生成外置权重目录 weight/)"
             << std::endl;
+    }
+    // Some mobile GE builds select OMC by default and reject an explicit offline mode.
+    const char* disable_offline_mode = std::getenv("CANN_LM_DISABLE_OFFLINE_MODE");
+    if (soc_lower == "kirinx90" && (disable_offline_mode == nullptr || std::string(disable_offline_mode) != "1")) {
+        build_options.emplace(ge::AscendString("ge.offlineMode"), ge::AscendString("40"));
     }
     ge::graphStatus build_status = aclgrphBuildModel(graph, build_options, model);
     if (build_status != ge::GRAPH_SUCCESS) {

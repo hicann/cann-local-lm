@@ -861,13 +861,13 @@ TEST(FromSectionTest, UnknownStringAndEmptyWeights_TC113)
 {
     EmbeddingConfig out;
     // 空 weights → SUCCESS + 不加载信号
-    EXPECT_TRUE(EmbeddingConfig::FromSection("", "", "", "", "", "", "", 16, 8, &out).ok());
+    EXPECT_TRUE(EmbeddingConfig::FromSection({"", "", "", "", "", "", "", 16, 8}, &out).ok());
     EXPECT_TRUE(out.table_path.empty());
     // 未知 table_type → INVALID_ARGUMENT
-    EXPECT_EQ(EmbeddingConfig::FromSection("/tmp/table.bin", "fp8", "", "", "", "", "", 16, 8, &out).code,
+    EXPECT_EQ(EmbeddingConfig::FromSection({"/tmp/table.bin", "fp8", "", "", "", "", "", 16, 8}, &out).code,
               Status::INVALID_ARGUMENT);
     // nullptr out → INVALID_ARGUMENT
-    EXPECT_EQ(EmbeddingConfig::FromSection("/tmp/table.bin", "fp8", "", "", "", "", "", 16, 8, nullptr).code,
+    EXPECT_EQ(EmbeddingConfig::FromSection({"/tmp/table.bin", "fp8", "", "", "", "", "", 16, 8}, nullptr).code,
               Status::INVALID_ARGUMENT);
 }
 
@@ -879,26 +879,26 @@ TEST(FromSectionTest, ParsesVariantsAndRejectsUnknownEnums_TC113b)
     EmbeddingConfig out;
     // 合法变体一：fp32 / fp32 scale / per_group / in_memory
     ASSERT_TRUE(
-        EmbeddingConfig::FromSection("t.bin", "fp32", "fp32", "per_group", "in_memory", "", "", 8, 4, &out).ok());
+        EmbeddingConfig::FromSection({"t.bin", "fp32", "fp32", "per_group", "in_memory", "", "", 8, 4}, &out).ok());
     EXPECT_EQ(out.table_type, EmbeddingType::Fp32);
     EXPECT_EQ(out.scale_type, EmbeddingScaleType::Fp32);
     EXPECT_EQ(out.quant_mode, EmbeddingQuantMode::PerGroup);
     EXPECT_EQ(out.load_mode, EmbeddingLoadMode::InMemory);
     EXPECT_EQ(out.group_size, 0u);
     // 合法变体二：fp16 / scale 空缺省 None / quant 空缺省 PerToken
-    ASSERT_TRUE(EmbeddingConfig::FromSection("t2.bin", "fp16", "", "", "", "", "", 2, 2, &out).ok());
+    ASSERT_TRUE(EmbeddingConfig::FromSection({"t2.bin", "fp16", "", "", "", "", "", 2, 2}, &out).ok());
     EXPECT_EQ(out.table_type, EmbeddingType::Fp16);
     EXPECT_EQ(out.scale_type, EmbeddingScaleType::None);
     EXPECT_EQ(out.quant_mode, EmbeddingQuantMode::PerToken);
     // int4 可解析（Load 期拒绝——U-3 口径）
-    ASSERT_TRUE(EmbeddingConfig::FromSection("t3.bin", "int4", "", "", "", "", "", 2, 2, &out).ok());
+    ASSERT_TRUE(EmbeddingConfig::FromSection({"t3.bin", "int4", "", "", "", "", "", 2, 2}, &out).ok());
     EXPECT_EQ(out.table_type, EmbeddingType::Int4);
     // 未知枚举：scale_type / quant_mode / load_mode → INVALID_ARGUMENT（段降级）
-    EXPECT_EQ(EmbeddingConfig::FromSection("t.bin", "fp32", "fp64", "", "", "", "", 8, 4, &out).code,
+    EXPECT_EQ(EmbeddingConfig::FromSection({"t.bin", "fp32", "fp64", "", "", "", "", 8, 4}, &out).code,
               Status::INVALID_ARGUMENT);
-    EXPECT_EQ(EmbeddingConfig::FromSection("t.bin", "fp32", "fp32", "per_x", "", "", "", 8, 4, &out).code,
+    EXPECT_EQ(EmbeddingConfig::FromSection({"t.bin", "fp32", "fp32", "per_x", "", "", "", 8, 4}, &out).code,
               Status::INVALID_ARGUMENT);
-    EXPECT_EQ(EmbeddingConfig::FromSection("t.bin", "fp32", "fp32", "", "fast", "", "", 8, 4, &out).code,
+    EXPECT_EQ(EmbeddingConfig::FromSection({"t.bin", "fp32", "fp32", "", "fast", "", "", 8, 4}, &out).code,
               Status::INVALID_ARGUMENT);
 }
 
@@ -907,7 +907,7 @@ TEST(FromSectionTest, ParsesAllFields)
 {
     EmbeddingConfig out;
     ASSERT_TRUE(
-        EmbeddingConfig::FromSection("t.bin", "int8", "fp16", "per_token", "in_flash", "fp32", "fp16", 100, 64, &out)
+        EmbeddingConfig::FromSection({"t.bin", "int8", "fp16", "per_token", "in_flash", "fp32", "fp16", 100, 64}, &out)
             .ok());
     EXPECT_EQ(out.table_type, EmbeddingType::Int8);
     EXPECT_EQ(out.scale_type, EmbeddingScaleType::Fp16);
@@ -923,20 +923,20 @@ TEST(FromSectionTest, TokenIdentityFields_TC406)
 {
     EmbeddingConfig out;
     // 未配置（两类型直参空）→ 结构缺省（Q10：type 缺省 fp16，scale_type 缺省 fp16）
-    ASSERT_TRUE(EmbeddingConfig::FromSection("", "", "", "", "", "", "", 16, 8, &out).ok());
+    ASSERT_TRUE(EmbeddingConfig::FromSection({"", "", "", "", "", "", "", 16, 8}, &out).ok());
     EXPECT_EQ(out.token_identity_type, EmbeddingType::Fp16);
     EXPECT_EQ(out.token_identity_scale_type, EmbeddingScaleType::Fp16);
 
     // 核心语义：主表空（TokenId 部署形态）+ identity 类型键显式 → 读取类型照常解析
     // （配置层独立；host 加载/查表由 pipeline 按 Loaded() 门控跳过——Q11/Q12）
-    ASSERT_TRUE(EmbeddingConfig::FromSection("", "", "", "", "", "int8", "fp32", 16, 8, &out).ok());
+    ASSERT_TRUE(EmbeddingConfig::FromSection({"", "", "", "", "", "int8", "fp32", 16, 8}, &out).ok());
     EXPECT_TRUE(out.table_path.empty());
     EXPECT_EQ(out.token_identity_type, EmbeddingType::Int8);
     EXPECT_EQ(out.token_identity_scale_type, EmbeddingScaleType::Fp32);
 
     // 全键显式（int8 identity + fp32 scale）；主表不受 identity 键影响
     ASSERT_TRUE(
-        EmbeddingConfig::FromSection("t.bin", "int8", "fp32", "per_token", "in_memory", "int8", "fp32", 100, 64, &out)
+        EmbeddingConfig::FromSection({"t.bin", "int8", "fp32", "per_token", "in_memory", "int8", "fp32", 100, 64}, &out)
             .ok());
     EXPECT_EQ(out.token_identity_type, EmbeddingType::Int8);
     EXPECT_EQ(out.token_identity_scale_type, EmbeddingScaleType::Fp32);
@@ -944,16 +944,16 @@ TEST(FromSectionTest, TokenIdentityFields_TC406)
 
     // scale_type "none" → 非法（Q12："none" 不再表达"不启用"——启用信号由图工位
     // 判定 + pipeline 依图回填 None）
-    EXPECT_EQ(EmbeddingConfig::FromSection("t.bin", "int8", "", "", "", "", "none", 16, 8, &out).code,
+    EXPECT_EQ(EmbeddingConfig::FromSection({"t.bin", "int8", "", "", "", "", "none", 16, 8}, &out).code,
               Status::INVALID_ARGUMENT);
     // 未知 identity type → INVALID_ARGUMENT（段降级）
-    EXPECT_EQ(EmbeddingConfig::FromSection("t.bin", "int8", "", "", "", "fp8", "", 16, 8, &out).code,
+    EXPECT_EQ(EmbeddingConfig::FromSection({"t.bin", "int8", "", "", "", "fp8", "", 16, 8}, &out).code,
               Status::INVALID_ARGUMENT);
     // 未知 identity scale_type → INVALID_ARGUMENT
-    EXPECT_EQ(EmbeddingConfig::FromSection("t.bin", "int8", "", "", "", "", "fp64", 16, 8, &out).code,
+    EXPECT_EQ(EmbeddingConfig::FromSection({"t.bin", "int8", "", "", "", "", "fp64", 16, 8}, &out).code,
               Status::INVALID_ARGUMENT);
     // "int4" 可解析（LoadTokenIdentity 期拒绝——U-3 口径）
-    ASSERT_TRUE(EmbeddingConfig::FromSection("t.bin", "int8", "", "", "", "int4", "", 16, 8, &out).ok());
+    ASSERT_TRUE(EmbeddingConfig::FromSection({"t.bin", "int8", "", "", "", "int4", "", 16, 8}, &out).ok());
     EXPECT_EQ(out.token_identity_type, EmbeddingType::Int4);
 }
 
@@ -1301,12 +1301,37 @@ TEST_F(TextEmbeddingTest, RejectsQuantizedBFloat16ScaleBeforeWritingRows)
     EXPECT_EQ(*static_cast<uint8_t*>(embed->GetData()), 0x5a);
 }
 
+TEST_F(TextEmbeddingTest, BFloat16RowsConvertToFloat16AndFloat32)
+{
+    const std::vector<uint16_t> rows = {0x3f80, 0xc020, 0x4040, 0x4080};
+    ASSERT_TRUE(WriteFile(table_path_, rows.data(), rows.size() * sizeof(uint16_t)));
+    const std::unordered_map<std::string, size_t> names = {{"input_embed", 0}};
+    const TokenId tokens[] = {1, 0};
+    for (const auto* mode : {"in_memory", "in_flash"}) {
+        TextEmbedding embedding;
+        EmbeddingConfig cfg;
+        ASSERT_TRUE(EmbeddingConfig::FromSection({table_path_, "bf16", "none", "", mode, "", "", 2, 2}, &cfg).ok());
+        ASSERT_TRUE(embedding.Load(cfg).ok());
+        auto fp16 = MakeBuf("input_embed", DataType::FLOAT16, {2, 2});
+        auto fp32 = MakeBuf("input_embed", DataType::FLOAT32, {2, 2});
+        ASSERT_NE(fp16, nullptr);
+        ASSERT_NE(fp32, nullptr);
+        ASSERT_TRUE(embedding.FillInputs({fp16}, names, EmbeddingPath::Embedding, tokens, 2).ok());
+        ASSERT_TRUE(embedding.FillInputs({fp32}, names, EmbeddingPath::Embedding, tokens, 2).ok());
+        const float expected[] = {3.0f, 4.0f, 1.0f, -2.5f};
+        for (size_t i = 0; i < 4; ++i) {
+            EXPECT_EQ(static_cast<float>(static_cast<const fp16_t*>(fp16->GetData())[i]), expected[i]);
+            EXPECT_EQ(static_cast<const float*>(fp32->GetData())[i], expected[i]);
+        }
+    }
+}
+
 TEST_F(TextEmbeddingTest, BFloat16TablesFillEmbeddingAndIdentityWithUnitScales)
 {
     const std::vector<uint16_t> rows = {0x3f80, 0x4000, 0x4040, 0x4080, 0x40a0, 0x40c0};
     ASSERT_TRUE(WriteFile(table_path_, rows.data(), rows.size() * sizeof(uint16_t)));
     EmbeddingConfig cfg;
-    ASSERT_TRUE(EmbeddingConfig::FromSection(table_path_, "bf16", "none", "", "", "bf16", "none", 2, 2, &cfg).ok());
+    ASSERT_TRUE(EmbeddingConfig::FromSection({table_path_, "bf16", "none", "", "", "bf16", "none", 2, 2}, &cfg).ok());
     cfg.token_identity_row_width = 1;
     ASSERT_TRUE(emb_.Load(cfg).ok());
     ASSERT_TRUE(emb_.LoadTokenIdentity(cfg).ok());
@@ -1931,6 +1956,308 @@ TEST_F(TextEmbeddingTest, ScaleSegmentAbsentRejects_TC_D)
     EXPECT_EQ(emb_.Load(c).code, Status::INVALID_ARGUMENT);
     EXPECT_FALSE(emb_.Loaded());
     RemoveFile(l1);
+}
+
+TEST_F(TextEmbeddingTest, InFlashDeduplicatedGatherAndFillInputsBitExact)
+{
+    constexpr size_t kBigVocab = 320;
+    constexpr size_t kBigHidden = 16;
+    constexpr size_t kBatch = 512;
+
+    std::vector<uint16_t> fp16_table(kBigVocab * kBigHidden);
+    for (size_t v = 0; v < kBigVocab; ++v) {
+        for (size_t h = 0; h < kBigHidden; ++h) {
+            fp16_table[v * kBigHidden + h] = static_cast<uint16_t>(((v * 131u + h * 17u + 1u) & 0x3FFFu) | 0x3800u);
+        }
+    }
+    const std::string fp16_path = TempPath("fp16_dedup");
+    ASSERT_TRUE(WriteFile(fp16_path, fp16_table.data(), fp16_table.size() * sizeof(uint16_t)));
+
+    EmbeddingConfig cfg;
+    cfg.table_path = fp16_path;
+    cfg.table_type = EmbeddingType::Fp16;
+    cfg.scale_type = EmbeddingScaleType::None;
+    cfg.quant_mode = EmbeddingQuantMode::PerToken;
+    cfg.vocab_size = kBigVocab;
+    cfg.hidden_dim = kBigHidden;
+    cfg.load_mode = EmbeddingLoadMode::InFlash;
+
+    TextEmbedding emb_flash;
+    ASSERT_TRUE(emb_flash.Load(cfg).ok());
+
+    // Build out-of-order token IDs with both >128 unique IDs (parallel path) and heavy duplicates.
+    std::vector<TokenId> ids(kBatch);
+    for (size_t i = 0; i < kBatch; ++i) {
+        ids[i] = static_cast<TokenId>((i % 3 == 0) ? (kBigVocab - 1 - (i % 192)) : ((i * 73u + 11u) % 200u));
+    }
+
+    auto out_gather = MakeBuf("gather_out", DataType::FLOAT16, {static_cast<int64_t>(kBatch), kBigHidden});
+    ASSERT_TRUE(emb_flash.Gather(ids.data(), kBatch, out_gather, nullptr).ok());
+    const auto* gather_rows = static_cast<const uint16_t*>(out_gather->GetData());
+    for (size_t i = 0; i < kBatch; ++i) {
+        for (size_t h = 0; h < kBigHidden; ++h) {
+            ASSERT_EQ(gather_rows[i * kBigHidden + h], fp16_table[ids[i] * kBigHidden + h])
+                << "Gather mismatch at i=" << i << " h=" << h;
+        }
+    }
+
+    // Verify FillInputs (direct copy) and FillInputs (Fp16 -> FLOAT32 conversion) under InFlash dedup.
+    auto slot_fp16 = MakeBuf("input_embed", DataType::FLOAT16, {static_cast<int64_t>(kBatch), kBigHidden});
+    std::vector<std::shared_ptr<ITensorBuffer>> inputs_fp16{slot_fp16};
+    std::unordered_map<std::string, size_t> idx_map{{"input_embed", 0}};
+    ASSERT_TRUE(emb_flash.FillInputs(inputs_fp16, idx_map, EmbeddingPath::Embedding, ids.data(), kBatch).ok());
+    EXPECT_EQ(std::memcmp(slot_fp16->GetData(), out_gather->GetData(), kBatch * kBigHidden * sizeof(uint16_t)), 0);
+
+    auto slot_fp32 = MakeBuf("input_embed", DataType::FLOAT32, {static_cast<int64_t>(kBatch), kBigHidden});
+    std::vector<std::shared_ptr<ITensorBuffer>> inputs_fp32{slot_fp32};
+    ASSERT_TRUE(emb_flash.FillInputs(inputs_fp32, idx_map, EmbeddingPath::Embedding, ids.data(), kBatch).ok());
+    const auto* fp32_rows = static_cast<const float*>(slot_fp32->GetData());
+    for (size_t i = 0; i < kBatch; ++i) {
+        for (size_t h = 0; h < kBigHidden; ++h) {
+            const fp16_t expected_fp16 = *reinterpret_cast<const fp16_t*>(&fp16_table[ids[i] * kBigHidden + h]);
+            EXPECT_FLOAT_EQ(fp32_rows[i * kBigHidden + h], static_cast<float>(expected_fp16));
+        }
+    }
+
+    // Verify single-thread dedup path (<128 unique IDs) and concurrent Gather thread safety.
+    std::vector<TokenId> small_unique(64);
+    for (size_t i = 0; i < small_unique.size(); ++i) {
+        small_unique[i] = static_cast<TokenId>(15u - (i % 16u));
+    }
+    auto out_small = MakeBuf("small_out", DataType::FLOAT16, {64, kBigHidden});
+    ASSERT_TRUE(emb_flash.Gather(small_unique.data(), small_unique.size(), out_small, nullptr).ok());
+    const auto* small_rows = static_cast<const uint16_t*>(out_small->GetData());
+    for (size_t i = 0; i < small_unique.size(); ++i) {
+        for (size_t h = 0; h < kBigHidden; ++h) {
+            EXPECT_EQ(small_rows[i * kBigHidden + h], fp16_table[small_unique[i] * kBigHidden + h]);
+        }
+    }
+
+    std::atomic<int> failures{0};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; ++t) {
+        threads.emplace_back([&]() {
+            auto buf = MakeBuf("t_out", DataType::FLOAT16, {static_cast<int64_t>(kBatch), kBigHidden});
+            if (!emb_flash.Gather(ids.data(), kBatch, buf, nullptr).ok() ||
+                std::memcmp(buf->GetData(), out_gather->GetData(), kBatch * kBigHidden * sizeof(uint16_t)) != 0) {
+                failures.fetch_add(1);
+            }
+        });
+    }
+    for (auto& th : threads) {
+        th.join();
+    }
+    EXPECT_EQ(failures.load(), 0);
+
+    // Truncated file under parallel dedup path must report FAILURE.
+    ASSERT_EQ(::truncate(fp16_path.c_str(), 128), 0);
+    EXPECT_EQ(emb_flash.Gather(ids.data(), kBatch, out_gather, nullptr).code, Status::FAILURE);
+
+    RemoveFile(fp16_path);
+}
+
+TEST_F(TextEmbeddingTest, InFlashAsyncPrefetchStagingAndDirectBitExact)
+{
+    constexpr size_t kBigVocab = 512;
+    constexpr size_t kBigHidden = 64;
+    constexpr size_t kBatch = 384;
+    std::vector<uint16_t> fp16_table(kBigVocab * kBigHidden);
+    for (size_t v = 0; v < kBigVocab; ++v) {
+        for (size_t h = 0; h < kBigHidden; ++h) {
+            const float val = static_cast<float>((v % 41u) + 1u) * 0.25f + static_cast<float>(h) * 0.015625f;
+            const fp16_t f16 = static_cast<fp16_t>(val);
+            uint16_t bits = 0;
+            std::memcpy(&bits, &f16, sizeof(bits));
+            fp16_table[v * kBigHidden + h] = bits;
+        }
+    }
+    const std::string fp16_path = TempPath("te_flash_prefetch_fp16");
+    ASSERT_TRUE(WriteFile(fp16_path, fp16_table.data(), fp16_table.size() * sizeof(uint16_t)));
+
+    EmbeddingConfig cfg;
+    cfg.table_path = fp16_path;
+    cfg.table_type = EmbeddingType::Fp16;
+    cfg.scale_type = EmbeddingScaleType::None;
+    cfg.load_mode = EmbeddingLoadMode::InFlash;
+    cfg.vocab_size = kBigVocab;
+    cfg.hidden_dim = kBigHidden;
+
+    TextEmbedding emb;
+    ASSERT_TRUE(emb.Load(cfg).ok());
+
+    std::vector<TokenId> ids1(kBatch), ids2(kBatch);
+    for (size_t i = 0; i < kBatch; ++i) {
+        ids1[i] = static_cast<TokenId>((i * 29u + 7u) % kBigVocab);
+        ids2[i] = static_cast<TokenId>((i * 53u + 13u) % kBigVocab);
+    }
+
+    auto ref1 = MakeBuf("ref1", DataType::FLOAT16, {static_cast<int64_t>(kBatch), kBigHidden});
+    auto ref2 = MakeBuf("ref2", DataType::FLOAT16, {static_cast<int64_t>(kBatch), kBigHidden});
+    ASSERT_TRUE(emb.Gather(ids1.data(), kBatch, ref1, nullptr).ok());
+    ASSERT_TRUE(emb.Gather(ids2.data(), kBatch, ref2, nullptr).ok());
+
+    // Case 1: Staging-buffer prefetch (same bucket) + cache status reset to 0.
+    auto slot_staging = MakeBuf("input_embed", DataType::FLOAT16, {static_cast<int64_t>(kBatch), kBigHidden});
+    slot_staging->SetCacheStatus(4u);
+    emb.StartPrefetch(ids1.data(), kBatch, DataType::FLOAT16, nullptr);
+    const std::unordered_map<std::string, size_t> name_idx = {{"input_embed", 0}};
+    ASSERT_TRUE(emb.FillInputs({slot_staging}, name_idx, EmbeddingPath::Embedding, ids1.data(), kBatch).ok());
+    EXPECT_EQ(slot_staging->GetCacheStatus(), 0u);
+    EXPECT_EQ(std::memcmp(slot_staging->GetData(), ref1->GetData(), kBatch * kBigHidden * sizeof(uint16_t)), 0);
+
+    // Case 2: Direct-to-tensor prefetch (cross bucket).
+    auto slot_direct = MakeBuf("input_embed", DataType::FLOAT16, {static_cast<int64_t>(kBatch), kBigHidden});
+    slot_direct->SetCacheStatus(4u);
+    emb.StartPrefetch(ids2.data(), kBatch, DataType::FLOAT16, slot_direct);
+    ASSERT_TRUE(emb.FillInputs({slot_direct}, name_idx, EmbeddingPath::Embedding, ids2.data(), kBatch).ok());
+    EXPECT_EQ(slot_direct->GetCacheStatus(), 0u);
+    EXPECT_EQ(std::memcmp(slot_direct->GetData(), ref2->GetData(), kBatch * kBigHidden * sizeof(uint16_t)), 0);
+
+    // Case 3: Prefetch mismatch gracefully falls back to synchronous gather + ReleasePrefetchBuffer.
+    auto slot_mismatch = MakeBuf("input_embed", DataType::FLOAT16, {static_cast<int64_t>(kBatch), kBigHidden});
+    emb.StartPrefetch(ids1.data(), kBatch, DataType::FLOAT16, nullptr);
+    ASSERT_TRUE(emb.FillInputs({slot_mismatch}, name_idx, EmbeddingPath::Embedding, ids2.data(), kBatch).ok());
+    EXPECT_EQ(std::memcmp(slot_mismatch->GetData(), ref2->GetData(), kBatch * kBigHidden * sizeof(uint16_t)), 0);
+    emb.ReleasePrefetchBuffer();
+
+    RemoveFile(fp16_path);
+}
+
+// ENG-07 & ENG-21: OpenIdentityTable must NEVER probe main embeddings.lut12.bin or use hidden_dim instead of
+// token_identity_row_width; also verifies Lut12FlashTableSource::TryOpen loads valid EL12 and rejects truncated files.
+TEST_F(TextEmbeddingTest, OpenIdentityTableIgnoresMainLut12AndUsesIdentityWidth_ENG07_ENG21)
+{
+    const std::string dir = "/tmp/ut_emb_eng07_" + std::to_string(::getpid());
+    ::mkdir(dir.c_str(), 0755);
+    const std::string main_lut12 = dir + "/embeddings.lut12.bin";
+    const std::string raw_combined = dir + "/embeddings.bin";
+
+    constexpr size_t kVocab = 8;
+    constexpr size_t kHidden = 16; // main table width
+    constexpr size_t kIdWidth = 4; // smaller identity row width (would heap-overflow if main LUT12 opened!)
+
+    // Write valid EL12 main table "embeddings.lut12.bin" with hidden_dim = 16.
+    {
+        std::ofstream f(main_lut12, std::ios::binary | std::ios::trunc);
+        uint8_t hdr[32]{};
+        std::memcpy(hdr, "EL12", 4);
+        const uint32_t meta[7] = {1u, static_cast<uint32_t>(kVocab), static_cast<uint32_t>(kHidden), 4u, 0u, 0u, 0u};
+        std::memcpy(hdr + 4, meta, sizeof(meta));
+        f.write(reinterpret_cast<const char*>(hdr), sizeof(hdr));
+        std::vector<uint16_t> lut(4096, 0x3C00u);
+        lut[0] = 0x3C00u; // 1.0
+        lut[1] = 0x4000u; // 2.0
+        f.write(reinterpret_cast<const char*>(lut.data()), static_cast<std::streamsize>(lut.size() * sizeof(uint16_t)));
+        std::vector<uint8_t> packed(kVocab * ((kHidden / 2) * 3), 0u);
+        f.write(reinterpret_cast<const char*>(packed.data()), static_cast<std::streamsize>(packed.size()));
+    }
+
+    // Write raw combined [main (kVocab * kHidden * 2 B)][identity (kVocab * kIdWidth * 2 B)] file.
+    std::vector<uint16_t> raw_words(kVocab * kHidden + kVocab * kIdWidth, 0u);
+    for (size_t v = 0; v < kVocab; ++v) {
+        for (size_t c = 0; c < kHidden; ++c) {
+            raw_words[v * kHidden + c] = 0x3C00u;
+        }
+        for (size_t c = 0; c < kIdWidth; ++c) {
+            raw_words[kVocab * kHidden + v * kIdWidth + c] = static_cast<uint16_t>(0x4100u + v * 16u + c);
+        }
+    }
+    {
+        std::ofstream f(raw_combined, std::ios::binary | std::ios::trunc);
+        f.write(reinterpret_cast<const char*>(raw_words.data()),
+                static_cast<std::streamsize>(raw_words.size() * sizeof(uint16_t)));
+    }
+
+    EmbeddingConfig cfg;
+    cfg.load_mode = EmbeddingLoadMode::InFlash;
+    cfg.table_type = EmbeddingType::Fp16;
+    cfg.scale_type = EmbeddingScaleType::None;
+    cfg.table_path = raw_combined;
+    cfg.vocab_size = kVocab;
+    cfg.hidden_dim = kHidden;
+    cfg.token_identity_type = EmbeddingType::Fp16;
+    cfg.token_identity_scale_type = EmbeddingScaleType::None;
+    cfg.token_identity_row_width = kIdWidth;
+
+    TextEmbedding emb;
+    // Main table transparently opens sibling embeddings.lut12.bin via PreadFull (ENG-21).
+    ASSERT_TRUE(emb.Load(cfg).ok());
+    // Identity table MUST NOT open embeddings.lut12.bin (width 16); it must open raw_combined identity segment (width
+    // 4).
+    ASSERT_TRUE(emb.LoadTokenIdentity(cfg).ok());
+
+    auto emb_slot = MakeBuf("input_embed", DataType::FLOAT16, {2, static_cast<int64_t>(kHidden)});
+    auto id_slot = MakeBuf(kTokenIdentitySlotName, DataType::FLOAT16, {2, static_cast<int64_t>(kIdWidth)});
+    const std::unordered_map<std::string, size_t> name_idx = {{"input_embed", 0}, {kTokenIdentitySlotName, 1}};
+    const TokenId ids[2] = {3, 6};
+    ASSERT_TRUE(emb.FillInputs({emb_slot, id_slot}, name_idx, EmbeddingPath::Embedding, ids, 2).ok());
+
+    const auto* got_id = static_cast<const uint16_t*>(id_slot->GetData());
+    for (size_t r = 0; r < 2; ++r) {
+        for (size_t c = 0; c < kIdWidth; ++c) {
+            EXPECT_EQ(got_id[r * kIdWidth + c], static_cast<uint16_t>(0x4100u + ids[r] * 16u + c));
+        }
+    }
+
+    RemoveFile(main_lut12);
+    RemoveFile(raw_combined);
+    ::rmdir(dir.c_str());
+}
+
+// Wave 4B: Small-batch parallel flash gather (2..7 tokens, e.g. MTP3 PLD 4-token hits)
+// matches exact row contents with both duplicate and distinct token IDs.
+TEST_F(TextEmbeddingTest, SmallBatchFlashParallelMatchesSerialAndDedups)
+{
+    const std::string dir = "/tmp/ut_small_flash_par_" + std::to_string(::getpid());
+    ::mkdir(dir.c_str(), 0755);
+    constexpr size_t kVocab = 32;
+    constexpr size_t kHidden = 16;
+    const std::string raw_path = dir + "/embed_fp16.bin";
+    std::vector<uint16_t> table(kVocab * kHidden, 0);
+    for (size_t t = 0; t < kVocab; ++t) {
+        for (size_t c = 0; c < kHidden; ++c) {
+            table[t * kHidden + c] = static_cast<uint16_t>(0x3800u + t * 17u + c);
+        }
+    }
+    {
+        std::ofstream ofs(raw_path, std::ios::binary);
+        ofs.write(reinterpret_cast<const char*>(table.data()),
+                  static_cast<std::streamsize>(table.size() * sizeof(uint16_t)));
+    }
+    EmbeddingConfig cfg;
+    cfg.load_mode = EmbeddingLoadMode::InFlash;
+    cfg.table_type = EmbeddingType::Fp16;
+    cfg.scale_type = EmbeddingScaleType::None;
+    cfg.table_path = raw_path;
+    cfg.vocab_size = kVocab;
+    cfg.hidden_dim = kHidden;
+
+    TextEmbedding emb;
+    ASSERT_TRUE(emb.Load(cfg).ok());
+
+    auto slot = MakeBuf("input_embed", DataType::FLOAT16, {4, static_cast<int64_t>(kHidden)});
+    const std::unordered_map<std::string, size_t> name_idx = {{"input_embed", 0}};
+    const TokenId ids_dup[4] = {7, 3, 7, 19};
+    ASSERT_TRUE(emb.FillInputs({slot}, name_idx, EmbeddingPath::Embedding, ids_dup, 4).ok());
+    const auto* got = static_cast<const uint16_t*>(slot->GetData());
+    for (size_t r = 0; r < 4; ++r) {
+        for (size_t c = 0; c < kHidden; ++c) {
+            EXPECT_EQ(got[r * kHidden + c], table[ids_dup[r] * kHidden + c]) << "r=" << r << " c=" << c;
+        }
+    }
+
+    auto gbuf = MakeBuf("gather_out", DataType::FLOAT16, {3, static_cast<int64_t>(kHidden)});
+    const TokenId ids_uniq[3] = {25, 2, 14};
+    ASSERT_TRUE(emb.Gather(ids_uniq, 3, gbuf, nullptr).ok());
+    const auto* ggot = static_cast<const uint16_t*>(gbuf->GetData());
+    for (size_t r = 0; r < 3; ++r) {
+        for (size_t c = 0; c < kHidden; ++c) {
+            EXPECT_EQ(ggot[r * kHidden + c], table[ids_uniq[r] * kHidden + c]);
+        }
+    }
+
+    RemoveFile(raw_path);
+    ::rmdir(dir.c_str());
 }
 
 } // namespace

@@ -22,11 +22,10 @@
 #ifndef CANN_LM_INFRA_LOG_H
 #define CANN_LM_INFRA_LOG_H
 
-#include <string.h>
+#include <cstdio>
+#include <cstring>
 #ifdef __OHOS__
 #include <hilog/log.h>
-#else
-#include <stdio.h>
 #endif
 
 #define REAL_FILE_NAME strrchr(__FILE__, '/')
@@ -38,8 +37,18 @@
 #define LOG_DOMAIN 0x0010
 #define LOG_TAG "CANN_LLM_OPEN"
 
+#ifdef NDEBUG
+namespace cann_local_lm::engine::detail {
+template <typename... Args>
+inline void DiscardDebugLog(const char*, const Args&...) noexcept
+{}
+} // namespace cann_local_lm::engine::detail
+#define CANN_LLM_LOGD(...) \
+    (false ? ::cann_local_lm::engine::detail::DiscardDebugLog(__VA_ARGS__) : static_cast<void>(0))
+#else
 #define CANN_LLM_LOGD(fmt, ...) \
     OH_LOG_DEBUG(LOG_APP, "%s %s(%d)::" #fmt, (REAL_FILE_NAME + 1), __FUNCTION__, __LINE__, ##__VA_ARGS__)
+#endif
 
 #define CANN_LLM_LOGI(fmt, ...) \
     OH_LOG_INFO(LOG_APP, "%s %s(%d)::" #fmt, (REAL_FILE_NAME + 1), __FUNCTION__, __LINE__, ##__VA_ARGS__)

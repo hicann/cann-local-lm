@@ -19,6 +19,7 @@
 3. [torchair GE converter 映射](#3-torchair-ge-converter-映射)
 4. [Gemma-4 融合算子](#4-gemma-4-融合算子) — 4.1 参考实现汇总（15 个）/ 4.2 modeling 替换分析 / 4.3 收益排序 / 4.4 OM 算子表对比
 5. [Qwen3.5 融合算子](#5-qwen35-融合算子) — 5.1 参考实现汇总（22 个）/ 5.2 modeling 替换分析 / 5.3 收益排序 / 5.4 OM 算子表对比 / 5.5 平台差异速查
+6. [Qwen4 在 Kirin X90 上的预填充](#qwen4-x90-prefill)
 
 ---
 
@@ -617,3 +618,52 @@ Gemma-4 重叠（详见 §4.1，此处只列差异）。
 > 不支持 fp8/mxfp8 量化。**融合算子已落地**：910 实机推理 + export 都走 `cann_local_lm::chunk_gated_delta_rule`
 > （segfault 已解决，OM 命中 18 个）；950 参考实现走纯 torch fallback，但 950 纯 torch 在导出时
 > 仍会 segfault，需 950 专属解或保持 `ge.ChunkGatedDeltaRule` 映射让 950 也能用 GE 算子。
+
+<a id="qwen4-x90-prefill"></a>
+
+## 6. Qwen4 在 Kirin X90 上的预填充
+
+`moe_routed_swiglu_down_w4a8_local_lm` 按页检查路由，末页不足一页时，前面的完整页仍使用批量检查。
+Gate 和 Up 的输出在写回期间占用第一个临时缓冲区。后续矩阵乘的前两组使用累加区和第二个临时缓冲区，
+第三组复用第一个缓冲区前才等待写回完成。算子输入、输出和权重布局保持不变。
+
+在已有的 Qwen4 256K AIR 构建环境中，使用配套的模型权重、编译器和完整的 X90 算子包。
+从仓库根目录执行以下命令可单独检查算子编译。请将 `OUT_OPP_DIR` 指向独立的构建目录。
+
+```bash
+bash cann_local_lm/models/qwen4/fused_ops/build_ops.sh moe_routed_swiglu_down_w4a8_local_lm
+```
+
+整网构建时，确保完整的 provider 目录包含重新编译的算子。若 `PROVIDERS_OUT` 已有 `providers.json`，
+构建脚本会复用该目录。使用新的 `OUT_RUN` 和 `OUT_PKG` 路径，在原有构建参数上指定以下设置。
+
+```bash
+AIR=1 PREFILL_ROWS=2048 EXTRA_PREFILL_ROWS=8192,128 DRAFT_PREFILL_ROWS=2048 \
+  bash cann_local_lm/models/qwen4/build_qwen4_single_omc.sh
+```
+
+`DRAFT_PREFILL_ROWS` 对应 `--draft-prefill-rows`，只控制 `draft_prefill.omc` 的行数。
+目标图处理 8192 个 token 时，MTP3 可分四次调用 2048 行的草稿图。未设置时沿用目标图的最大行数，上限为 8192。
+该构建参数不改变首个 token 的回调时机。比较性能时请固定解码设置，核对生成的 token ID、
+首个 token 的等待时间、前两个 token 的间隔和解码吞吐量。
+
+### 6.1 Qwen4 Kirin X90 预填充与视觉新增融合算子
+
+| 算子名（`OpDef`） | 算子包目录（`cann_local_lm/models/qwen4/fused_ops/`） | 功能说明 |
+|---|---|---|
+| `GdnOutFusedW4a8LocalLM` | `gdn_out_fused_w4a8_local_lm` | 融合 GDN RMSNorm + SiLU 门控乘 + 动态 A8 量化 + W4A8 输出投影 |
+| `QsaOutFusedW4a8LocalLM` | `qsa_out_fused_w4a8_local_lm` | 融合 QSA Sigmoid 门控乘 + 动态 A8 量化 + W4A8 输出投影 |
+| `W4a8QsaQGateNormRopeLocalLM` | `w4a8_qsa_q_gate_norm_rope_local_lm` | 融合 W4A8 QSA Q+Gate 投影 + Q RMSNorm + RoPE |
+| `W4a8QsaKvNormRopeAppendLocalLM` | `w4a8_qsa_kv_norm_rope_append_local_lm` | 融合 W4A8 QSA KV 投影 + K RMSNorm + RoPE + INT8 KV Cache 量化写入 |
+| `Fp16QsaIdxPrepAppendLocalLM` | `fp16_qsa_idx_prep_append_local_lm` | 融合 FP16 QSA 索引 Q/K/权重投影 + RMSNorm + RoPE + 4-token 压缩与索引 Cache 写入 |
+| `MatmulFp16GdnGateLocalLM` | `matmul_fp16_live_local_lm` | 融合 FP16 GDN 门控（`a`、`b`）矩阵乘 + beta Sigmoid + decay Softplus/Exp |
+| `MtpDualRmsNormMatmulLocalLM` | `mtp_dual_rms_norm_matmul_local_lm` | 融合 MTP 双路 RMSNorm（hidden + embedding）+ 拼接 + FP16 投影 |
+| `MtpQsaKvProjRopeLocalLM` | `mtp_qsa_kv_proj_rope_local_lm` | 融合 MTP QSA KV 投影 + K RMSNorm + RoPE |
+| `VisionLayerNormLocalLM` | `vision_layer_norm_local_lm` | Kirin X90 视觉 ViT V2 12 行展开 FP32 LayerNorm（`eps=1e-6`，支持任意 `M`） |
+| `VisionLinearLocalLM` | `vision_linear_local_lm` | Kirin X90 视觉 ViT V2 N=128 Panel-NZ FP16 GEMM + FP32 偏置 + 融合 GELU/残差 + 零拷贝 2x2 合并（`row_div`） |
+| `VisionRopeAttnLocalLM` | `vision_rope_attn_local_lm` | Kirin X90 视觉 ViT V2 融合 2D RoPE + 多头转置 + 72->80 对齐 + L1 驻留双向 FlashAttention |
+| `PleDecodeFusedLocalLM` | `ple_decode_fused_local_lm` | 融合解码 PLE 逐流 RMSNorm + 因果流门控 + 膨胀 Conv1d + 5 槽位检查点更新（6 算子合并为 1） |
+| `GdnRecurrentFusedLocalLM` | `gdn_recurrent_fused_local_lm` | 融合解码 GDN QKV 拆分/L2 归一化 + 门控/beta/衰减 + 4 槽位 FP32 `committed_slot` 递推 + RMSNorm/Sigmoid 门控/A8 量化（4x30 算子合并为 1x30） |
+| `QsaIndexTopkDecodeFusedLocalLM` | `qsa_index_topk_decode_fused_local_lm` | 融合解码 QSA 索引键压缩 + 原地 256 B 列 RMW 缓存写入 + 稠密短路 / `dhistv2` Top-K 选择 |
+| `QsaSparseAttnDecodeLocalLM` | `qsa_sparse_attn_decode_local_lm` | 融合解码 QSA 直读 K8V8 UB 反量化 + 跨 Batch 索引池合并 + M=16 满载 Cube 注意力 + Sigmoid 门控与可选 A8 量化 |
+| `MoeRouterDispatchSharedDecodeLocalLM` | `moe_router_dispatch_shared_decode_local_lm` | 融合窄解码（`rows=1..4`）动态 INT8 量化 + Top-8 路由/共享门控 GEMM 及分发 + 共享专家 FP16 SwiGLU FFN，零拷贝共享预填充 NZ 权重（3 算子合并为 1） |

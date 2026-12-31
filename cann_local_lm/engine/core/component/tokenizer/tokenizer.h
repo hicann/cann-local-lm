@@ -25,6 +25,8 @@
 
 #include <cstddef> // size_t, std::byte
 #include <filesystem>
+#include <array>
+#include <cstdint>
 #include <map>    // merges rank 表（派生私有成员）
 #include <memory> // unique_ptr
 #include <optional>
@@ -40,7 +42,7 @@ namespace cann_local_lm::engine {
 // ── 算法枚举（REQ-06）。v0.7：BPE=手写 BPE（tokenizer.json，gemma4）；
 // Qwen=手写 ByteLevel BPE（tokenizer.json，Qwen3.5）；SPM=sentencepiece 依赖的
 // 占位桩（注册但 not-ready；将来接库时填充实现）。─────────────────────────────
-enum class Algorithm { BPE, Qwen, SPM };
+enum class Algorithm { BPE, Qwen, SPM, MiniCPM };
 
 // ── 编码选项（REQ-02）──────────────────────────────────────────────────────
 struct EncodeOptions {
@@ -152,6 +154,8 @@ public:
     // base vocab + added_tokens 总数（Qwen 实物 248070；gemma 实物 262144）
     size_t vocab_size() const;
     const std::vector<std::pair<std::string, std::string>>& merges() const;
+    // Release raw string merges after derived tokenizer builds its rank table.
+    void ReleaseMerges() noexcept;
     // added_tokens 全集（供 AddedTokenSplitter；special 与非 special 均含）
     const std::vector<std::pair<std::string, int>>& added_tokens() const;
     // special 剥离集：added_tokens 中 special=true 的全部 id（供 M-06 decode 剥离）
@@ -244,7 +248,7 @@ private:
 };
 
 // ── M-04 QwenTokenizer（手写 ByteLevel BPE，Qwen3.5）───────────────────────
-class QwenTokenizer final : public TokenizerBase {
+class QwenTokenizer : public TokenizerBase {
 public:
     // 经 cfg.tokenizer_file 加载 tokenizer.json + AddedToken Trie + special 配置
     // 错误: FAILURE(缺失/JSON 非法/不对齐)
@@ -257,14 +261,33 @@ public:
     size_t vocab_size() const override;
     std::optional<int> special_token_id(std::string_view name) const override;
 
+protected:
+    virtual std::vector<std::string> Pretokenize(std::string_view text) const;
+
 private:
     void EncodePlainSegment(std::string_view text, std::optional<int> unk, std::vector<int>* outIds) const;
     VocabStore vocab_;
     SpecialTokenHandler specials_;
     // 词表 added ∪ meta special_tokens 合并提取表（D-3：meta 优先；构造期一次性）
     std::vector<std::pair<std::string, int>> added_lookup_;
-    // merges → wstring 域 rank 表（用户拍板口径：字节映射后 wchar_t 域合并）
-    std::map<std::pair<std::wstring, std::wstring>, int> merge_ranks_;
+    struct CompactMerge {
+        uint64_t pair_key = 0u;
+        int32_t rank = 0;
+        int32_t merged_id = -1;
+    };
+    void BuildCompactMerges(Status* status);
+    // Compact flat sorted ID-pair merge table (replaces ~50 MiB std::map<wstring,wstring>).
+    std::array<int32_t, 256> byte_sym_ids_{};
+    std::vector<CompactMerge> compact_merges_;
+};
+
+// MiniCPM5 ByteLevel BPE: official Unicode pre-splitting and 1..3 digit groups.
+class MiniCPMTokenizer final : public QwenTokenizer {
+public:
+    explicit MiniCPMTokenizer(const TokenizerConfig& cfg, Status* status) : QwenTokenizer(cfg, status) {}
+
+protected:
+    std::vector<std::string> Pretokenize(std::string_view text) const override;
 };
 
 // ── M-07 SPMTokenizer（sentencepiece 占位桩，本期不实现）────────────────────

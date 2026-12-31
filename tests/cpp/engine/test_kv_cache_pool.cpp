@@ -232,5 +232,59 @@ TEST(KvCachePoolTest, ConcurrentAllocFreeNoCorruption_TC302)
     EXPECT_GT(alloc_ok.load(), 0); // stub 全 FAILURE → 0；GREEN > 0
 }
 
+TEST(KvCachePoolTest, Kv35GeneralizedCapacityPolicy)
+{
+    EXPECT_TRUE(hiai::IsSupportedKv35Capacity(131072));
+    EXPECT_TRUE(hiai::IsSupportedKv35Capacity(262144));
+    EXPECT_FALSE(hiai::IsSupportedKv35Capacity(32768));
+    EXPECT_FALSE(hiai::IsSupportedKv35Capacity(65536));
+
+    // Bucket doubling: 16K -> 32K -> 64K -> 128K (clamped for 128K) / 256K (for 256K).
+    EXPECT_EQ(hiai::CeilKv35Bucket(1u, 131072u), 16384u);
+    EXPECT_EQ(hiai::CeilKv35Bucket(16384u, 131072u), 16384u);
+    EXPECT_EQ(hiai::CeilKv35Bucket(16385u, 131072u), 32768u);
+    EXPECT_EQ(hiai::CeilKv35Bucket(65537u, 131072u), 131072u);
+    EXPECT_EQ(hiai::CeilKv35Bucket(200000u, 131072u), 131072u);
+    EXPECT_EQ(hiai::CeilKv35Bucket(131073u, 262144u), 262144u);
+
+    // Env policy resolution covers both 128K and 256K, respects off/full/16k/dynamic and resident_kv=required.
+    EXPECT_EQ(hiai::ResolveKv35Mode(nullptr, 1, 131072, false), hiai::Kv35Mode::Dynamic);
+    EXPECT_EQ(hiai::ResolveKv35Mode(nullptr, 1, 262144, false), hiai::Kv35Mode::Dynamic);
+    EXPECT_EQ(hiai::ResolveKv35Mode("off", 1, 131072, false), hiai::Kv35Mode::Off);
+    EXPECT_EQ(hiai::ResolveKv35Mode("0", 1, 262144, false), hiai::Kv35Mode::Off);
+    EXPECT_EQ(hiai::ResolveKv35Mode("full", 1, 131072, false), hiai::Kv35Mode::Full);
+    EXPECT_EQ(hiai::ResolveKv35Mode("16k", 1, 131072, false), hiai::Kv35Mode::Stage16K);
+    EXPECT_EQ(hiai::ResolveKv35Mode("dynamic", 2, 131072, false), hiai::Kv35Mode::Off);
+    EXPECT_EQ(hiai::ResolveKv35Mode("dynamic", 1, 131072, true), hiai::Kv35Mode::Off);
+    EXPECT_EQ(hiai::ResolveKv35Mode("dynamic", 1, 32768, false), hiai::Kv35Mode::Off);
+
+    // Target QSA KV codes match for both 128K and 256K INT8; mirrored draft banks and non-INT8 stay ordinary.
+    auto make_desc = [](const char* name, int32_t cap, hiai::DataType dt) {
+        hiai::NDTensorDesc d;
+        d.tensorName = name;
+        d.dataType = dt;
+        d.format = hiai::Format::ND;
+        d.dims = {2, cap, 256};
+        return d;
+    };
+    size_t cap_out = 0u;
+    EXPECT_TRUE(hiai::IsKv35CodesDesc(make_desc("kv_cache_k_0", 131072, hiai::DataType::INT8), &cap_out));
+    EXPECT_EQ(cap_out, 131072u);
+    EXPECT_TRUE(hiai::IsKv35CodesDesc(make_desc("kv_cache_v_39", 262144, hiai::DataType::INT8), &cap_out));
+    EXPECT_EQ(cap_out, 262144u);
+    EXPECT_FALSE(hiai::IsKv35CodesDesc(make_desc("kv_cache_k_0", 131072, hiai::DataType::FLOAT16), &cap_out));
+    EXPECT_FALSE(hiai::IsKv35CodesDesc(make_desc("kv_cache_k_0", 32768, hiai::DataType::INT8), &cap_out));
+    EXPECT_FALSE(hiai::IsKv35CodesDesc(make_desc("draft_key", 131072, hiai::DataType::INT8), &cap_out));
+    EXPECT_FALSE(hiai::IsKv35CodesDesc(make_desc("draft_value", 262144, hiai::DataType::INT8), &cap_out));
+
+    // Host stub graceful fallback: TryCreateKv35Codes returns nullptr and EnsureKv35Committed remains safe.
+    auto pool_128k = MakePool(/*max_batch_size=*/1, /*kv_cache_max_len=*/131072);
+    pool_128k.ConfigureKv35(hiai::Kv35Mode::Dynamic);
+    EXPECT_TRUE(pool_128k.IsKv35Dynamic());
+    EXPECT_TRUE(pool_128k.EnsureKv35Committed(32768u).ok());
+    pool_128k.ClearTensors();
+    EXPECT_FALSE(pool_128k.IsKv35Dynamic());
+}
+
 } // namespace
 } // namespace cann_local_lm::engine

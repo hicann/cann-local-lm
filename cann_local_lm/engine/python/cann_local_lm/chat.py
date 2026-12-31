@@ -39,6 +39,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from cann_local_lm.config import load_config, print_resolved_paths  # noqa: E402  (package module; shared with generate, pip-installed)
 import cann_local_lm  # noqa: E402  (lazy .so — get_library/Engine gate the real load)
 from cann_local_lm._token_count import count_tokens  # noqa: E402  (stdlib-only budget guard)
+from cann_local_lm.chat_template import (  # noqa: E402
+    SUPPORTED_REASONING_EFFORTS,
+    normalize_thinking_controls,
+    parse_qwen4_assistant_text,
+    render_qwen4_chat_prompt,
+)
 
 
 def add_args(p):
@@ -73,6 +79,52 @@ def add_args(p):
         "--show-paths",
         action="store_true",
         help="print the config's resolved paths + on-disk existence, then exit (no .so, no Engine)",
+    )
+    p.add_argument(
+        "--chat-template",
+        choices=("plain", "qwen4"),
+        default=None,
+        help="prompt template: plain (default) or qwen4 (official Qwen4 ChatML + 4-tier thinking)",
+    )
+    p.add_argument(
+        "--reasoning-effort",
+        choices=SUPPORTED_REASONING_EFFORTS,
+        default=None,
+        help="Qwen4 thinking intensity tier (xhigh | high | low | off); implies --chat-template qwen4",
+    )
+    thinking_grp = p.add_mutually_exclusive_group()
+    thinking_grp.add_argument(
+        "--enable-thinking",
+        dest="enable_thinking",
+        action="store_true",
+        default=None,
+        help="explicitly enable Qwen4 thinking (defaults effort to high); implies --chat-template qwen4",
+    )
+    thinking_grp.add_argument(
+        "--no-thinking",
+        dest="enable_thinking",
+        action="store_false",
+        help="disable Qwen4 thinking (equivalent to --reasoning-effort off); implies --chat-template qwen4",
+    )
+    preserve_grp = p.add_mutually_exclusive_group()
+    preserve_grp.add_argument(
+        "--preserve-thinking",
+        dest="preserve_thinking",
+        action="store_true",
+        default=True,
+        help="keep prior assistant <think> content in multi-turn history (default)",
+    )
+    preserve_grp.add_argument(
+        "--no-preserve-thinking",
+        dest="preserve_thinking",
+        action="store_false",
+        help="drop assistant <think> content from turns strictly before the latest user message",
+    )
+    p.add_argument(
+        "--system",
+        default=None,
+        metavar="TEXT",
+        help="optional system prompt message (placed after Qwen4 reasoning-effort instruction)",
     )
 
 
@@ -123,13 +175,50 @@ class _ThinkingIndicator:
         sys.stdout.flush()
 
 
-def build_prompt(history):
-    """Flatten chat history into a plain-text prompt ending with 'Assistant: '.
+def resolve_chat_template(
+    chat_template=None, reasoning_effort=None, enable_thinking=None
+):
+    """Resolve effective chat template ('plain' or 'qwen4')."""
+    if chat_template is not None:
+        return chat_template
+    if reasoning_effort is not None or enable_thinking is not None:
+        return "qwen4"
+    return "plain"
 
-    Each turn -> '{Role}: {content}'; joined by '\\n'; a trailing 'Assistant: '
-    (no content) invites the model to continue the assistant's next reply.
-    """
-    parts = [f"{turn['role'].capitalize()}: {turn['content']}" for turn in history]
+
+def build_prompt(
+    history,
+    *,
+    chat_template=None,
+    reasoning_effort=None,
+    enable_thinking=None,
+    preserve_thinking=True,
+    system_prompt=None,
+    base_reasoning_effort=None,
+):
+    """Flatten chat history into a prompt string (plain or official Qwen4)."""
+    effective_template = resolve_chat_template(
+        chat_template=chat_template,
+        reasoning_effort=reasoning_effort,
+        enable_thinking=enable_thinking,
+    )
+    if effective_template == "qwen4":
+        messages = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.extend(history)
+        return render_qwen4_chat_prompt(
+            messages,
+            add_generation_prompt=True,
+            enable_thinking=enable_thinking,
+            reasoning_effort=reasoning_effort,
+            preserve_thinking=preserve_thinking,
+            base_reasoning_effort=base_reasoning_effort,
+        )
+    parts = []
+    if system_prompt:
+        parts.append(f"System: {system_prompt}")
+    parts.extend(f"{turn['role'].capitalize()}: {turn['content']}" for turn in history)
     parts.append("Assistant: ")
     return "\n".join(parts)
 
@@ -147,8 +236,10 @@ def check_round_limit(rounds_completed, max_rounds=MAX_ROUNDS):
     return rounds_completed >= max_rounds
 
 
-def enforce_budget(history, count_fn, max_tokens=MAX_PROMPT_TOKENS):
-    """FIFO-drop oldest turns from the front until count_fn(build_prompt(h)) <=
+def enforce_budget(
+    history, count_fn, max_tokens=MAX_PROMPT_TOKENS, prompt_fn=build_prompt
+):
+    """FIFO-drop oldest turns from the front until count_fn(prompt_fn(h)) <=
     max_tokens. Keeps at least 1 turn. Returns (trimmed_history, dropped_count);
     (None, 0) when even a single turn exceeds the budget (caller rejects input).
 
@@ -157,10 +248,10 @@ def enforce_budget(history, count_fn, max_tokens=MAX_PROMPT_TOKENS):
     """
     h = list(history)
     dropped = 0
-    while count_fn(build_prompt(h)) > max_tokens and len(h) > 1:
+    while count_fn(prompt_fn(h)) > max_tokens and len(h) > 1:
         h.pop(0)
         dropped += 1
-    if count_fn(build_prompt(h)) > max_tokens:
+    if count_fn(prompt_fn(h)) > max_tokens:
         return None, 0
     return h, dropped
 
@@ -177,6 +268,39 @@ def run(args):
     if getattr(args, "show_paths", False):
         missing = print_resolved_paths(cfg)
         return 1 if missing else 0
+
+    raw_template = getattr(args, "chat_template", None)
+    reasoning_effort = getattr(args, "reasoning_effort", None)
+    enable_thinking = getattr(args, "enable_thinking", None)
+    preserve_thinking = getattr(args, "preserve_thinking", True)
+    system_prompt = getattr(args, "system", None)
+    effective_template = resolve_chat_template(
+        chat_template=raw_template,
+        reasoning_effort=reasoning_effort,
+        enable_thinking=enable_thinking,
+    )
+    effective_effort = None
+    if effective_template == "qwen4":
+        try:
+            effective_effort = normalize_thinking_controls(
+                enable_thinking=enable_thinking,
+                reasoning_effort=reasoning_effort,
+            )
+        except ValueError as e:
+            print(f"cann_local_lm chat: {e}", file=sys.stderr)
+            return 2
+
+    def _format_prompt(hist):
+        if effective_template == "plain" and system_prompt is None:
+            return build_prompt(hist)
+        return build_prompt(
+            hist,
+            chat_template=effective_template,
+            reasoning_effort=reasoning_effort,
+            enable_thinking=enable_thinking,
+            preserve_thinking=preserve_thinking,
+            system_prompt=system_prompt,
+        )
 
     # 2. engine-library gate — surface the real load failure (missing .so, or
     #    .so found but its runtime deps absent from LD_LIBRARY_PATH, or wrong arch)
@@ -252,6 +376,7 @@ def run(args):
                     history,
                     lambda p: count_tokens(p, tok_path),
                     max_tokens=MAX_PROMPT_TOKENS,
+                    prompt_fn=_format_prompt,
                 )
                 if trimmed is None:
                     print(
@@ -269,7 +394,7 @@ def run(args):
                         file=sys.stderr,
                     )
                     history = trimmed
-                prompt = build_prompt(history)
+                prompt = _format_prompt(history)
                 ind = _ThinkingIndicator()
                 ind.start()
                 try:
@@ -297,7 +422,19 @@ def run(args):
                     history.pop()  # failed round: drop user turn, retry
                     continue
                 print(f"assistant> {r.text}", flush=True)
-                history.append({"role": "assistant", "content": r.text})
+                if effective_template == "qwen4":
+                    reasoning_text, answer_text = parse_qwen4_assistant_text(
+                        r.text, think_prefilled=(effective_effort != "off")
+                    )
+                    history.append(
+                        {
+                            "role": "assistant",
+                            "content": answer_text,
+                            "reasoning_content": reasoning_text,
+                        }
+                    )
+                else:
+                    history.append({"role": "assistant", "content": r.text})
                 rounds += 1
         finally:
             eng.destroy_context(ctx.id)

@@ -1,4 +1,6 @@
-/**
+// Copyright (c) 2026 Huawei Technologies Co., Ltd. All rights reserved.
+
+/*
  * @file info/application_target_sdk_version.h
  * @brief Stub for the OpenHarmony NDK API-level header (C3).
  *

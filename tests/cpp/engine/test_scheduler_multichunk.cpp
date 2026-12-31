@@ -54,6 +54,10 @@
 #include <gtest/gtest.h>
 
 #include <cstddef>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <unistd.h>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -142,6 +146,7 @@ private:
 class MockModelManager final : public hiai::IModelManager {
 public:
     static int run_status; // Run 返回值（默认 hiai::SUCCESS=0）
+    static int last_run_seq_len;
 
     hiai::Status Init(const hiai::ModelInitOptions&, const std::shared_ptr<hiai::IBuiltModel>& builtModel,
                       const std::shared_ptr<hiai::IModelManagerListener>&) override
@@ -161,9 +166,16 @@ public:
     hiai::Status FlushWeight(const std::string&, size_t, size_t) override { return hiai::UNSUPPORTED; }
     hiai::Status UpdateWeight(const std::string&, size_t, size_t, const void*) override { return hiai::UNSUPPORTED; }
     uint32_t GetModelID() override { return 1; }
-    hiai::Status Run(const std::vector<std::shared_ptr<hiai::INDTensorBuffer>>&,
+    hiai::Status Run(const std::vector<std::shared_ptr<hiai::INDTensorBuffer>>& inputs,
                      std::vector<std::shared_ptr<hiai::INDTensorBuffer>>&) override
     {
+        for (const auto& t : inputs) {
+            if (t && t->GetTensorDesc().tensorName == "position_ids") {
+                const auto& dims = t->GetTensorDesc().dims;
+                last_run_seq_len = dims.empty() ? 0 : static_cast<int>(dims.back());
+                break;
+            }
+        }
         return static_cast<hiai::Status>(run_status);
     }
     hiai::Status ReleaseMemory(hiai::MemoryMode) override { return hiai::SUCCESS; }
@@ -175,8 +187,13 @@ private:
 };
 
 int MockModelManager::run_status = 0;
+int MockModelManager::last_run_seq_len = 0;
 
-void ResetMocks() { MockModelManager::run_status = 0; }
+void ResetMocks()
+{
+    MockModelManager::run_status = 0;
+    MockModelManager::last_run_seq_len = 0;
+}
 
 // 权重路径（图与权重分离；空路径 = Load 跳过 InitWeights）
 constexpr const char* kWeight = "/mock/weights";
@@ -620,6 +637,252 @@ TEST(GemmaMaskCorrectDescsTest, MaskSlidingWidthDims_U1)
         // sliding_kv_pos 新契同 {seq_len} 修形（1027 图 [64,1,1,1] → [64] 同构）
         EXPECT_EQ(spos.dims, (std::vector<int32_t>{8})) << "sw=" << sw;
     }
+}
+
+TEST(SchedulerMultiBucketTest, DispatchSelectsExactMatchingBucketAndRuns_TC305)
+{
+    mc_sched_mock::ResetMocks();
+    auto pool = std::make_shared<KvCachePool>(/*max_batch=*/1, /*kv_max=*/16, /*layers=*/2, /*heads=*/4, /*dims=*/8);
+    auto asm_ = std::make_shared<InputAssembler>(pool, /*max_batch=*/1);
+    auto cfg = mc_sched_mock::MakeConfig();
+    cfg.hidden_size = 8;
+
+    ModelExecutor exec_2048(pool, asm_, nullptr);
+    ModelExecutor exec_128(pool, asm_, nullptr);
+    ModelExecutor exec_1024(pool, asm_, nullptr);
+    ModelExecutor exec_8192(pool, asm_, nullptr);
+    ModelExecutor decode_exec(pool, asm_, nullptr);
+    ASSERT_TRUE(exec_2048.Load(mc_sched_mock::MakeOmc(), mc_sched_mock::kWeight, cfg, 2048).ok());
+    ASSERT_TRUE(exec_128.Load(mc_sched_mock::MakeOmc(), mc_sched_mock::kWeight, cfg, 128).ok());
+    ASSERT_TRUE(exec_1024.Load(mc_sched_mock::MakeOmc(), mc_sched_mock::kWeight, cfg, 1024).ok());
+    ASSERT_TRUE(exec_8192.Load(mc_sched_mock::MakeOmc(), mc_sched_mock::kWeight, cfg, 8192).ok());
+    ASSERT_TRUE(decode_exec.Load(mc_sched_mock::MakeOmc(), mc_sched_mock::kWeight, cfg, 1).ok());
+
+    TextEmbedding text_emb;
+    Preprocessor preproc(nullptr, &text_emb, 2048);
+    Scheduler sched(&exec_2048, &decode_exec, &preproc, /*text_embedding=*/nullptr, /*max_batch=*/1);
+    // Attach out of order to verify sorting.
+    sched.AttachPrefillBucket(&exec_8192, 8192);
+    sched.AttachPrefillBucket(&exec_128, 128);
+    sched.AttachPrefillBucket(&exec_1024, 1024);
+
+    EXPECT_EQ(sched.SelectPrefillBucket(1), (std::pair<ModelExecutor*, int>{&exec_128, 128}));
+    EXPECT_EQ(sched.SelectPrefillBucket(128), (std::pair<ModelExecutor*, int>{&exec_128, 128}));
+    EXPECT_EQ(sched.SelectPrefillBucket(129), (std::pair<ModelExecutor*, int>{&exec_1024, 1024}));
+    EXPECT_EQ(sched.SelectPrefillBucket(768), (std::pair<ModelExecutor*, int>{&exec_1024, 1024}));
+    EXPECT_EQ(sched.SelectPrefillBucket(1024), (std::pair<ModelExecutor*, int>{&exec_1024, 1024}));
+    EXPECT_EQ(sched.SelectPrefillBucket(1500), (std::pair<ModelExecutor*, int>{&exec_2048, 2048}));
+    EXPECT_EQ(sched.SelectPrefillBucket(2048), (std::pair<ModelExecutor*, int>{&exec_2048, 2048}));
+    EXPECT_EQ(sched.SelectPrefillBucket(6144), (std::pair<ModelExecutor*, int>{&exec_8192, 8192}));
+    EXPECT_EQ(sched.SelectPrefillBucket(8192), (std::pair<ModelExecutor*, int>{&exec_8192, 8192}));
+
+    // Execute a 3-chunk request spanning {8192, 1024, 128} and confirm each step invokes the matching graph.
+    auto req = std::make_shared<RequestImpl>();
+    req->prompt_ids.assign(8192 + 768 + 64, 1u);
+    std::vector<std::vector<TokenId>> chunks = {
+        std::vector<TokenId>(8192, 1u),
+        std::vector<TokenId>(768, 2u),
+        std::vector<TokenId>(64, 3u),
+    };
+    RequestId id;
+    ASSERT_TRUE(sched.Submit(std::move(chunks), req, &id).ok());
+
+    StepOutput out;
+    ASSERT_TRUE(sched.Step(&out).ok());
+    EXPECT_TRUE(out.is_prefill);
+    EXPECT_FALSE(out.is_prefill_last);
+    EXPECT_EQ(mc_sched_mock::MockModelManager::last_run_seq_len, 8192);
+
+    ASSERT_TRUE(sched.Step(&out).ok());
+    EXPECT_TRUE(out.is_prefill);
+    EXPECT_FALSE(out.is_prefill_last);
+    EXPECT_EQ(mc_sched_mock::MockModelManager::last_run_seq_len, 1024);
+
+    ASSERT_TRUE(sched.Step(&out).ok());
+    EXPECT_TRUE(out.is_prefill);
+    EXPECT_TRUE(out.is_prefill_last);
+    EXPECT_EQ(mc_sched_mock::MockModelManager::last_run_seq_len, 128);
+
+    sched.ClearPrefillBuckets();
+    EXPECT_EQ(sched.SelectPrefillBucket(128), (std::pair<ModelExecutor*, int>{&exec_2048, 2048}));
+}
+
+TEST(SchedulerMultiBucketTest, FillPrefillInputsUsesLiveCountAndZeroesUnprotectedTail_TC306)
+{
+    mc_sched_mock::ResetMocks();
+    constexpr int kVocab = 16;
+    constexpr int kHidden = 8;
+    constexpr int kGraphRows = 8;
+    const std::string tbl_path = "/tmp/ut_sched_live_emb_" + std::to_string(::getpid()) + ".bin";
+    {
+        std::vector<uint16_t> table(static_cast<std::size_t>(kVocab * kHidden));
+        for (int tok = 0; tok < kVocab; ++tok) {
+            for (int c = 0; c < kHidden; ++c) {
+                // Non-zero for ALL tokens including pad_token_id=0 (0x3C00 == 1.0f).
+                table[static_cast<std::size_t>(tok * kHidden + c)] = static_cast<uint16_t>(0x3C00u + tok * 16 + c);
+            }
+        }
+        std::ofstream f(tbl_path, std::ios::binary | std::ios::trunc);
+        f.write(reinterpret_cast<const char*>(table.data()),
+                static_cast<std::streamsize>(table.size() * sizeof(uint16_t)));
+    }
+
+    TextEmbedding text_emb;
+    EmbeddingConfig ecfg;
+    ecfg.vocab_size = kVocab;
+    ecfg.hidden_dim = kHidden;
+    ecfg.table_type = EmbeddingType::Fp16;
+    ecfg.table_path = tbl_path;
+    ASSERT_TRUE(text_emb.Load(ecfg).ok());
+
+    auto pool = std::make_shared<KvCachePool>(/*max_batch=*/1, /*kv_max=*/16, /*layers=*/2, /*heads=*/4, /*dims=*/8);
+    auto asm_ = std::make_shared<InputAssembler>(pool, /*max_batch=*/1);
+    auto cfg = mc_sched_mock::MakeConfig();
+    cfg.hidden_size = kHidden;
+    cfg.pad_token_id = 0;
+
+    ModelExecutor prefill_exec(pool, asm_, nullptr);
+    ModelExecutor decode_exec(pool, asm_, nullptr);
+    ASSERT_TRUE(prefill_exec.Load(mc_sched_mock::MakeOmc(), mc_sched_mock::kWeight, cfg, kGraphRows).ok());
+    ASSERT_TRUE(decode_exec.Load(mc_sched_mock::MakeOmc(), mc_sched_mock::kWeight, cfg, 1).ok());
+
+    const auto& emb_tensor = prefill_exec.InputTensors().at(prefill_exec.InputNameIndex().at("input_embed"));
+    std::memset(emb_tensor->GetData(), 0xAB, emb_tensor->GetSize());
+
+    Preprocessor preproc(nullptr, &text_emb, kGraphRows);
+    Scheduler sched(&prefill_exec, &decode_exec, &preproc, &text_emb, /*max_batch=*/1);
+
+    auto req = std::make_shared<RequestImpl>();
+    req->prompt_ids = {2u, 5u, 7u};
+    RequestId id;
+    ASSERT_TRUE(sched.Submit({req->prompt_ids}, req, &id).ok());
+
+    StepOutput out;
+    ASSERT_TRUE(sched.Step(&out).ok());
+    EXPECT_TRUE(out.is_prefill_last);
+
+    const auto* got = static_cast<const uint16_t*>(emb_tensor->GetData());
+    const std::vector<TokenId> live_toks = {2u, 5u, 7u};
+    for (std::size_t r = 0; r < live_toks.size(); ++r) {
+        for (int c = 0; c < kHidden; ++c) {
+            EXPECT_EQ(got[r * kHidden + c], static_cast<uint16_t>(0x3C00u + live_toks[r] * 16 + c))
+                << "r=" << r << " c=" << c;
+        }
+    }
+    // Tail rows 3..7 must be zeroed (not filled with non-zero pad token 0 embedding 0x3C00 nor sentinel 0xABAB).
+    for (int r = 3; r < kGraphRows; ++r) {
+        for (int c = 0; c < kHidden; ++c) {
+            EXPECT_EQ(got[static_cast<std::size_t>(r * kHidden + c)], 0u) << "r=" << r << " c=" << c;
+        }
+    }
+    std::remove(tbl_path.c_str());
+}
+
+// ENG-18: Cancel(RequestId) cancels requests in pending_decode_ and active decode_pool_ (slot.id propagated).
+TEST(SchedulerMultichunkTest, CancelActiveDecodingRequestByRequestIdSucceeds_ENG18)
+{
+    mc_sched_mock::ResetMocks();
+    auto pool = std::make_shared<KvCachePool>(/*max_batch=*/2, /*kv_max=*/16, /*layers=*/2, /*heads=*/4, /*dims=*/8);
+    auto asm_ = std::make_shared<InputAssembler>(pool, /*max_batch=*/2);
+    auto cfg = mc_sched_mock::MakeConfig();
+    ModelExecutor prefill_exec(pool, asm_, nullptr);
+    ModelExecutor decode_exec(pool, asm_, nullptr);
+    ASSERT_TRUE(prefill_exec.Load(mc_sched_mock::MakeOmc(), mc_sched_mock::kWeight, cfg, 4).ok());
+    ASSERT_TRUE(decode_exec.Load(mc_sched_mock::MakeOmc(), mc_sched_mock::kWeight, cfg, 1).ok());
+
+    Preprocessor preproc(nullptr, nullptr, 4);
+    Scheduler sched(&prefill_exec, &decode_exec, &preproc, nullptr, /*max_batch=*/2);
+
+    // Case 1: Cancel while sitting in pending_decode_ right after final prefill chunk.
+    {
+        auto req = std::make_shared<RequestImpl>();
+        req->prompt_ids = {1, 2};
+        int rollback_count = 0;
+        req->rollback_cache = [&]() { ++rollback_count; };
+        RequestId id;
+        ASSERT_TRUE(sched.Submit({req->prompt_ids}, req, &id).ok());
+
+        StepOutput out;
+        ASSERT_TRUE(sched.Step(&out).ok());
+        EXPECT_TRUE(out.is_prefill_last);
+
+        ASSERT_EQ(sched.Cancel(id).code, Status::SUCCESS);
+        EXPECT_EQ(req->status.load(), RequestStatus::Canceled);
+        EXPECT_EQ(req->finish_reason, FinishReason::Canceled);
+        EXPECT_EQ(rollback_count, 1);
+    }
+
+    // Case 2: Transition through FillDecodeSlots into active decode_pool_, then Cancel(id) must find & cancel it!
+    {
+        auto req = std::make_shared<RequestImpl>();
+        req->prompt_ids = {3, 4};
+        int rollback_count = 0;
+        req->rollback_cache = [&]() { ++rollback_count; };
+        RequestId id;
+        ASSERT_TRUE(sched.Submit({req->prompt_ids}, req, &id).ok());
+
+        StepOutput out;
+        ASSERT_TRUE(sched.Step(&out).ok());
+        ASSERT_TRUE(out.is_prefill_last);
+        req->token_ids.push_back(5);
+
+        // Next Step moves req from pending_decode_ into decode_pool_ (assigning slot.id = id) and runs decode step 1.
+        StepOutput dec_out;
+        ASSERT_TRUE(sched.Step(&dec_out).ok());
+        EXPECT_FALSE(dec_out.is_prefill);
+        EXPECT_EQ(sched.ActiveDecodeCount(), 1);
+
+        // Cancel by RequestId MUST succeed (previously returned NOT_FOUND because slot.id was always 0!).
+        ASSERT_EQ(sched.Cancel(id).code, Status::SUCCESS);
+        EXPECT_EQ(req->status.load(), RequestStatus::Canceled);
+        EXPECT_EQ(req->finish_reason, FinishReason::Canceled);
+        EXPECT_EQ(rollback_count, 1);
+        EXPECT_EQ(sched.ActiveDecodeCount(), 0);
+    }
+}
+
+// ENG-11: Cancel / CancelContext during worker postprocessing (between Step(track_in_flight=true) and
+// EndStepPostprocess) defers rollback/terminalization to the worker so there is no mid-step race or double rollback.
+TEST(SchedulerMultichunkTest, CancelDeferredWhileWorkerInFlightPreventsMidStepRollback_ENG11)
+{
+    mc_sched_mock::ResetMocks();
+    auto pool = std::make_shared<KvCachePool>(/*max_batch=*/1, /*kv_max=*/16, /*layers=*/2, /*heads=*/4, /*dims=*/8);
+    auto asm_ = std::make_shared<InputAssembler>(pool, /*max_batch=*/1);
+    auto cfg = mc_sched_mock::MakeConfig();
+    ModelExecutor prefill_exec(pool, asm_, nullptr);
+    ModelExecutor decode_exec(pool, asm_, nullptr);
+    ASSERT_TRUE(prefill_exec.Load(mc_sched_mock::MakeOmc(), mc_sched_mock::kWeight, cfg, 4).ok());
+    ASSERT_TRUE(decode_exec.Load(mc_sched_mock::MakeOmc(), mc_sched_mock::kWeight, cfg, 1).ok());
+
+    Preprocessor preproc(nullptr, nullptr, 4);
+    Scheduler sched(&prefill_exec, &decode_exec, &preproc, nullptr, /*max_batch=*/1);
+
+    auto req = std::make_shared<RequestImpl>();
+    req->context_id = ContextId{7};
+    req->prompt_ids = {1, 2, 3, 4, 5, 6};
+    int rollback_count = 0;
+    req->rollback_cache = [&]() { ++rollback_count; };
+    RequestId id;
+    ASSERT_TRUE(sched.Submit({{1, 2, 3, 4}, {5, 6}}, req, &id).ok());
+
+    // Worker executes chunk 0 with track_in_flight = true.
+    StepOutput out;
+    ASSERT_TRUE(sched.Step(&out, /*track_in_flight=*/true).ok());
+    EXPECT_FALSE(out.is_prefill_last);
+
+    // Caller cancels while worker is still postprocessing chunk 0: rollback & terminalization MUST be deferred!
+    ASSERT_EQ(sched.Cancel(id).code, Status::SUCCESS);
+    ASSERT_EQ(sched.CancelContext(ContextId{7}).code, Status::SUCCESS);
+    EXPECT_TRUE(req->canceled.load(std::memory_order_acquire));
+    EXPECT_EQ(rollback_count, 0) << "Cancel must NOT run RollbackCache_ while worker is in-flight!";
+    EXPECT_NE(req->status.load(std::memory_order_acquire), RequestStatus::Canceled);
+
+    // Worker finishes postprocessing and calls EndStepPostprocess -> rollback runs ONCE and request becomes Canceled.
+    sched.EndStepPostprocess();
+    EXPECT_EQ(rollback_count, 1);
+    EXPECT_EQ(req->status.load(std::memory_order_acquire), RequestStatus::Canceled);
+    EXPECT_EQ(req->finish_reason, FinishReason::Canceled);
+    EXPECT_FALSE(sched.HasActiveTasks());
 }
 
 } // namespace

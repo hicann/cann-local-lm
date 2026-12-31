@@ -68,8 +68,14 @@ public:
     ///       的输入上界由 GenerateAsync 提交期 max_io_tokens 预算闸承担
     ///       （spec REQ-9）；块内绕回与恰满短块均放行
     ///       （padding 行续 arange 落未来未写区，尾值 clamp，非 FAILURE）。
+    struct PrefillAssembleFlags {
+        bool allow_missing_kv_pos = false;
+        bool skip_mask = false;
+    };
+
     Status AssemblePrefill(SlotId slot, std::size_t chunk_len, std::vector<std::shared_ptr<ITensorBuffer>>& tensors,
-                           const std::unordered_map<std::string, std::size_t>& name_index);
+                           const std::unordered_map<std::string, std::size_t>& name_index,
+                           PrefillAssembleFlags flags = {false, false});
 
     /// 组装 decode 输入：各 active slot 从 KV 池获取光标，填 position_ids/new_kv_cache_pos
     /// 与 mask 工位（同上双模式），推进各 slot 光标 1。
@@ -83,7 +89,30 @@ public:
     ///       slots 空 → INVALID_ARGUMENT；任一 active 槽光标 ≥ kv_max（无位
     ///       可写，原 Advance 后置失败等价终态）→ FAILURE。
     Status AssembleDecode(const std::vector<SlotId>& slots, std::vector<std::shared_ptr<ITensorBuffer>>& tensors,
-                          const std::unordered_map<std::string, std::size_t>& name_index);
+                          const std::unordered_map<std::string, std::size_t>& name_index,
+                          bool allow_missing_kv_pos = false, bool skip_mask = false);
+
+    /// Assemble parallel speculative verification inputs for a single slot (`verify_len` = S, e.g. 8).
+    /// Fills `position_ids` (`[1, S]`), optional `new_kv_cache_pos` (`[1, S]`/`[S]`), optional `sliding_kv_pos`,
+    /// and causal `attention_mask` (`[1, 1, rows, kv_max]` float/fp16/bool) or `mask_full`+`mask_sliding`.
+    /// Does NOT advance `pool_`: the caller advances `pool_->Advance(slot, accepted)` after verification
+    /// so rejected speculative KV slots are cleanly overwritten on the next step.
+    Status AssembleVerify(SlotId slot, std::size_t verify_len, std::vector<std::shared_ptr<ITensorBuffer>>& tensors,
+                          const std::unordered_map<std::string, std::size_t>& name_index,
+                          bool allow_missing_kv_pos = false);
+
+    struct TreeVerifySpec {
+        SlotId slot = -1;
+        std::size_t verify_len = 0;
+        const std::vector<int32_t>* tree_parents = nullptr;
+        const std::vector<int32_t>* tree_depths = nullptr;
+        bool allow_missing_kv_pos = false;
+    };
+
+    /// Assemble lossless 2D tree speculative verification inputs (`position_ids[r] = abs_start + tree_depths[r]`,
+    /// `new_kv_cache_pos[r] = MapSlot(abs_start + r)`, and ancestor-chain `attention_mask`).
+    Status AssembleVerifyTree(const TreeVerifySpec& spec, std::vector<std::shared_ptr<ITensorBuffer>>& tensors,
+                              const std::unordered_map<std::string, std::size_t>& name_index);
 
     int max_batch_size() const noexcept { return max_batch_size_; }
 
@@ -91,7 +120,12 @@ public:
     /// 更新本组件持有的池引用——记账推进（Advance）、物理槽映射（MapSlot）、
     /// 光标读取（TotalWritten/NextPosition）全部以当前活跃 Context 池为权威。
     /// 幂等（同池再绑 = no-op）；生命周期由调用方（pipeline worker 串行）保证。
-    void RebindPool(std::shared_ptr<KvCachePool> pool) noexcept { pool_ = std::move(pool); }
+    void RebindPool(std::shared_ptr<KvCachePool> pool) noexcept
+    {
+        pool_ = std::move(pool);
+        InvalidateTreeMaskCache();
+        InvalidateLinearMaskCache();
+    }
 
 private:
     using TensorList = std::vector<std::shared_ptr<ITensorBuffer>>;
@@ -99,11 +133,28 @@ private:
     struct GraphInputs;
     struct PrefillGeometry;
     struct DecodeGeometry;
+    struct ResolveOptions;
+    struct SlotIndices;
 
-    static Status ResolveGraphInputs(const TensorList& tensors, const TensorIndex& index, const char* phase,
+    static Status ValidateInternalMaskInputs(const std::shared_ptr<ITensorBuffer>& position,
+                                             const std::shared_ptr<ITensorBuffer>& rotary,
+                                             const std::shared_ptr<ITensorBuffer>& output);
+    static std::size_t InferGraphRows(const GraphInputs& graph) noexcept;
+    static Status ResolveGraphRows(const GraphInputs& graph, std::size_t kvMax, bool allowInternalMask,
+                                   std::size_t* outRows);
+    static Status BindPositionSlots(const TensorList& tensors, const SlotIndices& slots, const ResolveOptions& opts,
+                                    GraphInputs& graph);
+    static Status BindMaskSlots(const TensorList& tensors, const SlotIndices& slots, const ResolveOptions& opts,
+                                GraphInputs& graph);
+    static Status ResolveGraphInputs(const TensorList& tensors, const TensorIndex& index, const ResolveOptions& opts,
                                      GraphInputs& graph);
+    static Status WritePositionPair(const GraphInputs& graph, const int32_t* pos, const int32_t* npos,
+                                    std::size_t rows);
+    Status FillDualBoolPrefillPositions(const GraphInputs& graph, const PrefillGeometry& geometry);
     Status FillPrefillPositions(const GraphInputs& graph, const PrefillGeometry& geometry);
-    Status FillPrefillMasks(const GraphInputs& graph, const PrefillGeometry& geometry);
+    Status FillPrefillStep(const GraphInputs& graph, TensorList& tensors, const TensorIndex& name_index,
+                           const PrefillGeometry& geometry, bool skip_mask);
+    Status FillPrefillMasks(const GraphInputs& graph, const PrefillGeometry& geometry, bool skipMask = false);
     static Status RepeatFloatPrefillInputs(const TensorList& tensors, const TensorIndex& index,
                                            const PrefillGeometry& geometry);
     Status FillPrefillSliding(const TensorList& tensors, const TensorIndex& index,
@@ -114,9 +165,31 @@ private:
                              const std::vector<std::size_t>& absPos, std::size_t rows) const;
     Status FillDecodeGraph(const std::vector<SlotId>& slots, const TensorList& tensors, const TensorIndex& index,
                            const GraphInputs& graph, const DecodeGeometry& geometry);
+    bool TryIncrementalLinearMask(const std::shared_ptr<ITensorBuffer>& mask, const std::vector<int32_t>& logPositions,
+                                  std::size_t rows, std::size_t kvMax);
+    void UpdateLinearMaskCache(const std::shared_ptr<ITensorBuffer>& mask, const std::vector<int32_t>& logPositions,
+                               std::size_t rows, std::size_t kvMax);
     Status FillMasks(const GraphInputs& graph, const std::vector<int32_t>& logPositions, std::size_t rows,
-                     std::size_t kvMax);
+                     std::size_t kvMax, bool skipMask = false);
+    Status FillTreePositions(const GraphInputs& graph, const TreeVerifySpec& spec, const PrefillGeometry& geometry);
+    Status FillTreeMasks(const GraphInputs& graph, const TreeVerifySpec& spec, const PrefillGeometry& geometry);
     Status AdvanceSlot(SlotId slot, std::size_t count, const char* phase);
+    void InvalidateTreeMaskCache() noexcept
+    {
+        cached_tree_mask_buf_.reset();
+        cached_tree_mask_clean_prefix_ = 0;
+        cached_tree_mask_dirty_end_ = 0;
+        cached_tree_mask_rows_ = 0;
+        cached_tree_mask_valid_rows_ = 0;
+    }
+    void InvalidateLinearMaskCache() noexcept
+    {
+        cached_linear_mask_buf_.reset();
+        cached_linear_mask_rows_ = 0;
+        cached_linear_mask_width_ = 0;
+        cached_linear_mask_valid_rows_ = 0;
+        cached_linear_mask_q_.clear();
+    }
 
     std::shared_ptr<KvCachePool> pool_;
     int max_batch_size_;
@@ -128,6 +201,17 @@ private:
     /// P2 告警去重：图带 mask_sliding 工位但 sliding_window=0（meta 缺失）→ 滑窗层
     /// 静默退化全因果；实例生命周期内只 WARN 一次（跨 prefill/decode 共享实例去重）。
     bool warned_window_ = false;
+    std::weak_ptr<ITensorBuffer> cached_tree_mask_buf_;
+    std::size_t cached_tree_mask_clean_prefix_ = 0;
+    std::size_t cached_tree_mask_dirty_end_ = 0;
+    std::size_t cached_tree_mask_rows_ = 0;
+    std::size_t cached_tree_mask_valid_rows_ = 0;
+    std::weak_ptr<ITensorBuffer> cached_linear_mask_buf_;
+    std::size_t cached_linear_mask_rows_ = 0;
+    std::size_t cached_linear_mask_width_ = 0;
+    std::size_t cached_linear_mask_valid_rows_ = 0;
+    DataType cached_linear_mask_dtype_ = DataType::FLOAT32;
+    std::vector<int32_t> cached_linear_mask_q_;
 };
 
 } // namespace cann_local_lm::engine

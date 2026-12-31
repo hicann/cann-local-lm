@@ -29,7 +29,12 @@
 #include "core/component/kv_cache_pool/kv_cache_pool.h"
 #include "core/component/input_assembler/input_assembler.h"
 #include "core/component/dfx_collector/dfx_collector.h"
+#include "core/component/linear_state_pool/linear_state_pool.h"
+#include "core/component/mtp3_speculator/mtp3_speculator.h"
 #include "core/tensor_manager.h"
+#include "hiai_acl/src/ohos_compat.h"
+#include "built_model/built_model_ndk_impl.h"
+#include "model_manager/general_model_manager/ndk/hiai_ndk/hiai_ndk_nncore.h"
 #include "model/built_model.h"           // hiai::IBuiltModel（覆盖 CreateBuiltModel 用）
 #include "model_manager/model_manager.h" // hiai::IModelManager（覆盖 CreateModelManager 用）
 #include "infra/status.h"
@@ -37,6 +42,7 @@
 
 #include <gtest/gtest.h>
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <thread>
@@ -343,6 +349,24 @@ struct LoadedFixture : ExecFixture {
 
 // ── 正常路径 ──
 
+TEST(BuiltModelNDKImplTest, PreservesAlreadyCompiledVisionModel)
+{
+    if (std::getenv("CANN_LM_NDK_LIB_DIR") == nullptr) {
+        GTEST_SKIP() << "Requires the host NDK stub.";
+    }
+
+    const uint8_t omc[8]{};
+    auto* raw = hiai::HIAI_NDK_NNCompilation_ConstructWithOfflineModelBuffer(omc, sizeof(omc));
+    ASSERT_NE(raw, nullptr);
+    std::shared_ptr<OH_NNCompilation> compilation(
+        raw, [](OH_NNCompilation* ptr) { hiai::HIAI_NDK_NNCompilation_Destroy(&ptr); });
+    ASSERT_EQ(hiai::HIAI_NDK_NNCompilation_Build(compilation.get()), hiai::SUCCESS);
+
+    hiai::BuiltModelNDKImpl model(std::move(compilation), nullptr);
+    ASSERT_TRUE(model.IsCompiled());
+    EXPECT_EQ(model.EnsureCompiled(), hiai::SUCCESS);
+}
+
 TEST(ModelExecutorTest, CannKitKeepsHiAiAggregateFields)
 {
     // Structured bindings fail to compile if a backend adds fields to either HiAI aggregate.
@@ -352,10 +376,12 @@ TEST(ModelExecutorTest, CannKitKeepsHiAiAggregateFields)
     EXPECT_EQ(format, hiai::Format::NCHW);
     EXPECT_TRUE(name.empty());
 
-    const auto& [perf, band, cache, sharedModel] = hiai::ModelInitOptions{};
+    const auto& [perf, band, cache, reuse, sharedModel, asyncRun] = hiai::ModelInitOptions{};
     EXPECT_EQ(perf, hiai::PerfMode::MIDDLE);
     EXPECT_EQ(band, hiai::PerfMode::UNSET);
     EXPECT_EQ(cache, hiai::ModelCacheStrategy::OFF);
+    EXPECT_EQ(reuse, hiai::DeviceMemoryReusePlan::UNSET);
+    EXPECT_FALSE(asyncRun);
     EXPECT_EQ(sharedModel, 0u);
 }
 
@@ -1037,5 +1063,247 @@ TEST(ModelExecutorTest, LogitsSurvivesMoveAndReload)
     EXPECT_EQ(moved.Logits().get(), moved.OutputTensors()[0].get());
 }
 
+// ENG-09: ModelExecutor::PostRunSync copies ple_history_out_ -> state_pool_->PleHistoryTensor() on CPU;
+// it must NOT flip PleHistoryTensor to NOP(4) so HiAI flushes CPU writes to DDR before next NPU run.
+TEST(ModelExecutorTest, PostRunSyncKeepsPleHistoryCacheStatusZeroAfterCpuCopy_ENG09)
+{
+    if (std::getenv("CANN_LM_NDK_LIB_DIR") == nullptr) {
+        GTEST_SKIP() << "Requires the host NDK stub.";
+    }
+    ExecFixture f(/*max_batch_size=*/1, /*max_seq_len=*/16);
+    auto sp = std::make_shared<LinearStatePool>(std::vector<std::string>{"linear_attention", "full_attention"});
+    f.exec->AttachStatePool(sp);
+
+    MockBuiltModel::inputs_override = {
+        {{1, 4}, hiai::DataType::INT32, hiai::Format::ND, "input_embed"},
+        {{1, 4}, hiai::DataType::INT32, hiai::Format::ND, "position_ids"},
+        {{4}, hiai::DataType::INT32, hiai::Format::ND, "new_kv_cache_pos"},
+        {{1, 1, 4, 16}, hiai::DataType::FLOAT32, hiai::Format::ND, "attention_mask"},
+        {{1, 4, 16, 8}, hiai::DataType::FLOAT16, hiai::Format::ND, "past_key_in0"},
+        {{1, 4, 16, 8}, hiai::DataType::FLOAT16, hiai::Format::ND, "past_value_in0"},
+        {{1, 4, 16, 8}, hiai::DataType::FLOAT16, hiai::Format::ND, "past_key_in1"},
+        {{1, 4, 16, 8}, hiai::DataType::FLOAT16, hiai::Format::ND, "past_value_in1"},
+        {{1, 8, 4}, hiai::DataType::FLOAT16, hiai::Format::ND, "conv_state_in_layer_0"},
+        {{1, 4, 4, 4}, hiai::DataType::FLOAT16, hiai::Format::ND, "rstate_in_layer_0"},
+        {{4, 4}, hiai::DataType::FLOAT16, hiai::Format::ND, "qsa_tail_in_layer_1"},
+        {{9, 8}, hiai::DataType::FLOAT16, hiai::Format::ND, "ple_history"},
+    };
+    MockBuiltModel::outputs_override = {
+        {{1, 16}, hiai::DataType::FLOAT32, hiai::Format::ND, "logits"},
+        {{9, 8}, hiai::DataType::FLOAT16, hiai::Format::ND, "ple_history_out"},
+    };
+
+    ModelConfig cfg = MakeConfig(16, 2, 16);
+    ASSERT_TRUE(f.exec->Load(MakeOmc(), kWeight, cfg, 4).ok());
+    ASSERT_TRUE(f.pool->EnsureKvTensor(0, /*is_value=*/false, {{1, 4, 16, 8}, DataType::FLOAT16, Format::ND}).ok());
+    ASSERT_TRUE(f.pool->EnsureKvTensor(0, /*is_value=*/true, {{1, 4, 16, 8}, DataType::FLOAT16, Format::ND}).ok());
+    ASSERT_TRUE(f.pool->EnsureKvTensor(1, /*is_value=*/false, {{1, 4, 16, 8}, DataType::FLOAT16, Format::ND}).ok());
+    ASSERT_TRUE(f.pool->EnsureKvTensor(1, /*is_value=*/true, {{1, 4, 16, 8}, DataType::FLOAT16, Format::ND}).ok());
+    ASSERT_TRUE(f.exec->RebindKvPool(f.pool).ok());
+
+    auto ple_in = sp->PleHistoryTensor();
+    auto ple_out = f.exec->VerifyPleHistoryOutput();
+    ASSERT_TRUE(ple_in && ple_out);
+    std::memset(ple_out->GetData(), 0x5Au, ple_out->GetSize());
+
+    SlotId slot = -1;
+    ASSERT_TRUE(f.pool->AllocKvSlot(&slot).ok());
+    ForwardOptions opts;
+    opts.batch = 1;
+    opts.chunk_len = 4;
+    opts.slots = {slot};
+
+    // First Forward runs FlipPersistentStatePoolNop; second Forward runs RefreshDynamicStateNop.
+    // In BOTH runs, PleHistoryTensor MUST stay CacheStatus == 0u while other state tensors flip to 4u!
+    ASSERT_TRUE(f.exec->ForwardPrefill(opts).ok());
+    EXPECT_EQ(ple_in->GetCacheStatus(), 0u);
+    EXPECT_EQ(static_cast<const uint8_t*>(ple_in->GetData())[0], 0x5Au);
+    EXPECT_EQ(sp->ConvTensor(0)->GetCacheStatus(), 4u);
+    EXPECT_EQ(sp->QsaTensor(1, LinearStatePool::StateKind::QsaTail)->GetCacheStatus(), 4u);
+
+    std::memset(ple_out->GetData(), 0x7Bu, ple_out->GetSize());
+    ASSERT_TRUE(f.exec->ForwardPrefill(opts).ok());
+    EXPECT_EQ(ple_in->GetCacheStatus(), 0u);
+    EXPECT_EQ(static_cast<const uint8_t*>(ple_in->GetData())[0], 0x7Bu);
+}
+
+template <typename Tag, typename Tag::Type Ptr>
+struct Mtp3FieldAccessor {
+    friend typename Tag::Type AccessMtp3(Tag) { return Ptr; }
+};
+struct Mtp3LoadedTag {
+    using Type = bool Mtp3Speculator::*;
+    friend Type AccessMtp3(Mtp3LoadedTag);
+};
+template struct Mtp3FieldAccessor<Mtp3LoadedTag, &Mtp3Speculator::loaded_>;
+struct Mtp3ShiftTag {
+    using Type = bool Mtp3Speculator::*;
+    friend Type AccessMtp3(Mtp3ShiftTag);
+};
+template struct Mtp3FieldAccessor<Mtp3ShiftTag, &Mtp3Speculator::has_npu_shift_>;
+struct Mtp3RowsTag {
+    using Type = std::size_t Mtp3Speculator::*;
+    friend Type AccessMtp3(Mtp3RowsTag);
+};
+template struct Mtp3FieldAccessor<Mtp3RowsTag, &Mtp3Speculator::draft_prefill_rows_>;
+struct Mtp3SharedResTag {
+    using Type = std::shared_ptr<ITensorBuffer> Mtp3Speculator::*;
+    friend Type AccessMtp3(Mtp3SharedResTag);
+};
+template struct Mtp3FieldAccessor<Mtp3SharedResTag, &Mtp3Speculator::shared_target_residual_buf_>;
+struct Mtp3SharedEmbTag {
+    using Type = std::shared_ptr<ITensorBuffer> Mtp3Speculator::*;
+    friend Type AccessMtp3(Mtp3SharedEmbTag);
+};
+template struct Mtp3FieldAccessor<Mtp3SharedEmbTag, &Mtp3Speculator::shared_next_embed_buf_>;
+
+// ENG-08: PreparePrefillForward must NOT mark TargetHidden as NOP(4) when shared_next_embed_buf_ is nullptr
+// (exact production condition: target_residual=1 next_embedding=0), and MUST enable NOP(4) only when both match.
+TEST(ModelExecutorTest, PreparePrefillForwardDisablesNopWhenNextEmbedNotAliased_ENG08)
+{
+    if (std::getenv("CANN_LM_NDK_LIB_DIR") == nullptr) {
+        GTEST_SKIP() << "Requires the host NDK stub.";
+    }
+    ExecFixture f(/*max_batch_size=*/1, /*max_seq_len=*/16);
+    MockBuiltModel::inputs_override = {
+        {{1, 4, 8}, hiai::DataType::FLOAT16, hiai::Format::ND, "input_embed"},
+        {{1, 4}, hiai::DataType::INT32, hiai::Format::ND, "position_ids"},
+        {{4}, hiai::DataType::INT32, hiai::Format::ND, "new_kv_cache_pos"},
+        {{1, 1, 4, 16}, hiai::DataType::FLOAT32, hiai::Format::ND, "attention_mask"},
+        {{1, 4, 16, 8}, hiai::DataType::FLOAT16, hiai::Format::ND, "past_key_in0"},
+        {{1, 4, 16, 8}, hiai::DataType::FLOAT16, hiai::Format::ND, "past_value_in0"},
+        {{1, 4, 16, 8}, hiai::DataType::FLOAT16, hiai::Format::ND, "past_key_in1"},
+        {{1, 4, 16, 8}, hiai::DataType::FLOAT16, hiai::Format::ND, "past_value_in1"},
+    };
+    MockBuiltModel::outputs_override = {
+        {{1, 16}, hiai::DataType::FLOAT32, hiai::Format::ND, "logits"},
+        {{4, 16}, hiai::DataType::FLOAT16, hiai::Format::ND, "target_hidden"},
+    };
+    ModelConfig cfg = MakeConfig(16, 2, 16);
+    ASSERT_TRUE(f.exec->Load(MakeOmc(), kWeight, cfg, 4).ok());
+    auto th = f.exec->TargetHidden();
+    ASSERT_NE(th, nullptr);
+    const auto emb_it = f.exec->InputNameIndex().find("input_embed");
+    ASSERT_NE(emb_it, f.exec->InputNameIndex().end());
+    auto emb_in = f.exec->InputTensors()[emb_it->second];
+    ASSERT_NE(emb_in, nullptr);
+
+    Mtp3Speculator spec;
+    spec.*AccessMtp3(Mtp3LoadedTag{}) = true;
+    spec.*AccessMtp3(Mtp3ShiftTag{}) = true;
+    spec.*AccessMtp3(Mtp3RowsTag{}) = 4u;
+    spec.*AccessMtp3(Mtp3SharedResTag{}) = th;
+    spec.*AccessMtp3(Mtp3SharedEmbTag{}) = nullptr; // target_residual=1, next_embedding=0!
+
+    th->SetCacheStatus(4u);
+    spec.PreparePrefillForward(f.exec.get(), /*chunk_len=*/4u, /*kv_before_chunk=*/0u, /*has_multimodal=*/false);
+    EXPECT_EQ(th->GetCacheStatus(), 0u) << "Must NOT keep TargetHidden NOP(4) when CPU fallback will read it!";
+
+    // When BOTH shared_target_residual_buf_ and shared_next_embed_buf_ match, zero-copy NOP(4) is enabled.
+    spec.*AccessMtp3(Mtp3SharedEmbTag{}) = emb_in;
+    spec.PreparePrefillForward(f.exec.get(), /*chunk_len=*/4u, /*kv_before_chunk=*/0u, /*has_multimodal=*/false);
+    EXPECT_EQ(th->GetCacheStatus(), 4u);
+}
+
 } // namespace
+// Multi-turn NOP refresh: when SyncCommittedSlotZero / RestoreSnapshot resets persistent
+// Conv/R/KV state tensors back to CacheStatus=0 after persistent_nop_synced_ is already true,
+// the next ForwardPrefill's PostRunSync must flip them back to NOP (4u) while keeping
+// PleHistoryTensor at 0u.
+TEST(ModelExecutorTest, PostRunSyncRefreshesConvAndRStateNopAfterReset)
+{
+    if (std::getenv("CANN_LM_NDK_LIB_DIR") == nullptr) {
+        GTEST_SKIP() << "Requires the host NDK stub.";
+    }
+    ExecFixture f(/*max_batch_size=*/1, /*max_seq_len=*/16);
+    auto sp = std::make_shared<LinearStatePool>(std::vector<std::string>{"linear_attention", "full_attention"});
+    f.exec->AttachStatePool(sp);
+
+    MockBuiltModel::inputs_override = {
+        {{1, 4}, hiai::DataType::INT32, hiai::Format::ND, "input_embed"},
+        {{1, 4}, hiai::DataType::INT32, hiai::Format::ND, "position_ids"},
+        {{4}, hiai::DataType::INT32, hiai::Format::ND, "new_kv_cache_pos"},
+        {{1, 1, 4, 16}, hiai::DataType::FLOAT32, hiai::Format::ND, "attention_mask"},
+        {{1, 4, 16, 8}, hiai::DataType::FLOAT16, hiai::Format::ND, "past_key_in0"},
+        {{1, 4, 16, 8}, hiai::DataType::FLOAT16, hiai::Format::ND, "past_value_in0"},
+        {{1, 4, 16, 8}, hiai::DataType::FLOAT16, hiai::Format::ND, "past_key_in1"},
+        {{1, 4, 16, 8}, hiai::DataType::FLOAT16, hiai::Format::ND, "past_value_in1"},
+        {{1, 8, 4}, hiai::DataType::FLOAT16, hiai::Format::ND, "conv_state_in_layer_0"},
+        {{1, 4, 4, 4}, hiai::DataType::FLOAT16, hiai::Format::ND, "rstate_in_layer_0"},
+        {{4, 4}, hiai::DataType::FLOAT16, hiai::Format::ND, "qsa_tail_in_layer_1"},
+        {{9, 8}, hiai::DataType::FLOAT16, hiai::Format::ND, "ple_history"},
+    };
+    MockBuiltModel::outputs_override = {
+        {{1, 16}, hiai::DataType::FLOAT32, hiai::Format::ND, "logits"},
+        {{9, 8}, hiai::DataType::FLOAT16, hiai::Format::ND, "ple_history_out"},
+    };
+
+    ModelConfig cfg = MakeConfig(16, 2, 16);
+    ASSERT_TRUE(f.exec->Load(MakeOmc(), kWeight, cfg, 4).ok());
+    ASSERT_TRUE(f.pool->EnsureKvTensor(0, /*is_value=*/false, {{1, 4, 16, 8}, DataType::FLOAT16, Format::ND}).ok());
+    ASSERT_TRUE(f.pool->EnsureKvTensor(0, /*is_value=*/true, {{1, 4, 16, 8}, DataType::FLOAT16, Format::ND}).ok());
+    ASSERT_TRUE(f.pool->EnsureKvTensor(1, /*is_value=*/false, {{1, 4, 16, 8}, DataType::FLOAT16, Format::ND}).ok());
+    ASSERT_TRUE(f.pool->EnsureKvTensor(1, /*is_value=*/true, {{1, 4, 16, 8}, DataType::FLOAT16, Format::ND}).ok());
+    ASSERT_TRUE(f.exec->RebindKvPool(f.pool).ok());
+
+    ASSERT_NE(sp->ConvTensor(0), nullptr);
+    ASSERT_NE(sp->RTensor(0), nullptr);
+    ASSERT_NE(sp->PleHistoryTensor(), nullptr);
+
+    SlotId slot = -1;
+    ASSERT_TRUE(f.pool->AllocKvSlot(&slot).ok());
+    ForwardOptions opts;
+    opts.batch = 1;
+    opts.chunk_len = 4;
+    opts.slots = {slot};
+
+    // Run 1: FlipPersistentStatePoolNop marks Conv, R, and KV as 4u, keeps PLE at 0u.
+    ASSERT_TRUE(f.exec->ForwardPrefill(opts).ok());
+    EXPECT_EQ(sp->ConvTensor(0)->GetCacheStatus(), 4u);
+    EXPECT_EQ(sp->RTensor(0)->GetCacheStatus(), 4u);
+    EXPECT_EQ(f.pool->KTensor(0)->GetCacheStatus(), 4u);
+    EXPECT_EQ(sp->PleHistoryTensor()->GetCacheStatus(), 0u);
+
+    // Simulate Turn-2 SyncCommittedSlotZero / RestoreSnapshot resetting Conv, R, and KV to 0u.
+    sp->ConvTensor(0)->SetCacheStatus(0u);
+    sp->RTensor(0)->SetCacheStatus(0u);
+    f.pool->KTensor(0)->SetCacheStatus(0u);
+
+    // Run 2: persistent_nop_synced_ is already true, so RefreshDynamicStateNop must re-flip Conv, R, and KV to 4u!
+    ASSERT_TRUE(f.exec->ForwardPrefill(opts).ok());
+    EXPECT_EQ(sp->ConvTensor(0)->GetCacheStatus(), 4u);
+    EXPECT_EQ(sp->RTensor(0)->GetCacheStatus(), 4u);
+    EXPECT_EQ(f.pool->KTensor(0)->GetCacheStatus(), 4u);
+    EXPECT_EQ(sp->PleHistoryTensor()->GetCacheStatus(), 0u);
+}
+
+// R5a: ForwardRawAsync + WaitRawAsync transparently fall back to sync ForwardRaw when
+// the underlying IModelManager does not support async execution, still running PostRunSync.
+TEST(ModelExecutorTest, ForwardRawAsyncFallsBackToSyncWhenUnsupported)
+{
+    if (std::getenv("CANN_LM_NDK_LIB_DIR") == nullptr) {
+        GTEST_SKIP() << "Requires the host NDK stub.";
+    }
+    ExecFixture f(/*max_batch_size=*/1, /*max_seq_len=*/16);
+    auto sp = std::make_shared<LinearStatePool>(std::vector<std::string>{"linear_attention"});
+    f.exec->AttachStatePool(sp);
+    MockBuiltModel::inputs_override = {
+        {{1, 4}, hiai::DataType::INT32, hiai::Format::ND, "input_embed"},
+        {{1, 4}, hiai::DataType::INT32, hiai::Format::ND, "position_ids"},
+        {{4}, hiai::DataType::INT32, hiai::Format::ND, "new_kv_cache_pos"},
+        {{1, 8, 4}, hiai::DataType::FLOAT16, hiai::Format::ND, "conv_state_in_layer_0"},
+        {{1, 4, 4, 4}, hiai::DataType::FLOAT16, hiai::Format::ND, "rstate_in_layer_0"},
+    };
+    MockBuiltModel::outputs_override = {
+        {{1, 16}, hiai::DataType::FLOAT32, hiai::Format::ND, "logits"},
+    };
+    ModelConfig cfg = MakeConfig(16, 1, 16);
+    ModelExecutor::LoadOptions lopts{4, 0, false, false, true};
+    ASSERT_TRUE(f.exec->Load(MakeOmc(), kWeight, cfg, lopts).ok());
+    EXPECT_FALSE(f.exec->SupportsAsyncRaw());
+    ASSERT_TRUE(f.exec->ForwardRawAsync().ok());
+    ASSERT_TRUE(f.exec->WaitRawAsync().ok());
+    EXPECT_EQ(sp->ConvTensor(0)->GetCacheStatus(), 4u);
+}
+
 } // namespace cann_local_lm::engine

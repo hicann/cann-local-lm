@@ -55,6 +55,19 @@ public:
     virtual Status Run(const std::vector<std::shared_ptr<INDTensorBuffer>>& inputs,
                        std::vector<std::shared_ptr<INDTensorBuffer>>& outputs) = 0;
 
+    virtual bool SupportsAsyncRun() const { return false; }
+
+    virtual Status RunAsync(const std::vector<std::shared_ptr<INDTensorBuffer>>& inputs,
+                            std::vector<std::shared_ptr<INDTensorBuffer>>& outputs, int32_t timeoutMs = 30000)
+    {
+        (void)inputs;
+        (void)outputs;
+        (void)timeoutMs;
+        return UNSUPPORTED;
+    }
+
+    virtual Status WaitAsync() { return UNSUPPORTED; }
+
     // 未使用：引擎链路未调用（内存恢复通路预留，NDK impl 内部亦未触发）。
     virtual Status ReleaseMemory(MemoryMode mode) = 0;
 

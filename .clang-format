@@ -54,6 +54,7 @@ SpacesBeforeTrailingComments: 1
 # poniter aligment
 DerivePointerAlignment: false
 PointerAlignment: Left
+SpaceAroundPointerQualifiers: After
 
 # single line layout
 AllowShortBlocksOnASingleLine: false

@@ -39,14 +39,18 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { PackageProbe } from '../model/ModelLayout';
 import {
+  DownloadTask,
   GenerationDefaults,
   InferenceHandlers,
   InferenceRequest,
   InferenceResult,
+  MarketModelItem,
   ModelEntry,
   ModelSource,
   ModelState
 } from '../model/Types';
+import { GitCodeDirVariant, gitCodeDirVariantsForModel, gitCodeVersionedId } from '../model/GitCodeDir';
+import { downloadManager } from './DownloadManager';
 import { buildChatPrompt, PromptMessage } from './PromptBuilder';
 import { engineService, ImageInferenceRequest } from './EngineService';
 import { modelStore } from './ModelStore';
@@ -77,6 +81,7 @@ interface TestFlags {
   reload: boolean;
   image: boolean;
   negative: boolean;
+  install: boolean;
 }
 
 interface DockTestParams {
@@ -276,7 +281,8 @@ function parseFlags(suites: string, invalid: string[]): TestFlags {
     retry: false,
     reload: false,
     image: false,
-    negative: false
+    negative: false,
+    install: false
   };
   const tokens: string[] = suites.split(',');
   for (const raw of tokens) {
@@ -326,6 +332,10 @@ function parseFlags(suites: string, invalid: string[]): TestFlags {
       case 'negative_direct':
       case 'platform':
         flags.negative = true;
+        break;
+      case 'install':
+      case 'download':
+        flags.install = true;
         break;
       default:
         invalid.push(token);
@@ -1129,6 +1139,88 @@ async function runNegative(params: DockTestParams, counters: TestCounters): Prom
   record(counters, allOk, false);
 }
 
+// ── 安装套件（GitCode 目录增量通道）─────────────────────────────────────────
+
+const INSTALL_EN_NAME: string = 'Qwen4-35B-A3B';
+const INSTALL_MODEL_ID: string = '6b28f4604c68e63de5493efd';
+
+async function runInstallSuite(params: DockTestParams, counters: TestCounters): Promise<void> {
+  const variants: GitCodeDirVariant[] = gitCodeDirVariantsForModel(INSTALL_EN_NAME);
+  let chosen: GitCodeDirVariant | undefined = undefined;
+  const filter: string = params.modelFilter.toLowerCase();
+  for (const variant of variants) {
+    if (filter.length === 0 || variant.dirVersion.toLowerCase().indexOf(filter) >= 0) {
+      chosen = variant;
+      break;
+    }
+  }
+  if (chosen === undefined) {
+    logEvent('install', [fBool('pass', false), fStr('error', '未找到匹配的 GitCode 目录版本')]);
+    record(counters, false, false);
+    return;
+  }
+  const rowId: string = gitCodeVersionedId(INSTALL_MODEL_ID, chosen.dirVersion);
+  const item: MarketModelItem = {
+    id: rowId,
+    name: INSTALL_EN_NAME,
+    enName: INSTALL_EN_NAME,
+    description: '',
+    license: '',
+    downloads: 0,
+    favors: 0,
+    views: 0,
+    updateTime: '',
+    organization: '',
+    categories: [],
+    repository: 'https://gitcode.com/openharmony-models/' + INSTALL_EN_NAME,
+    files: [],
+    filesLoading: false,
+    filesLoaded: false
+  };
+  logEvent('install_begin', [
+    fStr('version', chosen.dirVersion),
+    fStr('url', chosen.dirUrl),
+    fStr('id', rowId)
+  ]);
+  let lastPct: number = -10;
+  const listener = (task: DownloadTask): void => {
+    if (task.id !== rowId) {
+      return;
+    }
+    const pct: number = task.totalBytes > 0 ? Math.floor(task.downloadedBytes * 100 / task.totalBytes) : 0;
+    if (pct >= lastPct + 5 || task.state !== 'running') {
+      lastPct = pct;
+      logEvent('install_progress', [
+        fNum('percent', pct),
+        fNum('downloaded', task.downloadedBytes),
+        fNum('total', task.totalBytes),
+        fStr('state', task.state),
+        fStr('file', task.fileName, 200)
+      ]);
+    }
+  };
+  downloadManager.subscribe(listener);
+  try {
+    const entry: ModelEntry = await downloadManager.installFromDir(item, chosen.dirUrl, chosen.dirVersion, null, null);
+    logEvent('install', [
+      fBool('pass', true),
+      fStr('id', entry.id),
+      fStr('name', entry.name),
+      fStr('dir', entry.dir),
+      fStr('prefill', entry.prefillOmc),
+      fStr('decode', entry.decodeOmc),
+      fStr('meta', entry.metaJson),
+      fNum('size', entry.size)
+    ]);
+    record(counters, true, false);
+  } catch (err) {
+    logEvent('install', [fBool('pass', false), fStr('error', errorText(err as Object), 500)]);
+    record(counters, false, false);
+  } finally {
+    downloadManager.unsubscribe(listener);
+  }
+}
+
 // ── 入口 ────────────────────────────────────────────────────────────────────
 
 /** EntryAbility 使用的门面（与项目其他 service 单例风格一致） */
@@ -1177,6 +1269,14 @@ export async function runDockTest(context: common.Context, want: Want): Promise<
         fNum('skipped', counters.skipped)
       ]);
       return;
+    }
+    if (flags.install) {
+      await runInstallSuite(params, counters);
+      try {
+        await modelStore.init(context);
+      } catch (err) {
+        logEvent('init', [fBool('ok', false), fStr('error', errorText(err as Object), 400)]);
+      }
     }
     const allEntries: ModelEntry[] = modelStore.list().slice();
     logScan(allEntries);

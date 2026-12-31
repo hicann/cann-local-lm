@@ -30,7 +30,7 @@ export default class EntryAbility extends UIAbility {
   private testRunning: boolean = false;
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
-    if (DEBUG && DockTest.requested(want)) {
+    if (DockTest.requested(want)) {
       this.testMode = true;
       this.startDockTest(want);
       return;
@@ -48,7 +48,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
-    if (DEBUG && DockTest.requested(want)) {
+    if (DockTest.requested(want)) {
       this.testMode = true;
       this.startDockTest(want);
       return;

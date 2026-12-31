@@ -129,3 +129,7 @@ tmp_docs
 .venv/
 build/
 deps/
+
+# CI 构建临时目录（CLT overlay / 签名材料 / 依赖缓存，绝不入库）
+.ci-clt/
+.ci-signing/

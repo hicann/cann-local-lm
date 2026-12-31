@@ -1,0 +1,105 @@
+name: App-build
+
+concurrency:
+  max: 5
+  exceed-action: QUEUE
+  enable: true
+  preemption:
+    enable: true
+    events: [mr_id]
+
+# 触发：只认 app-v* tag 推送（push 分支不触发）；手动调试用 dispatch（默认 feat/qwen4-support）。
+# tag 打在 feat/qwen4-support 的提交上，checkout 的就是该 tag 指向的分支提交。
+on:
+  push:
+    tags: [ 'app-v*' ]
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: 'Branch, tag or commit to build'
+        required: false
+        default: 'feat/qwen4-support'
+        type: string
+      probe_only:
+        description: 'Only inspect the build environment'
+        required: false
+        default: 'false'
+        type: string
+      build_mode:
+        description: 'App build mode: debug or release'
+        required: false
+        default: 'release'
+        type: string
+      signing_mode:
+        description: 'Release signing mode: none, test, partner or secrets'
+        required: false
+        default: 'secrets'
+        type: string
+      pack_key:
+        description: 'packOptions key: appWithSignedPkg or installerMode'
+        required: false
+        default: 'appWithSignedPkg'
+        type: string
+
+jobs:
+  JOB_app_build:
+    permissions:
+      repository: read
+      id-token: write
+    name: Build_App
+    runs-on: ['self-hosted', 'arch=x64', 'spec=xlarge']
+    container:
+      image: swr.cn-north-4.myhuaweicloud.com/ci_cann/ubuntu24.04_x86_ndk:repo_20261023074923
+    steps:
+      -
+        name: Checkout
+        identifier: process_checkout
+        uses: checkout
+        with:
+          ref: ${{ inputs.source_ref || atomgit.ref }}
+          token: ${{ secrets.GIT_TOKEN }}
+      -
+        name: oidc_auth
+        if: ${{ inputs.probe_only != 'true' }}
+        uses: huaweicloud-oidc-auth
+        with:
+          audience: ${{ secrets.audience }}
+          agency_urn: ${{ secrets.agency_urn }}
+          provider_urn: ${{ secrets.provider_urn }}
+          region: cn-north-4
+          duration: 3600
+      -
+        name: build_app
+        identifier: build_app
+        env:
+          TAG_NAME: ${{ atomgit.ref_name }}
+          PACK_KEY: ${{ inputs.pack_key }}
+          APP_SIGN_CERT_BASE64: ${{ secrets.APP_SIGN_CERT_BASE64 }}
+          APP_SIGN_PROFILE_BASE64: ${{ secrets.APP_SIGN_PROFILE_BASE64 }}
+          APP_SIGN_STORE_BASE64: ${{ secrets.APP_SIGN_STORE_BASE64 }}
+          APP_SIGN_KEY_ALIAS: ${{ secrets.APP_SIGN_KEY_ALIAS }}
+          APP_SIGN_KEY_PASSWORD: ${{ secrets.APP_SIGN_KEY_PASSWORD }}
+          APP_SIGN_STORE_PASSWORD: ${{ secrets.APP_SIGN_STORE_PASSWORD }}
+        run: |
+          set -e
+          WORKSPACE="${{ steps.process_checkout.outputs.path }}"
+          MODE="${{ inputs.build_mode }}"; [ -n "$MODE" ] || MODE=release
+          # tag 触发时 inputs 为空：默认 secrets（证书来自仓库 Secrets，不依赖 ci/signing/）。
+          SIGN="${{ inputs.signing_mode }}"; [ -n "$SIGN" ] || SIGN=secrets
+          if [ "${{ inputs.probe_only }}" = "true" ]; then
+            bash "$WORKSPACE/.gitcode/scripts/build_app.sh" --probe --workspace "$WORKSPACE"
+          else
+            bash "$WORKSPACE/.gitcode/scripts/build_app.sh" \
+              --workspace "$WORKSPACE" \
+              --mode "$MODE" \
+              --signing "$SIGN"
+          fi
+      -
+        name: upload_app_artifacts
+        if: ${{ inputs.probe_only != 'true' }}
+        uses: obs-upload
+        with:
+          endpoint: "https://obs.cn-north-4.myhuaweicloud.com"
+          bucket: "ascend-ci"
+          artifact-path: "${{ steps.process_checkout.outputs.path }}/build_out/modeldock-app-artifacts.tar.gz"
+          object-prefix: "${{ vars.ORG_NAME }}/${{ atomgit.event.repository.name }}/ci/app/${{ atomgit.ref_name }}/${{ atomgit.workflow_run_id }}/"

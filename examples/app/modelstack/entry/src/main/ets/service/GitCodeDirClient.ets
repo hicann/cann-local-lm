@@ -25,6 +25,7 @@ import {
   isSha256Hex, manifestFromTreeItems, parseGitCodeLfsBatch, parseGitCodeTreePage,
   parseManifestSha256, planGitCodeIncremental, treeStatsFromItems
 } from '../model/GitCodeDir';
+import { util } from '@kit.ArkTS';
 import { LogService } from './LogService';
 
 const TAG: string = 'GitCodeDir';
@@ -402,12 +403,13 @@ export class GitCodeDirClient {
             method: http.RequestMethod.GET,
             connectTimeout: CONNECT_TIMEOUT_MS,
             readTimeout: 30000,
-            expectDataType: http.HttpDataType.STRING
+            expectDataType: http.HttpDataType.ARRAY_BUFFER
           });
           if (response.responseCode !== 200) {
             throw new Error(`拉取模型清单失败：HTTP ${response.responseCode}`);
           }
-          const text: string = response.result as string;
+          const decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
+          const text: string = decoder.decodeToString(new Uint8Array(response.result as ArrayBuffer));
           // 校验确实是可解析的 SHA-256 清单，避免把 200 的错误页当成清单
           if (parseManifestSha256(text).length > 0) {
             return text;

@@ -907,6 +907,43 @@ bool DetectMetaJsonIsQwen4(const std::string& metaJsonPath)
     }
 }
 
+bool DetectMetaJsonIsQwen4V70(const std::string& metaJsonPath)
+{
+    if (metaJsonPath.empty()) {
+        return false;
+    }
+    std::string text;
+    if (!ReadTextFileLimited(metaJsonPath, 512U * 1024U, text)) {
+        return false;
+    }
+    try {
+        const json meta = json::parse(text);
+        if (!meta.is_object()) {
+            return false;
+        }
+        const auto mc_it = meta.find("model_config");
+        if (mc_it == meta.end() || !mc_it->is_object()) {
+            return false;
+        }
+        const auto& mc = *mc_it;
+        if (mc.contains("v70_config") && mc["v70_config"].is_object()) {
+            return true;
+        }
+        if (mc.contains("v68_config") && mc["v68_config"].is_object()) {
+            return true;
+        }
+        if (mc.contains("model_type") && mc["model_type"].is_string()) {
+            const std::string mt = ToLowerAscii(mc["model_type"].get<std::string>());
+            if (mt == "qwen4_v70" || mt == "qwen4_v68" || mt == "qwen4_full41" || mt == "qwen4_dflash2") {
+                return true;
+            }
+        }
+        return false;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
 bool IsQwen4VisionInputBytes(size_t inputBytes)
 {
     return inputBytes > 0 && inputBytes != kMiniCpmVisionInputBytes && (inputBytes % kQwen4PatchBytes) == 0;
@@ -3484,11 +3521,13 @@ std::string DoLoadModel(const std::string& cfgText)
     model->metaJson = parsed.metaJson;
     model->visionOmc = parsed.visionOmc;
     model->visionWeight = parsed.visionWeight;
+    const bool qwen4V70Model = DetectMetaJsonIsQwen4V70(parsed.metaJson);
     SetPhase(EnginePhase::kScan);
     const int64_t scanStarted = NowMs();
-    const OmcScanResult scan = parsed.prefillOmc.empty() ? OmcScanResult{} : ScanOmcFile(parsed.prefillOmc);
+    const OmcScanResult scan = (qwen4V70Model || parsed.prefillOmc.empty())
+        ? OmcScanResult{} : ScanOmcFile(parsed.prefillOmc);
     const int64_t scanMs = NowMs() - scanStarted;
-    if (scan.clearlyIncompatible()) {
+    if (!qwen4V70Model && scan.clearlyIncompatible()) {
         return FailResult("模型缺少 cann-local-lm 约定的 KV 工位命名（past_key_in<layer>），非本引擎导出格式");
     }
     SetPhase(EnginePhase::kMap);

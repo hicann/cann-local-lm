@@ -161,9 +161,14 @@ public:
           llmPle_("CANN_LLM_PLE_DIR"),
           lmPle_("CANN_LM_PLE_DIR"),
           lmMtp3_("CANN_LM_MTP3"),
-          llmMtp3_("CANN_LLM_MTP3")
+          llmMtp3_("CANN_LLM_MTP3"),
+          verifyBackend_("CANN_LM_VERIFY_BACKEND")
     {
         const std::string modelDir = DirNameOf(prefillOmc);
+        if (!modelDir.empty() && IsReadableFile(modelDir + "/verify_s4.omc") &&
+            IsReadableFile(modelDir + "/mega_verify_s4.omc") && !verifyBackend_.HadPrev()) {
+            verifyBackend_.SetIfDifferent("graph");
+        }
         std::string pleDir;
         if (!modelDir.empty()) {
             if (IsReadableFile(modelDir + "/ple_meta.json")) {
@@ -196,6 +201,7 @@ private:
     ScopedEnvVar lmPle_;
     ScopedEnvVar lmMtp3_;
     ScopedEnvVar llmMtp3_;
+    ScopedEnvVar verifyBackend_;
 };
 
 // ── 类型安全的 JSON 字段提取（缺省或 null 回落默认值，类型不匹配返回明确错误）──

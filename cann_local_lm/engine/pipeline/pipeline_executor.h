@@ -45,7 +45,7 @@ namespace cann_local_lm::engine {
 // ── Pipeline 类型枚举（工厂选择派生 pipeline）──────────────────────────────
 // 当前唯一：Autoregressive（Prefill/Decode 两阶段 + Continuous Batching）；
 // 未来其他 pipeline（非自回归等）经 PipelineExecutorBase 派生 + 工厂生成。
-enum class PipelineType { Autoregressive /*, ...future */ };
+enum class PipelineType { Autoregressive, Qwen4Full41 /*, ...future */ };
 
 /// L2 编排骨架的抽象基类（C6 PIMPL impl 的多态根，约束 #3）。
 /// 转发上半公开 API impl；EngineExecutor::Impl 经 PipelineExecutorFactory 持有

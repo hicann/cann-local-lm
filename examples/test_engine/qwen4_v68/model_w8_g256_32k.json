@@ -1,0 +1,41 @@
+{
+  "model_config": {
+    "model_type": "qwen4_v70",
+    "max_io_tokens": 36864,
+    "pad_token_id": 248044,
+    "v70_config": {
+      "weight_format": "w8_g256",
+      "decode_mode": "b8_selector",
+      "sparse_qsa": "off",
+      "base_dir": "/data/local/tmp/qwen4_v70",
+      "omc_dir": "/data/local/tmp/qwen4_v70/omc_v70_32k",
+      "decode_omc": "/data/local/tmp/qwen4_v70/omc_v70_32k/dec70_full41_s1_s8_32k.omc",
+      "dflash2_omc": "/data/local/tmp/qwen4_v70/omc_v70_32k/dec70_df2_5l_32k.omc",
+      "pf70_hc_ap_omc": "/data/local/tmp/qwen4_v70/omc_v70_32k/pf70_hc_ap_32k.omc",
+      "pf70_gdn_ao_omc": "/data/local/tmp/qwen4_v70/omc_v70_32k/pf70_gdn_ao_32k.omc",
+      "pf70_qsa_ao_omc": "/data/local/tmp/qwen4_v70/omc_v70_32k/pf70_qsa_ao_32k.omc",
+      "pf70_ffn_moe_omc": "/data/local/tmp/qwen4_v70/omc_v70_32k/pf70_ffn_moe_32k.omc",
+      "pf70_df2_ctx_omc": "/data/local/tmp/qwen4_v70/omc_v70_32k/pf70_df2_ctx_32k.omc",
+      "pf70_outhc_lm_omc": "/data/local/tmp/qwen4_v70/omc_v70_32k/pf70_outhc_lm.omc",
+      "dflash2_weight_dir": "/data/local/tmp/qwen4_v70",
+      "sparse_indexer_path": "/data/local/tmp/qwen4_v70/ar_sparse_indexer.bin",
+      "cpu_moe_pct": 0,
+      "cpu_moe_workers": 8,
+      "macro_cap": 4096,
+      "enable_layer_major2": true
+    }
+  },
+  "tokenizer_config": {
+    "tokenizer_file": "/data/local/tmp/qwen4_v70/tokenizer.json",
+    "eos_token_id": 248046,
+    "bos_token_id": -1,
+    "pad_token_id": 248044,
+    "add_bos": false,
+    "add_eos": false,
+    "special_tokens": {
+      "<|endoftext|>": 248044,
+      "<|im_start|>": 248045,
+      "<|im_end|>": 248046
+    }
+  }
+}

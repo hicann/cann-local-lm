@@ -1,0 +1,21 @@
+{
+  "tokenizer_type": "Qwen",
+  "tokenizer_path": "/data/local/tmp/qwen4_v70/tokenizer.json",
+  "model_path_prefill": "/data/local/tmp/qwen4_v70/omc_v70_32k/pf70_hc_ap_32k.omc",
+  "model_path_decode": "/data/local/tmp/qwen4_v70/omc_v70_32k/dec70_full41_s1_s8_32k.omc",
+  "model_meta_config": "/data/local/tmp/qwen4_v70/model_w3_g128_32k.json",
+  "model_weight_dir_prefill": "/data/local/tmp/qwen4_v70/t00_w3_g128_v70",
+  "model_weight_dir_decode": "/data/local/tmp/qwen4_v70/t00_w3_g128_v70",
+  "sentences": [
+    {
+      "prompt": "The capital of France is",
+      "seed": 99,
+      "topK": 1,
+      "topP": 1.0,
+      "temperature": 1.0,
+      "maxGenTokens": 128,
+      "repetitionPenalty": 1.0,
+      "stopSeq": ["<|endoftext|>", "<|im_end|>"]
+    }
+  ]
+}

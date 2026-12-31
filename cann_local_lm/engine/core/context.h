@@ -19,6 +19,7 @@ namespace cann_local_lm::engine {
 
 class ContextImpl;                    // internal, forward declare（不对用户暴露）
 class AutoregressivePipelineExecutor; // internal, forward declare（friend 访问）
+class Qwen4Full41PipelineExecutor;    // internal, forward declare（friend 访问）
 
 /// Context 标识。用于多会话切换、状态查询、Context 级 cancel（需求 #5 / #3）。对外 API。
 struct ContextId {
@@ -52,6 +53,7 @@ public:
 private:
     friend class EngineExecutor;
     friend class AutoregressivePipelineExecutor;
+    friend class Qwen4Full41PipelineExecutor;
     std::shared_ptr<ContextImpl> impl_; // 可为空
     explicit Context(std::shared_ptr<ContextImpl>);
 

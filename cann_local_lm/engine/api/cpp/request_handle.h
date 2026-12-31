@@ -21,6 +21,7 @@ namespace cann_local_lm::engine {
 
 class RequestImpl;                    // internal, forward declare（不对用户暴露）
 class AutoregressivePipelineExecutor; // internal, forward declare（friend 访问）
+class Qwen4Full41PipelineExecutor;    // internal, forward declare（friend 访问）
 
 /// 请求状态枚举（对外 API）。GetStatus 返回值。
 enum class RequestStatus {
@@ -77,6 +78,7 @@ public:
 private:
     friend class EngineExecutor;
     friend class AutoregressivePipelineExecutor;
+    friend class Qwen4Full41PipelineExecutor;
     std::shared_ptr<RequestImpl> impl_; // RequestImpl internal, forward declared
     explicit RequestHandle(std::shared_ptr<RequestImpl>);
 };

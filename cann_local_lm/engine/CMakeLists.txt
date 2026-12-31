@@ -72,6 +72,15 @@ set(CANN_LM_ENGINE_SRCS
     pipeline/ple_embedding_table.cpp
     pipeline/scheduler.cpp
 )
+if(OHOS OR OHOS_PLATFORM OR CMAKE_SYSTEM_NAME STREQUAL "OHOS")
+    list(APPEND CANN_LM_ENGINE_SRCS
+        qwen4/decode_v70/dec70_runtime.cpp
+        qwen4/session_v70/qwen4_session_ohos.cpp
+        qwen4/qwen4_v68_runner.cpp
+        qwen4/qwen4_pipeline.cpp
+    )
+    set(CANN_LM_BUILD_QWEN4_V68 ON)
+endif()
 
 if(CANN_LM_ENGINE_BACKEND STREQUAL "CANN_KIT")
     list(APPEND CANN_LM_ENGINE_SRCS api/c/vision_api.cpp)
@@ -97,9 +106,18 @@ target_link_libraries(cann_lm_engine PRIVATE nlohmann_json::nlohmann_json)
 # backend 通路：工厂/设备模型/张量的具体实现（含 hiai_acl shim 依赖，PUBLIC 传递给测试/冒烟目标）
 target_link_libraries(cann_lm_engine PUBLIC cann_backend ${CMAKE_DL_LIBS})
 target_compile_definitions(cann_lm_engine PRIVATE $<$<STREQUAL:${CANN_LM_ENGINE_BACKEND},CANN_KIT>:CANN_LM_ENGINE_HAS_VISION_EXECUTOR>)
-# OHOS 交叉编译时链接 hilog NDK 库(提供 OH_LOG_Print);host 构建不链接
+if(CANN_LM_BUILD_QWEN4_V68)
+    target_compile_definitions(cann_lm_engine PRIVATE CANN_LM_ENABLE_QWEN4_V68)
+    set_source_files_properties(
+        qwen4/decode_v70/dec70_runtime.cpp
+        qwen4/session_v70/qwen4_session_ohos.cpp
+        qwen4/qwen4_v68_runner.cpp
+        qwen4/qwen4_pipeline.cpp
+        PROPERTIES COMPILE_OPTIONS "-O3;-march=armv8.2-a+fp16+dotprod;-fexceptions;-ffp-contract=off;-Wno-pedantic")
+endif()
+# OHOS 交叉编译时链接 hilog / neural_network_core / ohcrypto NDK 库; host 构建不链接
 if(OHOS OR OHOS_PLATFORM OR CMAKE_SYSTEM_NAME STREQUAL "OHOS")
-    target_link_libraries(cann_lm_engine PUBLIC hilog_ndk.z)
+    target_link_libraries(cann_lm_engine PUBLIC hilog_ndk.z neural_network_core ohcrypto)
 endif()
 
 target_compile_options(cann_lm_engine PRIVATE
@@ -119,6 +137,9 @@ if(NOT CMAKE_CROSSCOMPILING)
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(cann_lm_engine_shared PRIVATE cann_backend nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
     target_compile_definitions(cann_lm_engine_shared PRIVATE $<$<STREQUAL:${CANN_LM_ENGINE_BACKEND},CANN_KIT>:CANN_LM_ENGINE_HAS_VISION_EXECUTOR>)
+    if(CANN_LM_BUILD_QWEN4_V68)
+        target_compile_definitions(cann_lm_engine_shared PRIVATE CANN_LM_ENABLE_QWEN4_V68)
+    endif()
     target_compile_options(cann_lm_engine_shared PRIVATE -Wall -Wextra -Wpedantic)
     set_target_properties(cann_lm_engine_shared PROPERTIES
         OUTPUT_NAME cann_lm_engine

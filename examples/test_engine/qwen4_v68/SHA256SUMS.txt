@@ -1,0 +1,88 @@
+# Verified SHA-256 Checksums for Qwen4-35B-A3B v70 (edgemoe-real-mobile@v0.2.0 tag 9c89e77, runtime 0e950fb, KirinX90 / dav-l300)
+# Updated on 2026-12-31 from official v0.2.0 4-tier silicon acceptance on HUAWEI HAD-W32 (32 GB) & HAD-W24 (24 GB)
+# Model Distribution:
+#   - OpenHarmony Models: openharmony-models/Qwen4-35B-A3B -> Qwen4-35B-A3B-X90-EdgeMoE-v0.2.0-20261231
+#   - ModelScope:         AgentInfer/Qwen4_35B_A3B-TAP-LowIO-v2-AW4-KirinX90-v0.2.0
+
+# === 1. v0.2.0 AscendC Kernel Sources & ISA Headers (cann_local_lm/converter/qwen4_v68/kernels/) ===
+e80e4bb938dbe0ed05ae91b167b4662b6a0dab8c5096b4653bf6fb4098f0d8ed  cann_local_lm/converter/qwen4_v68/kernels/dec70_full41_s1_s8.cpp
+7920d488b69dce2e63db772cf9c3ab398d2140b27f70cfa4e1de187c9186e8c8  cann_local_lm/converter/qwen4_v68/kernels/dec70_df2_5l.cpp
+9b2e305d99d9dc657b2beccbd0dd3b1ef3ff20da2a078be5683d6bf9a61f4cba  cann_local_lm/converter/qwen4_v68/kernels/ar_s1/dec70_ar_s1.cpp
+e65033a60dcef3cf765ebac670cf12f8066eba979c2a8813f9905f229fbeb574  cann_local_lm/converter/qwen4_v68/kernels/pf70_hc_ap.cpp
+33c6442fb555ab1b2b0f471f9c06d62670d7a69ac133c72789a49581107a85dd  cann_local_lm/converter/qwen4_v68/kernels/pf70_gdn_ao.cpp
+e351226ee0e55a2614c9b3ea23546ee73f6c62bc5a2e124330efeec0f93c9f77  cann_local_lm/converter/qwen4_v68/kernels/pf70_qsa_ao.cpp
+ea546cfcbe28df3c2e85fc8fab6d91057c0ef284ac4bfd9f0d68b03e0847124b  cann_local_lm/converter/qwen4_v68/kernels/pf70_ffn_moe.cpp
+41370fb89b9805e33e1a6e6e316c2892b0bd9095aa2508d6a4143f9165a7f8c1  cann_local_lm/converter/qwen4_v68/kernels/pf70_df2_ctx.cpp
+be891d6fd7a3b1ca33ca2ba1dbecd2777bffc13837935ef2b8be49163be7fc35  cann_local_lm/converter/qwen4_v68/kernels/pf70_outhc_lm.cpp
+b36b6d4e11d01c302d68810b3abde01504e5978a93afdaae1266b5802718bc46  cann_local_lm/converter/qwen4_v68/kernels/pf70_common_isa.h
+e95ec88dbf500a7d1027af0f4a29babfe7bece22f907022f5d737ccd46477261  cann_local_lm/converter/qwen4_v68/kernels/pf70_hc_isa.h
+9bb5edfa323e454ea63275d816f64dce73d0381ef14132a91ba8aeea4dd5429c  cann_local_lm/converter/qwen4_v68/kernels/pf70_m6_hc.h
+719186e22f6ae8636a2c104f4fd36cf08bd87f6f0c8f095bc067b64ae6f80d95  cann_local_lm/converter/qwen4_v68/kernels/pf70_m6_isa.h
+
+# === 2. Official v0.2.0 Unified 9-OMC Release Artifacts (256K KV4_HAD16 + AW4_B128 + W3_G128; 9/9 strict-omc 0 fail / 0 warn) ===
+c73dce78d4b8c93960f096d8271a1376c85f76a94239acec332e303a704279eb  omc/dec70_full41_s1_s8.omc   # 887,528 B (47-in Mega-OMC Target+DF2 + AW4_B128/W3_G128 + Async PLE)
+6bdcf6032729fad027fa07a0b67cf61c07697cbca371d40a3fc28bc472afac47  omc/dec70_df2_5l.omc         # 173,117 B (6-in 5L DFlash2 G2 W4G128 Turbo fused LM)
+39f2b22472a69a34124bd5f6ab978b3d01316b6fb62dce58c6bbb3482bc7212f  omc/dec70_ar_s1.omc          # 458,469 B (44-in Standalone pure AR S=1 + Wave-B Async PLE)
+975e226e945714645cba96e8ea230d7d4c5c8d3630ec43655d2eaf25e56e4bd4  omc/pf70_hc_ap.omc           # 259,232 B (Prefill OMC 1: mHC + PLE + AW4_B128 AP)
+a67710cd7a7abd320f89eb3c9757460e3f72581f32af05e81d478a1b43a11eaa  omc/pf70_gdn_ao.omc          # 181,315 B (Prefill OMC 2: GDN WY + AW4_B128 AO)
+717a5378c4d4000fbd989f9931c1c47864f36e1ab34639a7131e900924a7a7a2  omc/pf70_qsa_ao.omc          # 405,438 B (Prefill OMC 3: FlashAttn2 QSA + 256K KV4 subMode 5/6 + AO)
+217a291c1b450eb9aa0870c7b2467a6acc8393e7369876ad10e5e0f0349d143c  omc/pf70_ffn_moe.omc         # 1,749,321 B (Prefill OMC 4: zero-M_MTE1 FFN Front + W3_G128 MoE + SharedFFN)
+6d5c4e5d918cee1fc8d4643765666ea71563b05ec7ea7b0593aa1809b2a87f2a  omc/pf70_df2_ctx.omc         # 145,907 B (Prefill OMC 5: DF2 G2 2048-slot KV ring)
+0de2ffd1ad7bc5cd64278925194c340517afadd4b50ace72da47fcc22ee90ac7  omc/pf70_outhc_lm.omc        # 69,268 B (Prefill OMC 6: OutHC + 248K LM-Head)
+
+# === 3. Official v0.2.0 DFlash2 G2 (Package::T57) + Sidecars + Tokenizer ===
+d3a4305e83255d193f9c7c6e5b924ba3dc67915a35c882ef2a021158ee3fdca3  draft/df2_g2_aw4g128_bank.bin        # 147,574,784 B
+6f351850187ff97564c4fe41c8251320ed88a70c1febaee6e197180867c2cae8  draft/df2_g2_fp32_aux.bin            # 431,104 B
+48a5971ce1f42aa8bc307dfea1e2fa1b984feb75b0255c0351792bf07e99bb06  draft/df2_g2_selector_q8.bin         # 129,126,464 B
+06e7af11c713886b6e9f3c0340593765cb65b4685c347e557ed4f0454a286fcc  draft/df2_g2_manifest.json           # 11,289 B
+76ae7ee596971c7f8a18e90c0a267d6366e12f201d2cefd0f4344148a289c92b  sidecars/ar_embed_f16.bin            # 1,017,118,720 B
+8006547aa282019e8ffd6c7c8ff5be1f84de1bd6a1c685352e32b5e77edbc1fe  sidecars/ar_ple_fp8_index_device.json # 37,375 B
+255ce54f49cadf8b34c2fb28c33b20ad2ad14bce1c74e5c224534a298fbfe38c  sidecars/ar_ple_meta.bin             # 304 B
+16b9a757aa41ae6d3f93ed356a9d72dc3ab9e5682e9b6423098ce1366a5233c0  sidecars/ar_vocab.bin                # 2,340,412 B
+acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e  ple_tokenizer/tokenizer.json         # 13,305,274 B
+
+# === 4. Official v0.2.0 TAP Low-IO v2 FlexAda AW4_B128 + W3_G128_MTAIL Banks (TOC v7, 13.57 GiB) ===
+616812a995318e6e15c959df4bceef1168a0bce95b22862998cdb2f9524c579f  weights/ar_toc.bin                   # 6,144 B (TOC v7)
+d5eaf46ea18a2d9fe2f66b8ce2deb948c6d0c2efeca895dc142e4bee63e3e98b  weights/ar_sparse_indexer.bin        # 15,861,824 B
+da544afdb61ad7c96901032eebd10f0ce581713aa4a1386da34cc6d3cadb4e52  weights/tap_lowio_v2_aw4_manifest.json # 2,252 B
+1f8982bb922d182c8e531b0ffdd09db8b585ef88db2c89ed40061ef5cc9583a6  weights/ar_bank_00.bin               # 357,733,120 B
+68d714f96fccaa69168c7106c793ffd40b4f03140e57bee00a09b4161239395b  weights/ar_bank_01.bin               # 357,733,120 B
+9064bf078b0db3168fe959c278aaf3f28552e144136d14d3588240fbffe5d606  weights/ar_bank_02.bin               # 357,733,120 B
+2429319938d19c9d0097b80f7cfed0ed6d2820986589154f453cdf59c1f4b332  weights/ar_bank_03.bin               # 375,363,584 B
+770513fc04f30daf1c0bbdb92b3d08606b7e3c1027059a339e285389d4436518  weights/ar_bank_04.bin               # 357,733,120 B
+fb8d0617ada8cc7af434b2b9d08c42c9155e0a01e6b6805847b741075ba652db  weights/ar_bank_05.bin               # 357,733,120 B
+fb161c7c8dcf90531d5c7e6c6ff23e9a3ee86a62307084fd37bb42b25b597acf  weights/ar_bank_06.bin               # 357,733,120 B
+10cdfa08ad20635062b6daa7497531d041b9f8b3f0d6d37df391ca1de845ef47  weights/ar_bank_07.bin               # 353,998,848 B
+94c941343481e47a007611db5b615dd3166c3eeb4626352a0f9a380b464b3cf3  weights/ar_bank_08.bin               # 357,733,120 B
+b8f5b61555c52c329510d362ddcde3dd8712fa4ff9a9d64334e812a23045865f  weights/ar_bank_09.bin               # 357,733,120 B
+ae148714f6e2bbe7302893b7a665c68fb6c8ade7ce8ac90b7ee10a867de8b72c  weights/ar_bank_10.bin               # 357,733,120 B
+ecba4cc522267543ef74121900c916a9e6b1878368103b10b834cdbe7f25bada  weights/ar_bank_11.bin               # 353,998,848 B
+b70cd30fad4e787d20f71849e4e7644c353f56355d5e07a920c01947e3bf9c7e  weights/ar_bank_12.bin               # 357,733,120 B
+e9a111f34515c43080d4f0aa3a7234a909a2e5d5089055f685706342e47d0783  weights/ar_bank_13.bin               # 357,733,120 B
+28e7e17973087da714e007bc946360886bce98f525538d4afe5c833a748af583  weights/ar_bank_14.bin               # 357,733,120 B
+2efca209217a825ad73d934a97d249bf5a54ffd1d665f5119679738eef684bde  weights/ar_bank_15.bin               # 353,998,848 B
+dadffa8b9692eb3bbd6efde0fe5a4fa3ec80667c78800ca6c86be7d520bab88f  weights/ar_bank_16.bin               # 357,733,120 B
+bba7b69c22e2b4e0ffba76629843c7ab2252909292109ca4369136ff0d23e158  weights/ar_bank_17.bin               # 357,733,120 B
+3e624c462fe0f028fe2f262b35befe78a68a2ad21f849a2876a3618fd1dd98c8  weights/ar_bank_18.bin               # 357,733,120 B
+f81f7fc6ec89a35747056afc459e79d6c73224df734c57d68bdcb5a36f401fe6  weights/ar_bank_19.bin               # 353,998,848 B
+ea5edeb48aeaeb612fca55a23c79e992874cacdb3c5f41fa1f18488275c5a6d8  weights/ar_bank_20.bin               # 357,733,120 B
+f1b1367e42dc495a80e7b400933b6cd3094967287c2be6272abfaf51337c4970  weights/ar_bank_21.bin               # 357,733,120 B
+798bc03489720a84a2a2d906b1419eb3472c7651909c4cfd74eabdd4ff1d17bb  weights/ar_bank_22.bin               # 357,733,120 B
+69ba15aec4ec148f42a9a0105bf725892758072a672fcfc450f361502a832943  weights/ar_bank_23.bin               # 353,998,848 B
+4ad1c4b891969481c16b34e6df858bb18e7520a67680b5c83d2a3f059aa7a383  weights/ar_bank_24.bin               # 357,733,120 B
+068600811a3d7cfe4d530c85feb1946e48f6337c5c3b4ba8179d78706ad83de8  weights/ar_bank_25.bin               # 357,733,120 B
+7beae3a086a95dc0367441ba63050f3e32cf807d1f6d8977f3e43663c0cc80ff  weights/ar_bank_26.bin               # 357,733,120 B
+dd26bf8bbaeaa235f4736edb5b5c80f14b3ee3db319058657eca03eddc76a0d3  weights/ar_bank_27.bin               # 353,998,848 B
+2f4e844a99096cedffc17adc2b51b2e1d1fd1706213ff149699bafcaeda61838  weights/ar_bank_28.bin               # 357,733,120 B
+0839ce763351ac3319bbbe594dbf1edd3f2cb3d82940d2a1196314687783f927  weights/ar_bank_29.bin               # 357,733,120 B
+b3d3e7626e4b81ddd3cec040f879d67fda80fd8ff171ed66982397e88c0d86de  weights/ar_bank_30.bin               # 357,733,120 B
+303d73651b806623032fd57345ccde85ad8cdc7ee8d18d61d9d48eaec6874847  weights/ar_bank_31.bin               # 353,998,848 B
+8580d6c05da293d82e27fbf0af5e4c96ead75448605e951e6b40299fc9f5ee4e  weights/ar_bank_32.bin               # 357,733,120 B
+c10812bb210bf07de8525a8ea3d879d6e8f1af5e2d2a08d40595fd68469ced12  weights/ar_bank_33.bin               # 357,733,120 B
+f387ee93511d18a4642f84f4f4a6ff4af77af5b9b7dd2688a7cb2b122189672e  weights/ar_bank_34.bin               # 357,733,120 B
+0afe626c9bcee1be2a547c054d8054c8dfe04abe129d052b70d2765d4afecaca  weights/ar_bank_35.bin               # 353,998,848 B
+0a79adc6d4a569fd5a685b0eade9f9fddacceb673ccbeef7f3b4b9727b76475d  weights/ar_bank_36.bin               # 357,733,120 B
+cec06f3c0a2ace0681a75b5527917a05f462b589f07b4aac5de5c1a4db607dfa  weights/ar_bank_37.bin               # 357,733,120 B
+21e00a1d63f96cd95b3c68505b334a1d4bd74a2f35534eb86e3a2400e4ba2ed0  weights/ar_bank_38.bin               # 357,733,120 B
+6a77f567cfba9870f06823582b58f7d2436b13e90824ec5ba8648891ce0f69fe  weights/ar_bank_39.bin               # 353,998,848 B
+18d9f348ecb600c7f93037931162be60083b1b4c561d4da5b89d3a6872d3fb29  weights/ar_bank_40.bin               # 266,485,760 B

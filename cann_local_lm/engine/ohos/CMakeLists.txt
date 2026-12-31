@@ -80,6 +80,10 @@ set(ENGINE_SRC
     ${_E}/pipeline/megakernel_verify_runner.cpp
     ${_E}/pipeline/ple_embedding_table.cpp
     ${_E}/pipeline/scheduler.cpp
+    ${_E}/qwen4/decode_v70/dec70_runtime.cpp
+    ${_E}/qwen4/session_v70/qwen4_session_ohos.cpp
+    ${_E}/qwen4/qwen4_v68_runner.cpp
+    ${_E}/qwen4/qwen4_pipeline.cpp
 )
 
 # ── SHARED 库 ───────────────────────────────────────────────────────────────
@@ -111,9 +115,15 @@ else()
 endif()
 find_package(nlohmann_json REQUIRED)
 target_include_directories(cann_lm_engine PUBLIC ${_E})
-target_link_libraries(cann_lm_engine PUBLIC cann_backend hilog_ndk.z nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
+target_link_libraries(cann_lm_engine PUBLIC cann_backend hilog_ndk.z neural_network_core ohcrypto nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
 target_compile_options(cann_lm_engine PRIVATE -Wall -Wextra -Wpedantic)
-target_compile_definitions(cann_lm_engine PRIVATE CANN_LM_ENGINE_HAS_VISION_EXECUTOR)
+target_compile_definitions(cann_lm_engine PRIVATE CANN_LM_ENGINE_HAS_VISION_EXECUTOR CANN_LM_ENABLE_QWEN4_V68)
+set_source_files_properties(
+    ${_E}/qwen4/decode_v70/dec70_runtime.cpp
+    ${_E}/qwen4/session_v70/qwen4_session_ohos.cpp
+    ${_E}/qwen4/qwen4_v68_runner.cpp
+    ${_E}/qwen4/qwen4_pipeline.cpp
+    PROPERTIES COMPILE_OPTIONS "-O3;-march=armv8.2-a+fp16+dotprod;-fexceptions;-ffp-contract=off;-Wno-pedantic")
 
 # SONAME: 让 bbit/api_smoke 等 NEEDED 记 libcann_lm_engine.so 而非绝对路径
 target_link_options(cann_lm_engine PRIVATE "-Wl,-soname,libcann_lm_engine.so")

@@ -11,9 +11,61 @@
 #include "pipeline/pipeline_executor.h"
 #include "infra/log.h"
 
+#include <nlohmann/json.hpp>
+
+#include <fstream>
+#include <sstream>
 #include <utility>
 
 namespace cann_local_lm::engine {
+
+namespace {
+std::string ReadMetaSource(const ArtifactSource& src)
+{
+    if (src.data.data != nullptr && src.data.size > 0) {
+        return std::string(static_cast<const char*>(src.data.data), src.data.size);
+    }
+    if (!src.path.empty()) {
+        std::ifstream file(src.path, std::ios::binary);
+        if (!file)
+            return {};
+        std::ostringstream buffer;
+        buffer << file.rdbuf();
+        return buffer.str();
+    }
+    return {};
+}
+
+bool ShouldUseQwen4Full41Pipeline(const ModelArtifact& artifact)
+{
+    const std::string meta = ReadMetaSource(artifact.meta_json);
+    if (meta.empty())
+        return false;
+    try {
+        const auto doc = nlohmann::json::parse(meta);
+        const auto mc = doc.find("model_config");
+        if (mc == doc.end() || !mc->is_object())
+            return false;
+        std::string model_type;
+        const auto mt = mc->find("model_type");
+        if (mt != mc->end() && mt->is_string()) {
+            model_type = mt->get<std::string>();
+        }
+        if (model_type == "qwen4_full41" || model_type == "qwen4_v68" || model_type == "qwen4_v70" ||
+            model_type == "qwen4_dflash2") {
+            return true;
+        }
+        if (model_type == "qwen4" || model_type == "qwen4exp") {
+            const auto v70_it = mc->find("v70_config");
+            const auto v68_it = mc->find("v68_config");
+            return (v70_it != mc->end() && v70_it->is_object()) || (v68_it != mc->end() && v68_it->is_object());
+        }
+    } catch (const std::exception&) {
+        return false;
+    }
+    return false;
+}
+} // namespace
 
 class EngineExecutor::Impl {
 public:
@@ -92,7 +144,13 @@ private:
     void init_pipeline()
     {
         // D-08：组件创建与 meta_json 解析均下沉 pipeline 构造；L1 仅转发。
-        Status st = PipelineExecutorFactory::create(PipelineType::Autoregressive, artifact_, options_, &pipeline_);
+        // Coexistence routing: standard 256K Megakernel / M-RoPE Qwen4 ("model_type": "qwen4"
+        // without v68_config/v70_config) stays on AutoregressivePipelineExecutor, while
+        // Qwen4 v68/v70 DFlash2 + 8-OMC packages ("qwen4_v70"/"qwen4_v68"/"qwen4_full41"/
+        // "qwen4_dflash2" or explicit v70_config/v68_config) route to Qwen4Full41.
+        const PipelineType pipeline_type = ShouldUseQwen4Full41Pipeline(artifact_) ? PipelineType::Qwen4Full41 :
+                                                                                     PipelineType::Autoregressive;
+        Status st = PipelineExecutorFactory::create(pipeline_type, artifact_, options_, &pipeline_);
         if (!st.ok()) {
             CANN_LLM_LOGE("engine.init: pipeline create failed (st=%d)", st.code);
             init_status_ = st; // 加载失败即终止：记失败码供 InitStatus 上抛

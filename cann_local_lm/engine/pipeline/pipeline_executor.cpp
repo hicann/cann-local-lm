@@ -10,6 +10,9 @@
 #include "pipeline/cache_compatibility.h"
 #include "pipeline/pipeline_executor.h"
 #include "pipeline/ple_embedding_table.h"
+#if defined(CANN_LM_ENABLE_QWEN4_V68)
+#include "qwen4/qwen4_pipeline.h"
+#endif
 
 #include "infra/env_utils.h"
 #include "infra/log.h"
@@ -5873,6 +5876,18 @@ Status PipelineExecutorFactory::create(PipelineType type, const ModelArtifact& a
 {
     if (!out) {
         return Status::INVALID_ARGUMENT;
+    }
+    if (type == PipelineType::Qwen4Full41) {
+#if defined(CANN_LM_ENABLE_QWEN4_V68)
+        auto pipeline = std::make_unique<Qwen4Full41PipelineExecutor>(artifact, options);
+        if (!pipeline->InitStatus().ok()) {
+            return pipeline->InitStatus();
+        }
+        *out = std::move(pipeline);
+        return Status::SUCCESS;
+#else
+        return Status::INVALID_ARGUMENT;
+#endif
     }
     if (type != PipelineType::Autoregressive) {
         return Status::INVALID_ARGUMENT;

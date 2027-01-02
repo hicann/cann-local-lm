@@ -173,7 +173,7 @@ test('G-07 planGitCodeIncremental：本地一致跳过、变化/缺失下载、L
 test('G-08 配置映射：Qwen4 命中目录通道，其它模型返回空串', () => {
   const variants = gitCodeDirVariantsForModel('Qwen4-35B-A3B');
   assert.equal(gitCodeDirUrlForModel('Qwen4-35B-A3B'), variants[0].dirUrl);
-  assert.ok(variants.some((v) => v.dirUrl === GITCODE_QWEN4_DIR_URL));
+  assert.ok(variants.some((v) => v.dirVersion === 'Qwen4-35B-A3B'));
   assert.equal(gitCodeDirUrlForModel('MiniCPM5-1B'), '');
   assert.equal(gitCodeDirUrlForModel(''), '');
 });
@@ -328,9 +328,8 @@ test('G-15 下载校验规则：SHA-256 校验启用，无权威哈希时按准�
 test('G-16 版本拍平：Qwen4 两个版本各自成行，版本化 id 唯一', () => {
   const versions = gitCodeDirVersionNamesForModel('Qwen4-35B-A3B');
   assert.equal(versions.length, 2);
-  assert.equal(versions[0], 'Qwen4-35B-A3B-X90-MegaKernel-20261230');
-  assert.equal(versions[1], 'Qwen4-35B-A3B-X90-MegaKernel-20261229-1920');
-  assert.ok(versions.includes(gitCodeDirVersion(parseGitCodeDirUrl(GITCODE_QWEN4_DIR_URL))));
+  assert.equal(versions[0], 'Qwen4-35B-A3B-X90-EdgeMoE-v0.2.0-HighPerf-LowMem-20261231');
+  assert.equal(versions[1], 'Qwen4-35B-A3B');
   assert.deepEqual(gitCodeDirVersionNamesForModel('MiniCPM5-1B'), []);
   const variants = gitCodeDirVariantsForModel('Qwen4-35B-A3B');
   assert.equal(variants.length, 2);
@@ -373,6 +372,8 @@ test('G-18 清单动态发现：从目录树按命名特征识别，不硬编码
     item('MANIFEST.sha256', 'file', 3543),
     item('SHA256SUMS.txt', 'file', 2494),
     item('checksums.sha256', 'file', 4096),
+    item('dec70_ar_s1.omc.sha256', 'file', 84),     // 单产物校验不算
+    item('v0.2.0_manifest.json', 'file', 512),      // JSON 元数据不算
     item('weights.sha256', 'lfs', 1024),           // LFS 不算
     item('sub/MANIFEST.sha256', 'file', 100),       // 子目录不算
     item('huge_manifest.txt', 'file', 9 * 1024 * 1024) // 超大文件不算

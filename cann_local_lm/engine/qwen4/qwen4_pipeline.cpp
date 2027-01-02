@@ -18,11 +18,14 @@
 #endif
 
 #include <atomic>
+#include <condition_variable>
+#include <deque>
 #include <fstream>
 #include <mutex>
 #include <set>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -226,6 +229,14 @@ std::vector<int> ToIntTokens(const std::vector<TokenId>& ids) { return std::vect
 } // namespace
 
 struct Qwen4Full41PipelineExecutor::Impl {
+    struct AsyncTask {
+        Prompt prompt;
+        SamplingParams sampling_params;
+        RequestOptions request_options;
+        StreamCallback callback;
+        std::shared_ptr<RequestImpl> request;
+    };
+
     TokenizerConfig tokenizer_config;
     std::unique_ptr<TokenizerBase> tokenizer;
     std::unique_ptr<Qwen4V68Runner> runner;
@@ -239,7 +250,96 @@ struct Qwen4Full41PipelineExecutor::Impl {
     ContextId active_context{};
     uint64_t next_context_id = 1;
     std::atomic<bool> canceled{false};
+    std::weak_ptr<RequestImpl> active_request;
     bool ready = false;
+
+    std::mutex queue_mtx;
+    std::condition_variable queue_cv;
+    std::deque<AsyncTask> queue;
+    bool stop_worker = false;
+    std::thread worker;
+
+    ~Impl()
+    {
+        {
+            std::lock_guard<std::mutex> lk(queue_mtx);
+            stop_worker = true;
+            canceled.store(true, std::memory_order_release);
+            for (auto& task : queue) {
+                if (task.request) {
+                    task.request->canceled.store(true, std::memory_order_release);
+                    task.request->SetTerminal(RequestStatus::Canceled, FinishReason::Canceled);
+                }
+            }
+            queue.clear();
+        }
+        {
+            std::lock_guard<std::mutex> lk(context_mtx);
+            if (auto req = active_request.lock()) {
+                req->canceled.store(true, std::memory_order_release);
+            }
+        }
+        queue_cv.notify_all();
+        if (worker.joinable()) {
+            worker.join();
+        }
+    }
+
+    void EnsureWorkerStartedLocked()
+    {
+        if (!worker.joinable()) {
+            worker = std::thread([this] { WorkerLoop(); });
+        }
+    }
+
+    void WorkerLoop()
+    {
+        for (;;) {
+            AsyncTask task;
+            {
+                std::unique_lock<std::mutex> lk(queue_mtx);
+                queue_cv.wait(lk, [this] { return stop_worker || !queue.empty(); });
+                if (stop_worker && queue.empty()) {
+                    return;
+                }
+                task = std::move(queue.front());
+                queue.pop_front();
+            }
+            if (!task.request) {
+                continue;
+            }
+            if (task.request->canceled.load(std::memory_order_acquire)) {
+                task.request->SetTerminal(RequestStatus::Canceled, FinishReason::Canceled);
+                continue;
+            }
+            {
+                std::lock_guard<std::mutex> lk(context_mtx);
+                active_request = task.request;
+            }
+            task.request->status.store(RequestStatus::Running, std::memory_order_release);
+            Result result;
+            std::vector<TokenId> prompt_token_ids;
+            Status st = GenerateImpl(task.prompt, task.sampling_params, task.request_options, task.callback, &result,
+                                     &task.request->canceled, &prompt_token_ids);
+            {
+                std::lock_guard<std::mutex> lk(context_mtx);
+                active_request.reset();
+            }
+            {
+                std::lock_guard<std::mutex> lk(task.request->mtx);
+                task.request->prompt_ids = std::move(prompt_token_ids);
+                task.request->token_ids = std::move(result.token_ids);
+                task.request->text = std::move(result.text);
+            }
+            if (st == Status::CANCELED || task.request->canceled.load(std::memory_order_acquire)) {
+                task.request->SetTerminal(RequestStatus::Canceled, FinishReason::Canceled);
+            } else if (!st.ok()) {
+                task.request->SetTerminal(RequestStatus::Failed, FinishReason::Error);
+            } else {
+                task.request->SetTerminal(RequestStatus::Completed, result.finish_reason);
+            }
+        }
+    }
 
     Status Init(const ModelArtifact& artifact, const EngineOptions& options)
     {
@@ -346,7 +446,8 @@ struct Qwen4Full41PipelineExecutor::Impl {
     }
 
     Status GenerateImpl(const Prompt& prompt, const SamplingParams& /*sampling_params*/,
-                        const RequestOptions& request_options, const StreamCallback& callback, Result* out)
+                        const RequestOptions& request_options, const StreamCallback& callback, Result* out,
+                        std::atomic<bool>* req_cancel = nullptr, std::vector<TokenId>* prompt_ids_out = nullptr)
     {
         if (out == nullptr)
             return Status::INVALID_ARGUMENT;
@@ -359,7 +460,10 @@ struct Qwen4Full41PipelineExecutor::Impl {
                 return Status::INVALID_STATE;
             }
         }
-        canceled.store(false, std::memory_order_release);
+        std::atomic<bool>* cancel_flag = req_cancel != nullptr ? req_cancel : &canceled;
+        if (req_cancel == nullptr) {
+            canceled.store(false, std::memory_order_release);
+        }
         if (prompt.text.empty())
             return Status::INVALID_ARGUMENT;
 
@@ -393,30 +497,35 @@ struct Qwen4Full41PipelineExecutor::Impl {
         }
 
         std::vector<TokenId> generated;
+        std::vector<int> visible_tokens;
         std::vector<TokenId> prompt_token_ids(prompt_ids.begin(), prompt_ids.end());
+        if (prompt_ids_out != nullptr) {
+            *prompt_ids_out = prompt_token_ids;
+        }
         std::string stop_string_text;
         bool stop_string_hit = false;
         bool stop_token_hit = false;
 
         std::function<bool(TokenId)> on_token = [&](TokenId token) {
             generated.push_back(token);
-            std::string piece;
-            DecodeOptions piece_options;
-            piece_options.skip_special_tokens = true;
-            tokenizer->decode({static_cast<int>(token)}, piece_options, &piece);
-            if (callback)
-                callback(token, piece);
             for (TokenId stop : stop_ids) {
                 if (token == stop) {
                     stop_token_hit = true;
                     return true;
                 }
             }
+            visible_tokens.push_back(static_cast<int>(token));
+            std::string piece;
+            DecodeOptions piece_options;
+            piece_options.skip_special_tokens = false;
+            tokenizer->decode({static_cast<int>(token)}, piece_options, &piece);
+            if (callback)
+                callback(token, piece);
             if (!request_options.stop_strings.empty()) {
                 std::string full;
                 DecodeOptions full_options;
                 full_options.skip_special_tokens = false;
-                tokenizer->decode(ToIntTokens(generated), full_options, &full);
+                tokenizer->decode(visible_tokens, full_options, &full);
                 for (const auto& stop : request_options.stop_strings) {
                     if (!stop.empty() && full.size() >= stop.size() &&
                         full.compare(full.size() - stop.size(), stop.size(), stop) == 0) {
@@ -430,7 +539,7 @@ struct Qwen4Full41PipelineExecutor::Impl {
         };
 
         Qwen4V68Stats stats{};
-        st = runner->Generate(prompt_token_ids, max_tokens, on_token, &canceled, nullptr, &stats);
+        st = runner->Generate(prompt_token_ids, max_tokens, on_token, cancel_flag, nullptr, &stats);
         if (!st.ok())
             return st;
 
@@ -439,12 +548,13 @@ struct Qwen4Full41PipelineExecutor::Impl {
             text = stop_string_text;
         } else {
             DecodeOptions decode_options;
-            decode_options.skip_special_tokens = true;
-            tokenizer->decode(ToIntTokens(generated), decode_options, &text);
+            decode_options.skip_special_tokens = false;
+            tokenizer->decode(visible_tokens, decode_options, &text);
         }
         out->token_ids = generated;
         out->text = std::move(text);
-        if (canceled.load(std::memory_order_acquire)) {
+        const bool is_canceled = cancel_flag->load(std::memory_order_acquire);
+        if (is_canceled) {
             out->finish_reason = FinishReason::Canceled;
         } else if (stop_string_hit) {
             out->finish_reason = FinishReason::StopString;
@@ -464,7 +574,7 @@ struct Qwen4Full41PipelineExecutor::Impl {
                            stats.active_mode.c_str(), prompt_ids.size(), generated.size(), stats.prefill_ms,
                            stats.decode_ms, stats.decode_tok_s, stats.mean_accept_len, stats.decode_steps);
 #endif
-        return canceled.load(std::memory_order_acquire) ? Status::CANCELED : Status::SUCCESS;
+        return is_canceled ? Status::CANCELED : Status::SUCCESS;
     }
 };
 
@@ -528,8 +638,12 @@ Status Qwen4Full41PipelineExecutor::CancelContext(ContextId context_id)
     std::lock_guard<std::mutex> lock(impl_->context_mtx);
     if (impl_->contexts.find(context_id) == impl_->contexts.end())
         return Status::NOT_FOUND;
-    if (impl_->active_context == context_id)
+    if (impl_->active_context == context_id) {
         impl_->canceled.store(true, std::memory_order_release);
+        if (auto req = impl_->active_request.lock()) {
+            req->canceled.store(true, std::memory_order_release);
+        }
+    }
     return Status::SUCCESS;
 }
 
@@ -543,12 +657,16 @@ Status Qwen4Full41PipelineExecutor::GenerateAsync(const Prompt& prompt, const Sa
                                                   const RequestOptions& request_options, RequestHandle* out,
                                                   StreamCallback callback)
 {
-    if (out == nullptr)
+    if (out == nullptr || prompt.text.empty())
         return Status::INVALID_ARGUMENT;
-    Result result;
-    Status st = impl_->GenerateImpl(prompt, sampling_params, request_options, callback, &result);
-    if (!st.ok())
-        return st;
+    if (!impl_->ready)
+        return Status::FAILURE;
+    {
+        std::lock_guard<std::mutex> context_lock(impl_->context_mtx);
+        if (!impl_->active_context || impl_->contexts.find(impl_->active_context) == impl_->contexts.end()) {
+            return Status::INVALID_STATE;
+        }
+    }
     auto request = std::make_shared<RequestImpl>();
     request->sampling_params = sampling_params;
     request->max_tokens = request_options.max_tokens;
@@ -556,10 +674,15 @@ Status Qwen4Full41PipelineExecutor::GenerateAsync(const Prompt& prompt, const Sa
     request->stop_strings = request_options.stop_strings;
     request->callback = callback;
     request->io_budget = static_cast<std::size_t>(impl_->max_context);
-    request->token_ids = result.token_ids;
-    request->text = result.text;
-    request->finish_reason = result.finish_reason;
-    request->SetTerminal(RequestStatus::Completed, result.finish_reason);
+    {
+        std::lock_guard<std::mutex> lk(impl_->queue_mtx);
+        if (impl_->stop_worker) {
+            return Status::INVALID_STATE;
+        }
+        impl_->EnsureWorkerStartedLocked();
+        impl_->queue.push_back(Impl::AsyncTask{prompt, sampling_params, request_options, std::move(callback), request});
+    }
+    impl_->queue_cv.notify_one();
     *out = RequestHandle(request);
     return Status::SUCCESS;
 }

@@ -1147,11 +1147,21 @@ const INSTALL_MODEL_ID: string = '6b28f4604c68e63de5493efd';
 async function runInstallSuite(params: DockTestParams, counters: TestCounters): Promise<void> {
   const variants: GitCodeDirVariant[] = gitCodeDirVariantsForModel(INSTALL_EN_NAME);
   let chosen: GitCodeDirVariant | undefined = undefined;
-  const filter: string = params.modelFilter.toLowerCase();
-  for (const variant of variants) {
-    if (filter.length === 0 || variant.dirVersion.toLowerCase().indexOf(filter) >= 0) {
-      chosen = variant;
-      break;
+  const filter: string = params.modelFilter.trim().toLowerCase();
+  if (filter.length > 0) {
+    for (const variant of variants) {
+      if (variant.dirVersion.toLowerCase() === filter) {
+        chosen = variant;
+        break;
+      }
+    }
+  }
+  if (chosen === undefined) {
+    for (const variant of variants) {
+      if (filter.length === 0 || variant.dirVersion.toLowerCase().indexOf(filter) >= 0) {
+        chosen = variant;
+        break;
+      }
     }
   }
   if (chosen === undefined) {

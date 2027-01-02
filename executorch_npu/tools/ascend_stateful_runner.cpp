@@ -132,7 +132,15 @@ bool ParseUint64(const char *value, uint64_t *result) {
 }
 
 bool ParseShape(const char *value, std::vector<executorch::aten::SizesType> *shape) {
-  std::stringstream stream(value);
+  if (value == nullptr || shape == nullptr) {
+    return false;
+  }
+  const std::string text(value);
+  if (text.empty() || text.back() == ',') {
+    return false;
+  }
+  shape->clear();
+  std::stringstream stream(text);
   std::string dimension;
   while (std::getline(stream, dimension, ',')) {
     if (dimension.empty()) {
@@ -158,10 +166,29 @@ bool ParseShape(const char *value, std::vector<executorch::aten::SizesType> *sha
   return !shape->empty();
 }
 
-size_t ElementCount(const std::vector<executorch::aten::SizesType> &shape) {
+bool CheckedElementCount(const std::vector<executorch::aten::SizesType> &shape, size_t *out) {
+  if (out == nullptr) {
+    return false;
+  }
   size_t count = 1;
   for (const auto dimension : shape) {
-    count *= static_cast<size_t>(dimension);
+    if (dimension < 0) {
+      return false;
+    }
+    const size_t dim = static_cast<size_t>(dimension);
+    if (dim != 0 && count > std::numeric_limits<size_t>::max() / dim) {
+      return false;
+    }
+    count *= dim;
+  }
+  *out = count;
+  return true;
+}
+
+size_t ElementCount(const std::vector<executorch::aten::SizesType> &shape) {
+  size_t count = 0;
+  if (!CheckedElementCount(shape, &count)) {
+    return 0;
   }
   return count;
 }
@@ -427,7 +454,10 @@ int RunSession(int argc, char **argv) {
   if (!ParseShape(argv[9], &decode_shape)) {
     return Fail("decode_input_shape must be comma-separated positive dimensions");
   }
-  const size_t decode_elements = ElementCount(decode_shape);
+  size_t decode_elements = 0;
+  if (!CheckedElementCount(decode_shape, &decode_elements)) {
+    return Fail("decode_input_shape element count overflows size_t");
+  }
   float temperature = 1.0F;
   size_t top_k = 0;
   uint64_t seed = 0;

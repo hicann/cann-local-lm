@@ -323,3 +323,28 @@ export function versionLabelCompact(fileName: string): string {
   }
   return info.dateText;
 }
+
+/** 边推理边加载默认常驻专家槽位数（HAD-W24 11 GiB 无损 O_DIRECT 卸载标准配置） */
+export const DEFAULT_OFFLOAD_SLOTS: number = 144;
+
+/**
+ * 解析 Qwen4 高性能低内存版边推理边加载槽位数：
+ *   - 显式合法 overrideSlots（128..224 或 256）优先；
+ *   - mode='on' 强制返回 144（边推理边加载，峰值 ≤ 11 GiB）；
+ *   - mode='off' 强制返回 256（全常驻）；
+ *   - 其他/auto 返回 0（交给引擎按 MemTotal 自动判定：≤24 GB 启用 144，32 GB 启用 256）。
+ */
+export function resolveOffloadSlots(mode: string, overrideSlots?: number): number {
+  if (overrideSlots !== undefined && Number.isInteger(overrideSlots) &&
+    ((overrideSlots >= 128 && overrideSlots <= 224) || overrideSlots === 256)) {
+    return overrideSlots;
+  }
+  const normalized: string = mode.trim().toLowerCase();
+  if (normalized === 'on' || normalized === 'true' || normalized === '1' || normalized === 'offload') {
+    return DEFAULT_OFFLOAD_SLOTS;
+  }
+  if (normalized === 'off' || normalized === 'false' || normalized === 'resident') {
+    return 256;
+  }
+  return 0;
+}

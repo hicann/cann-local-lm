@@ -124,7 +124,7 @@ DecodeRuntime::DecodeRuntime(Resident& resources, Tokens& out, bool holds) : r(r
     if (KidlvCpuIsolation::cpuMoeAllowed(off, r.owner.C, r.w3Experts)) {
         cpuMoePool_.reset(new cpumoe::CpuMoePool());
     }
-    pleThread_ = std::thread([this] {
+    pleThread_ = ::cann_local_lm::qwen4::LargeStackThread([this] {
 #if defined(__OHOS__) && defined(__aarch64__)
         cpu_set_t mask;
         CPU_ZERO(&mask);
@@ -190,7 +190,7 @@ DecodeRuntime::DecodeRuntime(Resident& resources, Tokens& out, bool holds) : r(r
         plan.reset(new W24PlannerSnapshot{});
         poolAlive = true;
         for (u32 w = 0; w < kLookaheadWorkers; ++w) {
-            workers[w] = std::thread([this, w] {
+            workers[w] = ::cann_local_lm::qwen4::LargeStackThread([this, w] {
 #if defined(__OHOS__) && defined(__aarch64__)
                 // Pin Ki-DLV IO workers strictly to {0..3, 10, 12} (zero contention with
                 // targetExec {14, 4}, pleThread_ {11}, or FreeLongAsyncPipeline {8}).

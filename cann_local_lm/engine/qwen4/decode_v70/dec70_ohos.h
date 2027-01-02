@@ -2,6 +2,7 @@
 // Platform-private synchronous transport. The session owns admission and the
 // tensor set; the executor borrows them only for the duration of RunSync.
 #if defined(__OHOS__) && defined(__aarch64__)
+#include "../common_v70/qwen4_thread.h"
 #include "dec70_runner_w24_kidlv.h"
 #include <neural_network_runtime/neural_network_core.h>
 #include <algorithm>
@@ -104,7 +105,7 @@ class Executor {
     std::atomic<bool> workerSleeping_{false};
     std::mutex slotMtx_;
     std::condition_variable startCv_, doneCv_;
-    std::thread slotWorker_;
+    ::cann_local_lm::qwen4::LargeStackThread slotWorker_;
     void workerLoop(int preferredCpu)
     {
         cpu_set_t mask;
@@ -205,7 +206,7 @@ public:
         }
         slotState_.store(SlotState::Idle, std::memory_order_relaxed);
         const int cpu = (pinCpu >= 0) ? pinCpu : (arity == 6 ? 5 : 14);
-        slotWorker_ = std::thread([this, cpu] { workerLoop(cpu); });
+        slotWorker_ = ::cann_local_lm::qwen4::LargeStackThread([this, cpu] { workerLoop(cpu); });
         failed = false;
     }
     size_t inputCount() const { return inputs; }

@@ -17,6 +17,7 @@
 
 #include "infra/log.h"
 #include "qwen4/common_v70/qwen4_pd_abi.h"
+#include "qwen4/common_v70/qwen4_thread.h"
 #include "qwen4/common_v70/v70_kv4_had16.h"
 #include "qwen4/common_v70/v70_kv4_store.h"
 #include "qwen4/common_v70/v70_paths.h"
@@ -190,7 +191,7 @@ void ParallelFor(unsigned total, unsigned nThreads, Fn fn)
         return;
     }
     std::atomic<unsigned> next{0};
-    std::vector<std::thread> pool;
+    std::vector<::cann_local_lm::qwen4::LargeStackThread> pool;
     pool.reserve(nt);
     for (unsigned tid = 0; tid < nt; ++tid) {
         pool.emplace_back([&] {
@@ -861,7 +862,7 @@ private:
     bool stop_ = false;
     std::atomic<bool> err_{false};
     alignas(64) std::atomic<u64> readyMask_[4]{};
-    std::vector<std::thread> workers_;
+    std::vector<::cann_local_lm::qwen4::LargeStackThread> workers_;
 
     bool probeDirectIon()
     {
@@ -2223,6 +2224,16 @@ struct Qwen4V68Runner::Impl {
                 isOffload ? "W24-offload" : "W32-resident", slots, w3Trunk ? "W3_G128" : "W8_G256", int(useAw4Attn),
                 draftPkg == Package::T57 ? "G2_T57" : "HybridV2", int(arExec.inputCount() == 44),
                 int(cfg.enable_kv4_256k), pfWork2P ? 2 : 1);
+#if defined(__OHOS__)
+            (void)OH_LOG_Print(
+                LOG_APP, LOG_INFO, 0x0010, "QWEN4_V70_INIT",
+                "hwBoard=%{public}s board=%{public}s C=%{public}u cfgSlots=%{public}u totalKiB=%{public}llu "
+                "fmt=%{public}s aw4=%{public}d df2=%{public}s kv4_256k=%{public}d workSlots=%{public}d",
+                hwBoard == Board::W24 ? "W24" : "W32", isOffload ? "W24-offload" : "W32-resident", slots,
+                cfg.offload_slots, static_cast<unsigned long long>(totalKiB), w3Trunk ? "W3_G128" : "W8_G256",
+                int(useAw4Attn), draftPkg == Package::T57 ? "G2_T57" : "HybridV2", int(cfg.enable_kv4_256k),
+                pfWork2P ? 2 : 1);
+#endif
             return Status::SUCCESS;
         } catch (Error e) {
             CANN_LLM_LOGE("qwen4.v70: init failed pd70::Error=%u", static_cast<unsigned>(e));
@@ -2567,13 +2578,20 @@ struct Qwen4V68Runner::Impl {
             u32 decCommitted = 0u;
 
             struct ScopedSpin {
-                ScopedSpin()
+                int64_t prevMaxNs;
+                explicit ScopedSpin(bool offload)
+                    : prevMaxNs(dec70::ohos::Executor::maxNs.exchange(offload ? 950000000LL : 320000000LL,
+                                                                      std::memory_order_relaxed))
                 {
                     dec70::ohos::Executor::turboEnabled.store(true, std::memory_order_relaxed);
                     dec70::ohos::Executor::verbose.store(false, std::memory_order_release);
                 }
-                ~ScopedSpin() { dec70::ohos::Executor::verbose.store(true, std::memory_order_release); }
-            } spinGuard;
+                ~ScopedSpin()
+                {
+                    dec70::ohos::Executor::maxNs.store(prevMaxNs, std::memory_order_relaxed);
+                    dec70::ohos::Executor::verbose.store(true, std::memory_order_release);
+                }
+            } spinGuard(isOffload);
 
             const auto tDec0 = Clock::now();
             if (isAr && arExec.inputCount() == 44) {

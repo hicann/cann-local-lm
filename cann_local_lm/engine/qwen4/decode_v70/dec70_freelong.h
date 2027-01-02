@@ -1,4 +1,5 @@
 #pragma once
+#include "../common_v70/qwen4_thread.h"
 #include "dec70_private_abi.h"
 #include "../common_v70/v70_kv4_had16.h"
 #if defined(__aarch64__)
@@ -1239,7 +1240,7 @@ inline void gemmAw4G128Cpu(const uint8_t* wBase, u32 N, u32 K, const float* x, u
     std::memset(y, 0, size_t(S) * N * sizeof(float));
     if (nt >= 4u && K >= 4096u) {
         const u32 nThreads = std::min<u32>(4u, nt);
-        std::vector<std::thread> ths;
+        std::vector<::cann_local_lm::qwen4::LargeStackThread> ths;
         ths.reserve(nThreads - 1u);
         for (u32 ti = 1u; ti < nThreads; ++ti) {
             const u32 b0 = (nt * ti) / nThreads;
@@ -1320,7 +1321,7 @@ class FreeLongAsyncPipeline {
 
     std::mutex mtx_;
     std::condition_variable cvWork_, cvDone_;
-    std::thread worker_;
+    ::cann_local_lm::qwen4::LargeStackThread worker_;
     bool stop_ = false;
     bool hasIngestJob_ = false, ingestDone_ = true;
     bool hasL23Job_ = false, l23Done_ = true;
@@ -1549,7 +1550,7 @@ public:
         stepsSinceRefresh_ = 0u;
         logicalPoolSize_ = 0u;
         refreshCount_ = lazySkipCount_ = asyncIngestCount_ = 0u;
-        worker_ = std::thread([this] { workerLoop(); });
+        worker_ = ::cann_local_lm::qwen4::LargeStackThread([this] { workerLoop(); });
     }
 
     bool drainIngest()

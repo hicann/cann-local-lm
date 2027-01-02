@@ -26,7 +26,8 @@ const policy = await import(`data:text/javascript;base64,${Buffer.from(js).toStr
 const {
   WHITELISTED_MODELS, isModelAllowed, isModelWhitelisted, installableFiles,
   sortedInstallableFiles, pickLatestFile, parsePackageInfo, filesForMachine, isSameMachineVersion,
-  versionLabel, versionLabelCompact, stripZipSuffix, pickReadyModelId
+  versionLabel, versionLabelCompact, stripZipSuffix, pickReadyModelId,
+  DEFAULT_OFFLOAD_SLOTS, resolveOffloadSlots
 } = policy;
 
 let passed = 0;
@@ -264,6 +265,23 @@ test('H0-20 精简版本标签去掉社区与机型，只保留日期', () => {
   assert.ok(versionLabel('Qwen4-35B-A3B-K0100-202612261638.zip').includes('K0100'));
   // 非法命名：回退去 .zip 文件名
   assert.equal(versionLabelCompact('weird-model.zip'), 'weird-model');
+});
+
+test('H0-21 边推理边加载槽位数解析：auto=0、on=144、off=256、显式覆盖校验', () => {
+  assert.equal(DEFAULT_OFFLOAD_SLOTS, 144);
+  assert.equal(resolveOffloadSlots('auto'), 0);
+  assert.equal(resolveOffloadSlots(''), 0);
+  assert.equal(resolveOffloadSlots('on'), 144);
+  assert.equal(resolveOffloadSlots('ON'), 144);
+  assert.equal(resolveOffloadSlots('offload'), 144);
+  assert.equal(resolveOffloadSlots('off'), 256);
+  assert.equal(resolveOffloadSlots('resident'), 256);
+  assert.equal(resolveOffloadSlots('auto', 144), 144);
+  assert.equal(resolveOffloadSlots('auto', 136), 136);
+  assert.equal(resolveOffloadSlots('on', 256), 256);
+  // 非法覆盖值回落到 mode
+  assert.equal(resolveOffloadSlots('on', 64), 144);
+  assert.equal(resolveOffloadSlots('auto', 999), 0);
 });
 
 console.log(`\nModelPolicy tests: ${passed} passed, ${failed} failed`);

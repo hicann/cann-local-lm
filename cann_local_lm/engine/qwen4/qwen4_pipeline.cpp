@@ -19,7 +19,9 @@
 #endif
 
 #include <atomic>
+#include <cctype>
 #include <condition_variable>
+#include <cstdlib>
 #include <deque>
 #include <fstream>
 #include <mutex>
@@ -225,6 +227,57 @@ bool ParseQwen4MetaConfig(const std::string& meta, const EngineOptions& options,
     return !cfg->tokenizer_file.empty();
 }
 
+void ApplyOffloadSlotsEnv(Qwen4V68Config* cfg)
+{
+    if (cfg == nullptr) {
+        return;
+    }
+    const char* raw = std::getenv("CANN_LM_QWEN4_OFFLOAD_SLOTS");
+    if (raw == nullptr || raw[0] == '\0') {
+        return;
+    }
+    std::string val(raw);
+    while (!val.empty() && std::isspace(static_cast<unsigned char>(val.front()))) {
+        val.erase(val.begin());
+    }
+    while (!val.empty() && std::isspace(static_cast<unsigned char>(val.back()))) {
+        val.pop_back();
+    }
+    if (val.empty()) {
+        return;
+    }
+    std::string lower = val;
+    for (char& ch : lower) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    if (lower == "auto" || lower == "0") {
+        cfg->offload_slots = 0u;
+        CANN_LLM_LOGI("qwen4.init: CANN_LM_QWEN4_OFFLOAD_SLOTS=%s -> offload_slots=0 (auto)", val.c_str());
+        return;
+    }
+    if (lower == "on" || lower == "true" || lower == "1" || lower == "offload" || lower == "w24") {
+        cfg->offload_slots = 144u;
+        CANN_LLM_LOGI("qwen4.init: CANN_LM_QWEN4_OFFLOAD_SLOTS=%s -> offload_slots=144 (streaming offload)",
+                      val.c_str());
+        return;
+    }
+    if (lower == "off" || lower == "false" || lower == "resident" || lower == "w32") {
+        cfg->offload_slots = 256u;
+        CANN_LLM_LOGI("qwen4.init: CANN_LM_QWEN4_OFFLOAD_SLOTS=%s -> offload_slots=256 (full resident)", val.c_str());
+        return;
+    }
+    char* end = nullptr;
+    const unsigned long parsed = std::strtoul(val.c_str(), &end, 10);
+    if (end != nullptr && *end == '\0' && ((parsed >= 128ul && parsed <= 224ul) || parsed == 256ul)) {
+        cfg->offload_slots = static_cast<uint32_t>(parsed);
+        CANN_LLM_LOGI("qwen4.init: CANN_LM_QWEN4_OFFLOAD_SLOTS=%s -> offload_slots=%u", val.c_str(),
+                      cfg->offload_slots);
+        return;
+    }
+    CANN_LLM_LOGW("qwen4.init: ignoring invalid CANN_LM_QWEN4_OFFLOAD_SLOTS='%s' (expected auto|on|off|128..224|256)",
+                  val.c_str());
+}
+
 } // namespace
 
 struct Qwen4Full41PipelineExecutor::Impl {
@@ -426,6 +479,7 @@ struct Qwen4Full41PipelineExecutor::Impl {
         }
         v68_cfg.weight_dir = weight_dir;
         v68_cfg.eos_token_id = tokenizer_config.pad_token_id >= 0 ? tokenizer_config.pad_token_id : 248044;
+        ApplyOffloadSlotsEnv(&v68_cfg);
 
         runner = std::make_unique<Qwen4V68Runner>();
         Status runner_st = runner->Init(v68_cfg);

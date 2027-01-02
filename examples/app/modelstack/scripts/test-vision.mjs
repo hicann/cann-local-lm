@@ -483,6 +483,11 @@ const vEngNetMockUrl = makeMockUrl(`
     }
   };
 `);
+const vEngSettingsMockUrl = makeMockUrl(`
+  export const settingsStore = {
+    current() { return { offloadMode: globalThis.__vEngHarness.offloadMode || 'auto' }; }
+  };
+`);
 const vEngSrc = readEts('service/EngineService.ets')
   .replace(/from '\.\/Platform'/g, `from '${makeMockUrl('export function matchesPlatform(){return true;}')}'`)
   .replace(/from '@kit\.CoreFileKit'/g, `from '${vEngFsMockUrl}'`)
@@ -492,7 +497,9 @@ const vEngSrc = readEts('service/EngineService.ets')
   .replace(/from 'libcannlmcore\.so'/g, `from '${vEngCoreMockUrl}'`)
   .replace(/from '\.\.\/model\/Types'/g, `from '${typesUrl}'`)
   .replace(/from '\.\.\/model\/Multimodal'/g, `from '${multimodalUrl}'`)
-  .replace(/from '\.\/LogService'/g, `from '${logMockUrl}'`);
+  .replace(/from '\.\.\/model\/ModelPolicy'/g, `from '${modelPolicyUrl}'`)
+  .replace(/from '\.\/LogService'/g, `from '${logMockUrl}'`)
+  .replace(/from '\.\/SettingsStore'/g, `from '${vEngSettingsMockUrl}'`);
 const VEngMod = await import(toDataUrl(stripEts(vEngSrc)));
 
 await test('V03：EngineService CLI /health vision:true 动态暴露 hasVision/visionTokens/visionGrid 并转发多模态 OpenAI content 数组', async () => {

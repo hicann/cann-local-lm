@@ -168,6 +168,12 @@ export enum LogLevel {
   ERROR = 'error'
 }
 
+/** 高性能低内存版推理部署模式：auto=按设备内存自动适配（24 GB 启用边推理边加载）；on=始终开启边推理边加载（≤11 GB） */
+export enum OffloadMode {
+  AUTO = 'auto',
+  ON = 'on'
+}
+
 /** 应用设置（持久化到 preferences） */
 export interface AppSettings {
   port: number;
@@ -190,6 +196,8 @@ export interface AppSettings {
   lastLoadedModelId: string;
   /** 推理后端：auto=优先 cann-local-lm，装载失败回落系统本地模型 */
   backend: BackendKind;
+  /** 高性能低内存版边推理边加载模式（auto=24 GB 自动开启，on=始终开启） */
+  offloadMode: OffloadMode;
 }
 
 /** 服务运行状态 */
@@ -297,6 +305,8 @@ export interface EngineLoadConfig {
   specMarkovW2?: string;
   specConfigJson?: string;
   specVerifyLen?: number;
+  /** Qwen4 v70 边推理边加载槽位数：0=自动（24 GB→144 / 32 GB→256），128..224=强制无损流式卸载，256=全常驻 */
+  offloadSlots?: number;
 }
 
 /** native generate 入参 */

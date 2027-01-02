@@ -1,4 +1,5 @@
 #pragma once
+#include "../common_v70/qwen4_thread.h"
 #include "dec70_admission.h"
 #include "dec70_cpu_moe.h"
 #include "dec70_freelong.h"
@@ -91,7 +92,7 @@ class PagedFreeLongPipeline {
 
     std::mutex mtx_;
     std::condition_variable cvWork_, cvDone_;
-    std::thread worker_;
+    ::cann_local_lm::qwen4::LargeStackThread worker_;
     bool stop_ = false;
     bool hasIngestJob_ = false, ingestDone_ = true;
     bool hasL23Job_ = false, l23Done_ = true;
@@ -361,7 +362,7 @@ public:
         stepsSinceRefresh_ = 0u;
         logicalPoolSize_ = promptLen_;
         refreshCount_ = lazySkipCount_ = asyncIngestCount_ = 0u;
-        worker_ = std::thread([this] { workerLoop(); });
+        worker_ = ::cann_local_lm::qwen4::LargeStackThread([this] { workerLoop(); });
     }
 
     void setCondenseBlockMap(std::vector<u32> origBlkMap, std::vector<float> baseBlkScores)
@@ -609,9 +610,9 @@ class DecodeRuntime {
     u32 pleCnt_ = 0, pleIds_[8]{}, plePrevs_[8]{}, pleOlders_[8]{}, pleJobTicket_ = 0;
     float* pleDst_ = nullptr;
     u32* pleBell_ = nullptr;
-    std::thread pleThread_;
+    ::cann_local_lm::qwen4::LargeStackThread pleThread_;
     bool poolAlive = false, poolShutdown = false;
-    std::thread workers[kLookaheadWorkers];
+    ::cann_local_lm::qwen4::LargeStackThread workers[kLookaheadWorkers];
     u32 beladyWindow_ = 16u;
     u32 futureTop8_[40][16][8]{};
     u32 futureCount_[40]{};

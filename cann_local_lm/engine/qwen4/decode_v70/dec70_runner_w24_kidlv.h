@@ -1,4 +1,5 @@
 #pragma once
+#include "../common_v70/qwen4_thread.h"
 #include "dec70_runner_w32.h"
 #include <algorithm>
 #include <atomic>
@@ -665,7 +666,7 @@ class KidlvResponder {
     uint8_t* passBase_ = nullptr;
     Mailbox passBox_{};
     u32 passMode_ = 0, passRows_ = 0, passPos_ = 0;
-    std::thread respThread_;
+    ::cann_local_lm::qwen4::LargeStackThread respThread_;
 #endif
     void retire(u32 mode, u32 rows, u32 pos, u32 later, bool complete)
     {
@@ -777,7 +778,7 @@ public:
             layers[l].bind(l, C, io.bank(l), io.bankSize(l), plan.layer[l], w3_, aw4Attn);
         }
 #if defined(__OHOS__) && defined(__aarch64__)
-        respThread_ = std::thread([this] {
+        respThread_ = ::cann_local_lm::qwen4::LargeStackThread([this] {
             cpu_set_t mask;
             CPU_ZERO(&mask);
             CPU_SET(18, &mask);
@@ -898,7 +899,7 @@ public:
             }
 #else
             std::atomic<bool> finished{false};
-            std::thread responder([&] {
+            ::cann_local_lm::qwen4::LargeStackThread responder([&] {
                 try {
                     service(base, box, mode, rows, pos, keepPins, finished);
                     served = true;

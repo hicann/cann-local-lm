@@ -7,7 +7,7 @@
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { AppSettings, BackendKind, CloseAction, GenerationDefaults, LogLevel } from '../model/Types';
+import { AppSettings, BackendKind, CloseAction, GenerationDefaults, LogLevel, OffloadMode } from '../model/Types';
 import { defaultSettings, PREF_STORE } from '../model/Constants';
 import { LogService } from './LogService';
 
@@ -140,6 +140,7 @@ export class SettingsStore {
       fallback.lastLoadedModelId = parsed.lastLoadedModelId ? parsed.lastLoadedModelId : '';
       fallback.backend = parsed.backend === BackendKind.CANN || parsed.backend === BackendKind.SYSTEM
         ? parsed.backend : BackendKind.AUTO;
+      fallback.offloadMode = parsed.offloadMode === OffloadMode.ON ? OffloadMode.ON : OffloadMode.AUTO;
       if (parsed.defaults) {
         const d: GenerationDefaults = parsed.defaults;
         fallback.defaults = {

@@ -1,4 +1,5 @@
 #pragma once
+#include "../common_v70/qwen4_thread.h"
 #include "dec70_private_abi.h"
 #if defined(__aarch64__)
 #include <arm_neon.h>
@@ -136,7 +137,7 @@ class DecodeInputs {
     mutable std::atomic<u32> missNext_{0};
     mutable std::atomic<u32> missRemaining_{0};
     mutable std::atomic<bool> missFailed_{false};
-    std::thread workers_[kIoWorkers];
+    ::cann_local_lm::qwen4::LargeStackThread workers_[kIoWorkers];
 
     struct UrgentGuard {
         std::atomic<u32>* p;
@@ -706,7 +707,7 @@ public:
         embData_.alloc(size_t(kEmbSlots) * 4096u);
         embTags_.alloc(size_t(kEmbSlots) * sizeof(u32));
         for (u32 tid = 0; tid < kIoWorkers; ++tid) {
-            workers_[tid] = std::thread([this, tid] {
+            workers_[tid] = ::cann_local_lm::qwen4::LargeStackThread([this, tid] {
 #if defined(__OHOS__) && defined(__aarch64__)
                 // Pin I/O-blocked PLE/emb pread threads away from NNRT executors (4,5,14),
                 // O_DIRECT lookahead (10,12), main (16), and Ki-DLV responder (18/19).

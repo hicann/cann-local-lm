@@ -40,7 +40,9 @@ import {
   parseDataImageUri,
   ParsedDataUri
 } from '../model/Multimodal';
+import { resolveOffloadSlots } from '../model/ModelPolicy';
 import { LogService } from './LogService';
+import { settingsStore } from './SettingsStore';
 
 const TAG: string = 'EngineService';
 
@@ -1255,7 +1257,7 @@ export class EngineService {
     return bound;
   }
 
-  async loadModel(entry: ModelEntry): Promise<boolean> {
+  async loadModel(entry: ModelEntry, offloadSlotsOverride?: number): Promise<boolean> {
     if (this.models.has(entry.id)) {
       entry.state = ModelState.LOADED;
       entry.lastError = '';
@@ -1282,7 +1284,7 @@ export class EngineService {
         }
       }
       if (conflictLoaded) {
-        const msg: string = `设备内存不足（32 GB UMA）：「${entry.name}」与已加载模型「${loadedNames.join('、')}」不能同时驻留，请先停止其他模型后再加载`;
+        const msg: string = `设备内存不足（统一内存受限）：「${entry.name}」与已加载模型「${loadedNames.join('、')}」不能同时驻留，请先停止其他模型后再加载`;
         entry.state = ModelState.ERROR;
         entry.lastError = msg;
         this.lastError = msg;
@@ -1344,6 +1346,7 @@ export class EngineService {
         }
       }
 
+      const offloadSlots: number = resolveOffloadSlots(settingsStore.current().offloadMode, offloadSlotsOverride);
       const config: EngineLoadPayload = {
         modelId: entry.id,
         prefillOmc: resolved.prefillOmc,
@@ -1369,10 +1372,11 @@ export class EngineService {
         specMarkovW1: entry.specMarkovW1 !== undefined ? entry.specMarkovW1 : '',
         specMarkovW2: entry.specMarkovW2 !== undefined ? entry.specMarkovW2 : '',
         specConfigJson: entry.specConfigJson !== undefined ? entry.specConfigJson : '',
-        specVerifyLen: entry.specVerifyLen !== undefined ? entry.specVerifyLen : 0
+        specVerifyLen: entry.specVerifyLen !== undefined ? entry.specVerifyLen : 0,
+        offloadSlots: offloadSlots
       };
 
-      LogService.info(TAG, `开始加载：${entry.name}（${entry.id}）`);
+      LogService.info(TAG, `开始加载：${entry.name}（${entry.id}，offloadSlots=${offloadSlots}）`);
       try {
         const raw: string = await cannlmcore.loadModelAsync(JSON.stringify(config));
         result = safeParse<NativeResult>(raw);

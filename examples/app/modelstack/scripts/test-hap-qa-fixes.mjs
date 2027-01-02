@@ -287,6 +287,11 @@ const engineNetworkMockUrl = makeMockUrl(`
     }
   };
 `);
+const engineSettingsMockUrl = makeMockUrl(`
+  export const settingsStore = {
+    current() { return { offloadMode: globalThis.__engineHarness.offloadMode || 'auto' }; }
+  };
+`);
 const engineSrc = readEts('service/EngineService.ets')
   .replace('function resolveModelAssets(', 'export function resolveModelAssets(')
   .replace(/from '\.\/Platform'/g, `from '${enginePlatformMockUrl}'`)
@@ -297,7 +302,9 @@ const engineSrc = readEts('service/EngineService.ets')
   .replace(/from 'libcannlmcore\.so'/g, `from '${engineCoreMockUrl}'`)
   .replace(/from '\.\.\/model\/Types'/g, `from '${typesUrl}'`)
   .replace(/from '\.\.\/model\/Multimodal'/g, `from '${multimodalUrl}'`)
-  .replace(/from '\.\/LogService'/g, `from '${logMockUrl}'`);
+  .replace(/from '\.\.\/model\/ModelPolicy'/g, `from '${modelPolicyUrl}'`)
+  .replace(/from '\.\/LogService'/g, `from '${logMockUrl}'`)
+  .replace(/from '\.\/SettingsStore'/g, `from '${engineSettingsMockUrl}'`);
 const EngineMod = await import(toDataUrl(stripEts(engineSrc)));
 await test('MTP shared weights require a valid package-side marker and never change ordinary models', () => {
   const entry = makeModelEntry();

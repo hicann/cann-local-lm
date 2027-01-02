@@ -4,6 +4,7 @@
 //   - 12T SMT-aware pinned Taishan CPU ([18,16,14,12,2,0,10,8,6,4,19,17]) for GDN Body + CSR Route/Pack
 //   - Maleoon 916 OpenCL GPU (zero-__local, zero-KHR 0x2067 ION) for MoE Fold + Post-FFN & Mid-Layer Norm/A8/XN
 // Strictly isolated from decode_v70; publishes neutral PdPersistentStateDescriptor + optional PdW24PlannerSeal.
+#include "../common_v70/qwen4_thread.h"
 #include "../common_v70/v70_kv4_store.h"
 #include "pf70_cpu_csr_pack.h"
 #include "pf70_cpu_gdn.h"
@@ -235,7 +236,7 @@ struct PrefillCallbacks {
 // the 1.1-6.6 ms CFS/futex wakeup serialization exposed by Stage P0 across all 7 overlap zones).
 class NpuSyncWorker {
     using Clock = std::chrono::steady_clock;
-    std::thread th;
+    ::cann_local_lm::qwen4::LargeStackThread th;
     std::mutex parkMtx;
     std::condition_variable parkCv;
     std::function<void()> fn;
@@ -265,7 +266,7 @@ public:
 
     NpuSyncWorker()
     {
-        th = std::thread([this]() {
+        th = ::cann_local_lm::qwen4::LargeStackThread([this]() {
             csr::pinThreadCpu(19);
             u64 seen = 0;
             for (;;) {

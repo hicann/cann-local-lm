@@ -18,6 +18,7 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -156,14 +157,18 @@ private:
 // 避免并发 load 竞态修改全局 environ，也避免多模型之间互相覆盖进程级配置。
 class ScopedQwen4RuntimeEnv {
 public:
-    explicit ScopedQwen4RuntimeEnv(const std::string& prefillOmc)
+    explicit ScopedQwen4RuntimeEnv(const std::string& prefillOmc, int offloadSlots = 0)
         : lock_(g_envMutex),
           llmPle_("CANN_LLM_PLE_DIR"),
           lmPle_("CANN_LM_PLE_DIR"),
           lmMtp3_("CANN_LM_MTP3"),
           llmMtp3_("CANN_LLM_MTP3"),
-          verifyBackend_("CANN_LM_VERIFY_BACKEND")
+          verifyBackend_("CANN_LM_VERIFY_BACKEND"),
+          qwen4Offload_("CANN_LM_QWEN4_OFFLOAD_SLOTS")
     {
+        if (offloadSlots > 0) {
+            qwen4Offload_.SetIfDifferent(std::to_string(offloadSlots));
+        }
         const std::string modelDir = DirNameOf(prefillOmc);
         if (!modelDir.empty() && IsReadableFile(modelDir + "/verify_s4.omc") &&
             IsReadableFile(modelDir + "/mega_verify_s4.omc") && !verifyBackend_.HadPrev()) {
@@ -202,6 +207,7 @@ private:
     ScopedEnvVar lmMtp3_;
     ScopedEnvVar llmMtp3_;
     ScopedEnvVar verifyBackend_;
+    ScopedEnvVar qwen4Offload_;
 };
 
 // ── 类型安全的 JSON 字段提取（缺省或 null 回落默认值，类型不匹配返回明确错误）──
@@ -3356,6 +3362,7 @@ struct ParsedLoadConfig {
     bool sharedWeight = false;
     int defaultChunkSize = 0;
     int maxBatchSizeOverride = 0;
+    int offloadSlots = 0;
 };
 
 bool ParseLoadConfigOrFail(const std::string& cfgText, ParsedLoadConfig& out, std::string& errorResult)
@@ -3387,7 +3394,8 @@ bool ParseLoadConfigOrFail(const std::string& cfgText, ParsedLoadConfig& out, st
             !GetJsonString(cfg, "visionWeight", "", &out.visionWeight, &fieldErr) ||
             !GetJsonBool(cfg, "sharedWeight", false, &out.sharedWeight, &fieldErr) ||
             !GetJsonInt(cfg, "defaultChunkSize", 0, &out.defaultChunkSize, &fieldErr) ||
-            !GetJsonInt(cfg, "maxBatchSizeOverride", 0, &out.maxBatchSizeOverride, &fieldErr)) {
+            !GetJsonInt(cfg, "maxBatchSizeOverride", 0, &out.maxBatchSizeOverride, &fieldErr) ||
+            !GetJsonInt(cfg, "offloadSlots", 0, &out.offloadSlots, &fieldErr)) {
             errorResult = FailResult("load(): " + fieldErr);
             return false;
         }
@@ -3448,7 +3456,7 @@ bool CreateAndInitContext(const CANN_LMEngine_ModelArtifact& artifact, const Par
     CANN_LMEngine_Executor* executor = nullptr;
     CANN_LMEngine_Status status = CANN_LM_ENGINE_FAILURE;
     {
-        ScopedQwen4RuntimeEnv envGuard(parsed.prefillOmc);
+        ScopedQwen4RuntimeEnv envGuard(parsed.prefillOmc, parsed.offloadSlots);
         status = CANN_LMEngine_ExecutorCreate(&artifact, &options, &executor);
     }
     initResult.executorMs = NowMs() - executorStarted;
@@ -3736,10 +3744,29 @@ void EngineWorkerLoop()
     }
 }
 
+void* EngineWorkerTrampoline(void*)
+{
+    EngineWorkerLoop();
+    return nullptr;
+}
+
 void EnsureEngineWorker()
 {
     static std::once_flag once;
-    std::call_once(once, [] { std::thread(EngineWorkerLoop).detach(); });
+    std::call_once(once, [] {
+        pthread_attr_t attr;
+        pthread_t tid{};
+        if (pthread_attr_init(&attr) == 0) {
+            (void)pthread_attr_setstacksize(&attr, 4u * 1024u * 1024u);
+            (void)pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+            const int rc = pthread_create(&tid, &attr, &EngineWorkerTrampoline, nullptr);
+            (void)pthread_attr_destroy(&attr);
+            if (rc == 0) {
+                return;
+            }
+        }
+        std::thread(EngineWorkerLoop).detach();
+    });
 }
 
 napi_value SubmitOp(napi_env env, EngineOp kind, const std::string& config, const std::string& modelId)

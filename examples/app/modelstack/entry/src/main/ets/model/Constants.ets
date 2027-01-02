@@ -2,7 +2,7 @@
  * infiniLLM推理器 — 常量与默认值
  */
 
-import { AppSettings, BackendKind, CloseAction, GenerationDefaults, LogLevel } from './Types';
+import { AppSettings, BackendKind, CloseAction, GenerationDefaults, LogLevel, OffloadMode } from './Types';
 
 /** 应用版本（展示用，与 app.json5 的 versionName 保持一致） */
 export const APP_VERSION: string = '1.1.0';
@@ -76,7 +76,8 @@ export function defaultSettings(): AppSettings {
     defaultModelId: '',
     activeModelId: '',
     lastLoadedModelId: '',
-    backend: BackendKind.AUTO
+    backend: BackendKind.AUTO,
+    offloadMode: OffloadMode.AUTO
   };
 }
 

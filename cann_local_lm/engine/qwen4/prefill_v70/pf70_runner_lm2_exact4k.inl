@@ -115,11 +115,11 @@
             st.embedMs += std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
         }
 
-        std::thread pleThread;
+        ::cann_local_lm::qwen4::LargeStackThread pleThread;
         double pleAsyncMs = 0.0;
         std::exception_ptr pleErr = nullptr;
         struct JoinPleGuard {
-            std::thread &t;
+            ::cann_local_lm::qwen4::LargeStackThread &t;
             ~JoinPleGuard() { if (t.joinable()) t.join(); }
         } pleGuard{pleThread};
 
@@ -138,7 +138,7 @@
                 flushEmbedChunk(1u, /*allowSetSlot=*/false);
                 st.embedMs += std::chrono::duration<double, std::milli>(Clock::now() - t1).count();
             }
-            pleThread = std::thread([&]() {
+            pleThread = ::cann_local_lm::qwen4::LargeStackThread([&]() {
                 try {
                     auto t0 = Clock::now();
                     cb.gatherPle(cb.ctx, prompt, origins[0], valid0, pleHost.data());

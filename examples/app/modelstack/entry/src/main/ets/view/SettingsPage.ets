@@ -5,7 +5,7 @@
 import { appService } from '../service/AppService';
 import { APP_VERSION } from '../model/Constants';
 import { BRAND_NAME, BRAND_NAME_FULL, BRAND_TAGLINE } from '../model/Brand';
-import { AppSettings, CloseAction } from '../model/Types';
+import { AppSettings, CloseAction, OffloadMode } from '../model/Types';
 import { Layout, Radius, Space, Type, Weight } from './ui/Theme';
 import { AppButton, AppButtonSize, AppButtonVariant } from './ui/UiKit';
 import { AppButtonKind, ModalFooter, ModalFrame } from './ui/Modal';
@@ -15,6 +15,7 @@ import { toast } from './ui/Dialogs';
 @Component
 export struct SettingsPage {
   @State closeAction: CloseAction = CloseAction.MINIMIZE;
+  @State offloadMode: OffloadMode = OffloadMode.AUTO;
   @State licenseOpen: boolean = false;
 
   onNavigateConnect: () => void = () => {
@@ -34,6 +35,26 @@ export struct SettingsPage {
   private refresh(): void {
     const settings = appService.getSettings();
     this.closeAction = settings.closeAction === CloseAction.EXIT ? CloseAction.EXIT : CloseAction.MINIMIZE;
+    this.offloadMode = settings.offloadMode === OffloadMode.ON ? OffloadMode.ON : OffloadMode.AUTO;
+  }
+
+  private setOffloadMode(mode: OffloadMode): void {
+    if (this.offloadMode === mode) {
+      return;
+    }
+    appService.patchSettings((settings: AppSettings) => {
+      settings.offloadMode = mode;
+    }).then(() => {
+      if (!this.alive) {
+        return;
+      }
+      this.refresh();
+      toast(appService.engineLoaded() ? '设置已保存，重新加载模型后生效' : '设置已保存');
+    }).catch((err: Error) => {
+      if (this.alive) {
+        toast('保存设置失败，请重试');
+      }
+    });
   }
 
   private setCloseAction(action: CloseAction): void {
@@ -131,6 +152,97 @@ export struct SettingsPage {
       Text(this.closeAction === CloseAction.MINIMIZE
         ? '关闭窗口后应用留在后台，模型服务继续运行，WorkBuddy 等应用仍可调用。'
         : '关闭窗口将停止本地服务并退出应用；下次打开会重新启动服务并恢复上次加载的模型。')
+        .fontSize(Type.captionSize)
+        .lineHeight(Type.captionLine)
+        .fontColor($r('app.color.text_secondary'))
+        .margin({ top: Space.xs })
+        .width('100%')
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .padding(Space.xl)
+    .backgroundColor($r('app.color.bg_surface'))
+    .border({ width: 1, color: $r('app.color.border') })
+    .borderRadius(Radius.xxl)
+    .margin({ bottom: Space.md })
+  }
+
+  @Builder
+  offloadSegmentAuto() {
+    Row() {
+      Text('自动适配（推荐）')
+        .fontSize(Type.bodySize)
+        .lineHeight(Type.bodyLine)
+        .fontWeight(this.offloadMode === OffloadMode.AUTO ? Weight.emphasis : Weight.body)
+        .fontColor(this.offloadMode === OffloadMode.AUTO ? $r('app.color.text_primary') : $r('app.color.text_secondary'))
+    }
+    .constraintSize({ minHeight: Layout.buttonSm })
+    .padding({ left: Space.sm, right: Space.sm })
+    .borderRadius(Radius.sm)
+    .backgroundColor(this.offloadMode === OffloadMode.AUTO ? $r('app.color.bg_surface') : Color.Transparent)
+    .border({ width: this.offloadMode === OffloadMode.AUTO ? 1 : 0, color: $r('app.color.border') })
+    .alignItems(VerticalAlign.Center)
+    .accessibilityRole(AccessibilityRoleType.RADIO)
+    .accessibilityGroup(true)
+    .accessibilityLevel('yes')
+    .accessibilitySelected(this.offloadMode === OffloadMode.AUTO)
+    .accessibilityText('边推理边加载模式：自动适配')
+    .onClick(() => {
+      this.setOffloadMode(OffloadMode.AUTO);
+    })
+  }
+
+  @Builder
+  offloadSegmentOn() {
+    Row() {
+      Text('始终开启（极低内存）')
+        .fontSize(Type.bodySize)
+        .lineHeight(Type.bodyLine)
+        .fontWeight(this.offloadMode === OffloadMode.ON ? Weight.emphasis : Weight.body)
+        .fontColor(this.offloadMode === OffloadMode.ON ? $r('app.color.text_primary') : $r('app.color.text_secondary'))
+    }
+    .constraintSize({ minHeight: Layout.buttonSm })
+    .padding({ left: Space.sm, right: Space.sm })
+    .borderRadius(Radius.sm)
+    .backgroundColor(this.offloadMode === OffloadMode.ON ? $r('app.color.bg_surface') : Color.Transparent)
+    .border({ width: this.offloadMode === OffloadMode.ON ? 1 : 0, color: $r('app.color.border') })
+    .alignItems(VerticalAlign.Center)
+    .accessibilityRole(AccessibilityRoleType.RADIO)
+    .accessibilityGroup(true)
+    .accessibilityLevel('yes')
+    .accessibilitySelected(this.offloadMode === OffloadMode.ON)
+    .accessibilityText('边推理边加载模式：始终开启')
+    .onClick(() => {
+      this.setOffloadMode(OffloadMode.ON);
+    })
+  }
+
+  @Builder
+  inferenceCard() {
+    Column() {
+      Text('推理部署模式')
+        .fontSize(Type.titleSize)
+        .lineHeight(Type.titleLine)
+        .fontWeight(Weight.emphasis)
+        .fontColor($r('app.color.text_primary'))
+      Text('边推理边加载（高性能低内存版）')
+        .fontSize(Type.bodySize)
+        .lineHeight(Type.bodyLine)
+        .fontWeight(Weight.emphasis)
+        .fontColor($r('app.color.text_primary'))
+        .margin({ top: Space.md })
+      Row() {
+        this.offloadSegmentAuto()
+        this.offloadSegmentOn()
+      }
+      .padding(4)
+      .backgroundColor($r('app.color.bg_surface_alt'))
+      .border({ width: 1, color: $r('app.color.border') })
+      .borderRadius(Radius.lg)
+      .margin({ top: Space.xs })
+      Text(this.offloadMode === OffloadMode.AUTO
+        ? '24 GB 鸿蒙 PC 自动启用「边推理边加载」（C=144 O_DIRECT 无损流式加载，峰值内存 ≤ 11 GB）；32 GB 设备默认全常驻以获得更高吞吐。切换后重新加载模型生效。'
+        : '强制启用「边推理边加载」（C=144 O_DIRECT 无损流式加载），大幅降低 NPU 内存占用（≤ 11 GB），适用于 24 GB 设备部署或 32 GB 设备多任务省内存场景。切换后重新加载模型生效。')
         .fontSize(Type.captionSize)
         .lineHeight(Type.captionLine)
         .fontColor($r('app.color.text_secondary'))
@@ -364,6 +476,7 @@ export struct SettingsPage {
         Row() {
           Column() {
             this.windowCard()
+            this.inferenceCard()
             this.accessCard()
             this.aboutCard()
           }

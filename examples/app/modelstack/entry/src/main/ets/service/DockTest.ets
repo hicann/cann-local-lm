@@ -50,6 +50,7 @@ import {
   ModelState
 } from '../model/Types';
 import { GitCodeDirVariant, gitCodeDirVariantsForModel, gitCodeVersionedId } from '../model/GitCodeDir';
+import { resolveOffloadSlots } from '../model/ModelPolicy';
 import { downloadManager } from './DownloadManager';
 import { buildChatPrompt, PromptMessage } from './PromptBuilder';
 import { engineService, ImageInferenceRequest } from './EngineService';
@@ -94,6 +95,7 @@ interface DockTestParams {
   negativeDir: string;
   maxTokens: number;
   keepLoaded: boolean;
+  offloadSlots: number;
 }
 
 interface TestCounters {
@@ -259,6 +261,17 @@ function parseParams(want: Want): DockTestParams {
     }
   }
   const keepLoaded: boolean = parseBoolText(findParam(map, ['keepLoaded', 'keep', 'keep_loaded']));
+  const offloadModeRaw: string | undefined = findParam(map, ['offloadMode', 'offload_mode', 'offload']);
+  const offloadSlotsRaw: string | undefined = findParam(map, ['offloadSlots', 'offload_slots']);
+  let offloadSlotsOverride: number | undefined = undefined;
+  if (offloadSlotsRaw !== undefined && offloadSlotsRaw.trim().length > 0) {
+    const parsedSlots: number = parseInt(offloadSlotsRaw.trim(), 10);
+    if (!isNaN(parsedSlots)) {
+      offloadSlotsOverride = parsedSlots;
+    }
+  }
+  const offloadSlots: number = resolveOffloadSlots(
+    offloadModeRaw !== undefined ? offloadModeRaw : 'auto', offloadSlotsOverride);
   return {
     suites: suites,
     modelFilter: modelFilter !== undefined ? modelFilter.trim() : '',
@@ -268,7 +281,8 @@ function parseParams(want: Want): DockTestParams {
     imageExpect: imageExpectRaw !== undefined ? imageExpectRaw.trim() : '',
     negativeDir: negativeRaw !== undefined ? negativeRaw.trim() : '',
     maxTokens: maxTokens,
-    keepLoaded: keepLoaded
+    keepLoaded: keepLoaded,
+    offloadSlots: offloadSlots
   };
 }
 
@@ -836,10 +850,11 @@ async function runImageCase(entry: ModelEntry, params: DockTestParams, counters:
 async function runOneModel(entry: ModelEntry, flags: TestFlags, params: DockTestParams,
   counters: TestCounters): Promise<void> {
   logEvent('model_begin', [fStr('id', entry.id), fStr('name', entry.name)]);
+  const offloadOverride: number | undefined = params.offloadSlots > 0 ? params.offloadSlots : undefined;
   let loadOk: boolean = false;
   let loadThrown: string = '';
   try {
-    loadOk = await engineService.loadModel(entry);
+    loadOk = await engineService.loadModel(entry, offloadOverride);
   } catch (err) {
     loadThrown = errorText(err as Object);
   }
@@ -849,6 +864,7 @@ async function runOneModel(entry: ModelEntry, flags: TestFlags, params: DockTest
     fStr('id', entry.id),
     fBool('ok', loadOk),
     fNum('loadMs', engineService.loadDurationMs(entry.id)),
+    fNum('offloadSlots', params.offloadSlots),
     fStr('error', loadError, 300)
   ]);
   record(counters, loadOk, false);
@@ -942,7 +958,7 @@ async function runOneModel(entry: ModelEntry, flags: TestFlags, params: DockTest
       let reloadOk: boolean = false;
       let reloadThrown: string = '';
       try {
-        reloadOk = await engineService.loadModel(entry);
+        reloadOk = await engineService.loadModel(entry, offloadOverride);
       } catch (err) {
         reloadThrown = errorText(err as Object);
       }

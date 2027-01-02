@@ -224,8 +224,6 @@ bool ParseQwen4MetaConfig(const std::string& meta, const EngineOptions& options,
     return !cfg->tokenizer_file.empty();
 }
 
-std::vector<int> ToIntTokens(const std::vector<TokenId>& ids) { return std::vector<int>(ids.begin(), ids.end()); }
-
 } // namespace
 
 struct Qwen4Full41PipelineExecutor::Impl {
@@ -316,11 +314,11 @@ struct Qwen4Full41PipelineExecutor::Impl {
                 std::lock_guard<std::mutex> lk(context_mtx);
                 active_request = task.request;
             }
-            task.request->status.store(RequestStatus::Running, std::memory_order_release);
+            task.request->status.store(RequestStatus::Prefilling, std::memory_order_release);
             Result result;
             std::vector<TokenId> prompt_token_ids;
             Status st = GenerateImpl(task.prompt, task.sampling_params, task.request_options, task.callback, &result,
-                                     &task.request->canceled, &prompt_token_ids);
+                                     &task.request->canceled, &prompt_token_ids, &task.request->status);
             {
                 std::lock_guard<std::mutex> lk(context_mtx);
                 active_request.reset();
@@ -331,7 +329,7 @@ struct Qwen4Full41PipelineExecutor::Impl {
                 task.request->token_ids = std::move(result.token_ids);
                 task.request->text = std::move(result.text);
             }
-            if (st == Status::CANCELED || task.request->canceled.load(std::memory_order_acquire)) {
+            if (st.IsCanceled() || task.request->canceled.load(std::memory_order_acquire)) {
                 task.request->SetTerminal(RequestStatus::Canceled, FinishReason::Canceled);
             } else if (!st.ok()) {
                 task.request->SetTerminal(RequestStatus::Failed, FinishReason::Error);
@@ -447,7 +445,8 @@ struct Qwen4Full41PipelineExecutor::Impl {
 
     Status GenerateImpl(const Prompt& prompt, const SamplingParams& /*sampling_params*/,
                         const RequestOptions& request_options, const StreamCallback& callback, Result* out,
-                        std::atomic<bool>* req_cancel = nullptr, std::vector<TokenId>* prompt_ids_out = nullptr)
+                        std::atomic<bool>* req_cancel = nullptr, std::vector<TokenId>* prompt_ids_out = nullptr,
+                        std::atomic<RequestStatus>* req_status = nullptr)
     {
         if (out == nullptr)
             return Status::INVALID_ARGUMENT;
@@ -491,10 +490,6 @@ struct Qwen4Full41PipelineExecutor::Impl {
         stop_ids.push_back(static_cast<TokenId>(248044));
         stop_ids.push_back(static_cast<TokenId>(248045));
         stop_ids.push_back(static_cast<TokenId>(248046));
-        for (const auto& entry : tokenizer_config.special_tokens) {
-            if (entry.second >= 0)
-                stop_ids.push_back(static_cast<TokenId>(entry.second));
-        }
 
         std::vector<TokenId> generated;
         std::vector<int> visible_tokens;
@@ -507,6 +502,9 @@ struct Qwen4Full41PipelineExecutor::Impl {
         bool stop_token_hit = false;
 
         std::function<bool(TokenId)> on_token = [&](TokenId token) {
+            if (req_status != nullptr && generated.empty()) {
+                req_status->store(RequestStatus::Decoding, std::memory_order_release);
+            }
             generated.push_back(token);
             for (TokenId stop : stop_ids) {
                 if (token == stop) {

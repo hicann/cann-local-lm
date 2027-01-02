@@ -8,6 +8,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include "../common_v70/qwen4_thread.h"
 #include <thread>
 #include <vector>
 
@@ -491,7 +492,7 @@ class CpuMoePool {
     std::atomic<uint32_t> activeWorkers_{0}; // 0 when between steps -> workers sleep on FUTEX!
     std::atomic<uint64_t> jobGen_{0};
     alignas(64) std::atomic<uint32_t> futexSeq_{0};
-    std::thread workers_[kPoolWorkers];
+    ::cann_local_lm::qwen4::LargeStackThread workers_[kPoolWorkers];
 
     void wakeAll() noexcept
     {
@@ -616,7 +617,7 @@ public:
     CpuMoePool()
     {
         for (uint32_t w = 0u; w < kPoolWorkers; ++w) {
-            workers_[w] = std::thread([this, w]() {
+            workers_[w] = ::cann_local_lm::qwen4::LargeStackThread([this, w]() {
 #if defined(__OHOS__) && defined(__aarch64__)
                 // Workers 0..6 stay strictly on 8 Big cores {19,18,17,16,15,13,12,10};
                 // workers 7..10 float across Big+Mid {19..15,13,12,10,9,8,7,6} ONLY when activeWorkers_ > w!

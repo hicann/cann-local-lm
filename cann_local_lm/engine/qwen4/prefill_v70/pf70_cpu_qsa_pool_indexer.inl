@@ -81,7 +81,7 @@ class QsaExtraPool {
     static constexpr int kExtraCpus[kMaxExtra] = {19, 17, 15, 13, 3, 2, 1, 0, 11, 9, 7};
     static constexpr bool kIsLittle[kMaxExtra] = {false, false, false, false, true, true, true, true, false, false, false};
 
-    std::array<std::thread, kMaxExtra> workers;
+    std::array<::cann_local_lm::qwen4::LargeStackThread, kMaxExtra> workers;
     std::mutex parkMtx;
     std::condition_variable parkCv;
     std::function<void(u32)> taskFn;
@@ -167,7 +167,7 @@ class QsaExtraPool {
         if (initialized) return;
         initialized = true;
         for (u32 i = 0; i < kMaxExtra; ++i)
-            workers[i] = std::thread(&QsaExtraPool::workerLoop, this, i);
+            workers[i] = ::cann_local_lm::qwen4::LargeStackThread([this, i] { workerLoop(i); });
     }
 
 public:

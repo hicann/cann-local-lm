@@ -1093,10 +1093,18 @@ bool WeightBudget(size_t allocation, size_t mapping)
     const uint64_t vm = WeightMemoryKiB("/proc/self/status", "VmSize:");
     const auto need = (allocation + 1023) / 1024;
     const auto mapped = (mapping + 1023) / 1024;
-    if (available < need + 3u * 1024 * 1024 || freePages < 1536u * 1024 || freePages + cached < need + 1536u * 1024 ||
+    // Linux/OHOS keeps MemFree low (<1.5 GiB) whenever file page cache (e.g. after downloading a
+    // 41 GB model) or DmaHeapTotalCache (e.g. after unloading another large model) holds free RAM.
+    // Guard physical memory pressure using MemAvailable (which accounts for reclaimable cache and
+    // DMA-Heap cache), falling back to MemFree + DmaHeapTotalCache only if MemAvailable is absent.
+    const bool physicalTight = (available > 0)
+        ? (available < need + 3u * 1024 * 1024)
+        : (freePages + cached < need + 1536u * 1024);
+    if (physicalTight ||
         !tables || !vm || tables + mapped / 512 > 512u * 1024 || vm + mapped > 244u * 1024 * 1024) {
-        CANN_LLM_LOGE("weight input: memory limit, available=%llu free=%llu tables=%llu virtual=%llu KiB",
+        CANN_LLM_LOGE("weight input: memory limit, available=%llu free=%llu dma_cache=%llu need=%llu tables=%llu virtual=%llu KiB",
                       static_cast<unsigned long long>(available), static_cast<unsigned long long>(freePages),
+                      static_cast<unsigned long long>(cached), static_cast<unsigned long long>(need),
                       static_cast<unsigned long long>(tables), static_cast<unsigned long long>(vm));
         return false;
     }

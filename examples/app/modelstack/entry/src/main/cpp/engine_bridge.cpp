@@ -161,9 +161,14 @@ public:
           llmPle_("CANN_LLM_PLE_DIR"),
           lmPle_("CANN_LM_PLE_DIR"),
           lmMtp3_("CANN_LM_MTP3"),
-          llmMtp3_("CANN_LLM_MTP3")
+          llmMtp3_("CANN_LLM_MTP3"),
+          verifyBackend_("CANN_LM_VERIFY_BACKEND")
     {
         const std::string modelDir = DirNameOf(prefillOmc);
+        if (!modelDir.empty() && IsReadableFile(modelDir + "/verify_s4.omc") &&
+            IsReadableFile(modelDir + "/mega_verify_s4.omc") && !verifyBackend_.HadPrev()) {
+            verifyBackend_.SetIfDifferent("graph");
+        }
         std::string pleDir;
         if (!modelDir.empty()) {
             if (IsReadableFile(modelDir + "/ple_meta.json")) {
@@ -196,6 +201,7 @@ private:
     ScopedEnvVar lmPle_;
     ScopedEnvVar lmMtp3_;
     ScopedEnvVar llmMtp3_;
+    ScopedEnvVar verifyBackend_;
 };
 
 // ── 类型安全的 JSON 字段提取（缺省或 null 回落默认值，类型不匹配返回明确错误）──
@@ -902,6 +908,43 @@ bool DetectMetaJsonIsQwen4(const std::string& metaJsonPath)
         return !modelType.empty() &&
                (modelType.find("qwen4") != std::string::npos || modelType.find("qwen3_5") != std::string::npos) &&
                modelType.find("minicpm") == std::string::npos;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+bool DetectMetaJsonIsQwen4V70(const std::string& metaJsonPath)
+{
+    if (metaJsonPath.empty()) {
+        return false;
+    }
+    std::string text;
+    if (!ReadTextFileLimited(metaJsonPath, 512U * 1024U, text)) {
+        return false;
+    }
+    try {
+        const json meta = json::parse(text);
+        if (!meta.is_object()) {
+            return false;
+        }
+        const auto mc_it = meta.find("model_config");
+        if (mc_it == meta.end() || !mc_it->is_object()) {
+            return false;
+        }
+        const auto& mc = *mc_it;
+        if (mc.contains("v70_config") && mc["v70_config"].is_object()) {
+            return true;
+        }
+        if (mc.contains("v68_config") && mc["v68_config"].is_object()) {
+            return true;
+        }
+        if (mc.contains("model_type") && mc["model_type"].is_string()) {
+            const std::string mt = ToLowerAscii(mc["model_type"].get<std::string>());
+            if (mt == "qwen4_v70" || mt == "qwen4_v68" || mt == "qwen4_full41" || mt == "qwen4_dflash2") {
+                return true;
+            }
+        }
+        return false;
     } catch (const std::exception&) {
         return false;
     }
@@ -3484,11 +3527,13 @@ std::string DoLoadModel(const std::string& cfgText)
     model->metaJson = parsed.metaJson;
     model->visionOmc = parsed.visionOmc;
     model->visionWeight = parsed.visionWeight;
+    const bool qwen4V70Model = DetectMetaJsonIsQwen4V70(parsed.metaJson);
     SetPhase(EnginePhase::kScan);
     const int64_t scanStarted = NowMs();
-    const OmcScanResult scan = parsed.prefillOmc.empty() ? OmcScanResult{} : ScanOmcFile(parsed.prefillOmc);
+    const OmcScanResult scan = (qwen4V70Model || parsed.prefillOmc.empty())
+        ? OmcScanResult{} : ScanOmcFile(parsed.prefillOmc);
     const int64_t scanMs = NowMs() - scanStarted;
-    if (scan.clearlyIncompatible()) {
+    if (!qwen4V70Model && scan.clearlyIncompatible()) {
         return FailResult("模型缺少 cann-local-lm 约定的 KV 工位命名（past_key_in<layer>），非本引擎导出格式");
     }
     SetPhase(EnginePhase::kMap);

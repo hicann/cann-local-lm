@@ -268,6 +268,11 @@ export function isChecksumManifestItem(item: GitCodeTreeItem, ref: GitCodeDirRef
     return false;
   }
   const lower: string = item.name.toLowerCase();
+  // 排除单产物伴生校验文件（*.omc.sha256 / *.bin.sha256）及 JSON 元数据（如 v0.2.0_manifest.json）
+  if (lower.endsWith('.json') || lower.endsWith('.omc.sha256') || lower.endsWith('.bin.sha256') ||
+    lower.endsWith('.weight.sha256')) {
+    return false;
+  }
   return lower.includes('sha256') || lower.includes('checksum') || lower.includes('manifest');
 }
 
@@ -474,12 +479,12 @@ export interface GitCodeDirVariant {
 const GITCODE_DIR_VARIANTS_BY_EN_NAME: Record<string, GitCodeDirVariant[]> = {
   'Qwen4-35B-A3B': [
     {
-      dirUrl: 'https://gitcode.com/openharmony-models/Qwen4-35B-A3B/tree/master/Qwen4-35B-A3B-X90-MegaKernel-20261230',
-      dirVersion: 'Qwen4-35B-A3B-X90-MegaKernel-20261230'
+      dirUrl: 'https://gitcode.com/openharmony-models/Qwen4-35B-A3B/tree/master/Qwen4-35B-A3B-X90-EdgeMoE-v0.2.0-HighPerf-LowMem-20261231',
+      dirVersion: 'Qwen4-35B-A3B-X90-EdgeMoE-v0.2.0-HighPerf-LowMem-20261231'
     },
     {
-      dirUrl: GITCODE_QWEN4_DIR_URL,
-      dirVersion: 'Qwen4-35B-A3B-X90-MegaKernel-20261229-1920'
+      dirUrl: 'https://gitcode.com/openharmony-models/Qwen4-35B-A3B/tree/master/Qwen4-35B-A3B',
+      dirVersion: 'Qwen4-35B-A3B'
     }
   ]
 };

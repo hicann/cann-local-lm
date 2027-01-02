@@ -59,7 +59,7 @@ inline void civacBarrier() noexcept {
 // The join is also the boundary before releasing either parity to the device.
 class Cpu12 {
     static constexpr u32 threads=8;
-    std::array<std::thread,threads-1> workers;
+    std::array<::cann_local_lm::qwen4::LargeStackThread,threads-1> workers;
     std::mutex parkMtx;
     std::condition_variable parkCv;
     std::function<void(u32,u32)> job;
@@ -143,7 +143,7 @@ class Cpu12 {
 public:
     Cpu12() {
         try {
-            for (u32 i=1;i<threads;++i) workers[i-1]=std::thread(&Cpu12::worker,this,i);
+            for (u32 i=1;i<threads;++i) workers[i-1]=::cann_local_lm::qwen4::LargeStackThread([this,i]{ worker(i); });
         } catch (...) { shutdown(); throw; }
     }
     ~Cpu12() { shutdown(); }

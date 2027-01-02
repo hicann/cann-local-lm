@@ -1,5 +1,6 @@
 #pragma once
 #include "pf70_private_abi.h"
+#include "../common_v70/qwen4_thread.h"
 #include <algorithm>
 #include <array>
 #include <atomic>

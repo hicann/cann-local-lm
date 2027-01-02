@@ -10,6 +10,7 @@
 #include "core/context.h"
 #include "infra/log.h"
 #include "pipeline/scheduler.h"
+#include "qwen4/common_v70/qwen4_thread.h"
 #include "qwen4/qwen4_v68_runner.h"
 
 #include <nlohmann/json.hpp>
@@ -255,7 +256,7 @@ struct Qwen4Full41PipelineExecutor::Impl {
     std::condition_variable queue_cv;
     std::deque<AsyncTask> queue;
     bool stop_worker = false;
-    std::thread worker;
+    ::cann_local_lm::qwen4::LargeStackThread worker;
 
     ~Impl()
     {
@@ -286,7 +287,7 @@ struct Qwen4Full41PipelineExecutor::Impl {
     void EnsureWorkerStartedLocked()
     {
         if (!worker.joinable()) {
-            worker = std::thread([this] { WorkerLoop(); });
+            worker = ::cann_local_lm::qwen4::LargeStackThread([this] { WorkerLoop(); });
         }
     }
 
